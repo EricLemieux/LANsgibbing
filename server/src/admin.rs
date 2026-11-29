@@ -644,7 +644,7 @@ fn page(title: &str, body: &str) -> Html<String> {
 <script src="/htmx.min.js"></script>
 </head>
 <body>
-<nav><b>lan-fps</b> <a href="/">Live</a> <a href="/leaderboard">Leaderboard</a> <a href="/matches">Rounds</a> <a href="/bans">Bans</a></nav>
+<nav><b>lan-fps</b> <a href="/">Live</a> <a href="/leaderboard">Leaderboard</a> <a href="/matches">Rounds</a> <a href="/bans">Bans</a> <span class="muted version">{version}</span></nav>
 <main>
 {body}
 </main>
@@ -652,6 +652,7 @@ fn page(title: &str, body: &str) -> Html<String> {
 </body>
 </html>"#,
         title = esc(title),
+        version = esc(crate::VERSION),
     ))
 }
 
@@ -687,6 +688,7 @@ button.danger { color: var(--danger); }
 .flash.error { color: var(--danger); }
 .pager a { margin-right: 1em; }
 .actions { display: flex; gap: .4em; }
+.version { margin-left: auto; font-size: .85em; }
 .ban-form { display: flex; flex-wrap: wrap; gap: .5em; margin: 1em 0; }
 input { font: inherit; padding: .25em .5em; border: 1px solid var(--line); border-radius: 4px;
         background: var(--bg); color: var(--fg); }

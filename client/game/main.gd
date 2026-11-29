@@ -528,7 +528,9 @@ func _build_ui() -> void:
     center.add_child(box)
 
     var title := Label.new()
-    title.text = "lan-fps"
+    # Release builds stamp application/config/version (see `just release`).
+    var version: String = ProjectSettings.get_setting("application/config/version", "")
+    title.text = "lan-fps %s" % version if not version.is_empty() else "lan-fps"
     title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
     box.add_child(title)
     _address = LineEdit.new()
@@ -538,7 +540,10 @@ func _build_ui() -> void:
     _name = LineEdit.new()
     _name.placeholder_text = "name"
     _name.max_length = P.MAX_NAME_BYTES
-    _name.text = OS.get_environment("USER").left(P.MAX_NAME_BYTES)
+    var user := OS.get_environment("USER")
+    if user.is_empty():
+        user = OS.get_environment("USERNAME")  # Windows
+    _name.text = user.left(P.MAX_NAME_BYTES)
     box.add_child(_name)
     var button := Button.new()
     button.text = "Connect"

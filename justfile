@@ -73,6 +73,97 @@ e2e:
     echo
     wait $kicked && cat "$kicklog" || { cat "$kicklog"; exit 1; }
 
+# Godot release version; export templates must match it exactly
+godot_version := "4.7.2"
+
+# Build release archives for Linux and Windows into dist/VERSION/. Takes the
+# version as an argument or from $VERSION, e.g. `just release 1.2.3`.
+release version=env_var_or_default("VERSION", ""):
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version='{{version}}'
+    if [[ -z "$version" ]]; then
+        echo "give a version: 'just release 1.2.3' or VERSION=1.2.3 just release" >&2
+        exit 1
+    fi
+    if ! [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+        echo "version must look like 1.2.3 or 1.2.3-rc.1, got '$version'" >&2
+        exit 1
+    fi
+    # Windows file versions are four numbers.
+    file_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}.0"
+    templates="${XDG_DATA_HOME:-$HOME/.local/share}/godot/export_templates/{{godot_version}}.stable"
+    for t in linux_release.x86_64 windows_release_x86_64.exe; do
+        [[ -f "$templates/$t" ]] || { echo "missing $templates/$t; run 'just export-templates'" >&2; exit 1; }
+    done
+    command -v x86_64-w64-mingw32-gcc >/dev/null || { echo "missing x86_64-w64-mingw32-gcc; install mingw-w64-gcc" >&2; exit 1; }
+
+    root=$PWD
+    out="$root/dist/$version"
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    rm -rf "$out"
+    mkdir -p "$out"
+
+    echo "== server"
+    for target in x86_64-unknown-linux-gnu x86_64-pc-windows-gnu; do
+        VERSION="$version" CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+            cargo build -q --release --locked --manifest-path server/Cargo.toml --target "$target"
+    done
+
+    echo "== client"
+    # Export from a copy with the version stamped in, so the tree stays clean.
+    cp -r client "$work/client"
+    rm -rf "$work/client/.godot"
+    sed -i "s|^config/name=\"lan-fps\"|&\nconfig/version=\"$version\"|" "$work/client/project.godot"
+    sed -i "s|^application/file_version=.*|application/file_version=\"$file_version\"|; s|^application/product_version=.*|application/product_version=\"$file_version\"|" "$work/client/export_presets.cfg"
+    godot --headless --path "$work/client" --import >/dev/null 2>&1
+    for platform in linux windows; do
+        name="lan-fps-$version-$platform-x86_64"
+        mkdir -p "$work/$name"
+        if [[ $platform == linux ]]; then
+            preset=Linux; client=lan-fps; server=server/target/x86_64-unknown-linux-gnu/release/lan-fps-server
+        else
+            preset=Windows; client=lan-fps.exe; server=server/target/x86_64-pc-windows-gnu/release/lan-fps-server.exe
+        fi
+        log="$work/export-$platform.log"
+        if ! godot --headless --path "$work/client" --export-release "$preset" "$work/$name/$client" >"$log" 2>&1 \
+            || [[ ! -s "$work/$name/$client" ]]; then
+            cat "$log" >&2
+            echo "Godot export for $preset failed" >&2
+            exit 1
+        fi
+        cp "$server" "$work/$name/"
+        cp -r maps README.md "$work/$name/"
+        if [[ $platform == linux ]]; then
+            tar -C "$work" -czf "$out/$name.tar.gz" "$name"
+        else
+            (cd "$work" && bsdtar -a -cf "$out/$name.zip" "$name")
+        fi
+    done
+    (cd "$out" && sha256sum lan-fps-* > SHA256SUMS)
+    echo "== dist/$version"
+    ls -lh "$out"
+
+# Download and verify the Godot export templates `just release` needs (Linux and Windows only)
+export-templates:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    v={{godot_version}}
+    dest="${XDG_DATA_HOME:-$HOME/.local/share}/godot/export_templates/$v.stable"
+    base="https://github.com/godotengine/godot/releases/download/$v-stable"
+    tpz="Godot_v$v-stable_export_templates.tpz"
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    curl -fL --progress-bar -o "$tmp/$tpz" "$base/$tpz"
+    curl -fsSL -o "$tmp/SHA512-SUMS.txt" "$base/SHA512-SUMS.txt"
+    (cd "$tmp" && grep " $tpz\$" SHA512-SUMS.txt | sha512sum -c -)
+    mkdir -p "$dest"
+    bsdtar -xf "$tmp/$tpz" -C "$dest" --strip-components 1 \
+        templates/version.txt templates/linux_release.x86_64 templates/linux_debug.x86_64 \
+        templates/windows_release_x86_64.exe templates/windows_debug_x86_64.exe
+    ls -lh "$dest"
+
 # Re-export a map scene from client/maps_src to maps/
 export-map name="arena":
     godot --headless --path client --script res://tools/export_map.gd -- res://maps_src/{{name}}.tscn {{justfile_directory()}}/maps/{{name}}.map

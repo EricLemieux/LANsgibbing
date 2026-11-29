@@ -1,3 +1,10 @@
+/// Release version: the VERSION environment variable at build time
+/// (`just release` sets it), or the Cargo package version.
+pub const VERSION: &str = match option_env!("VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 pub mod admin;
 pub mod game;
 pub mod map;

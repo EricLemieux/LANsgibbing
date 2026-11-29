@@ -1,0 +1,74 @@
+# Builds the Linux and Windows release archives when a version tag is pushed
+# (v1.2.3 or v1.2.3-rc.1) and attaches them to a GitHub release for the tag.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # 22.04 keeps the Linux server binary's glibc requirement low.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version from tag
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 libarchive-tools
+
+      # Matches the local toolchain; Cargo.lock pins crates that build with it.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.77.1"
+          targets: x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Godot version
+        run: echo "GODOT_VERSION=$(just --evaluate godot_version)" >> "$GITHUB_ENV"
+
+      - name: Godot
+        run: |
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          zip="Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$base/$zip"
+          curl -fsSLO "$base/SHA512-SUMS.txt"
+          grep " $zip\$" SHA512-SUMS.txt | sha512sum -c -
+          unzip -q "$zip"
+          mkdir -p "$HOME/.local/bin"
+          mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" "$HOME/.local/bin/godot"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Cache export templates
+        id: templates
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/godot/export_templates/${{ env.GODOT_VERSION }}.stable
+          key: godot-templates-${{ env.GODOT_VERSION }}
+
+      - name: Export templates
+        if: steps.templates.outputs.cache-hit != 'true'
+        run: just export-templates
+
+      - name: Build
+        run: just release
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/${{ env.VERSION }}/*
+          prerelease: ${{ contains(env.VERSION, '-') }}

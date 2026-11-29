@@ -12,7 +12,11 @@ just client ADDR NAME       # Godot window that connects straight to a server
 just test                   # cargo test, then `just e2e`
 just e2e                    # Godot bots against throwaway servers on ports 7795-7799 (admin on 8796)
 just export-map NAME        # client/maps_src/NAME.tscn -> maps/NAME.map
+just release 1.2.3          # dist/1.2.3/: Linux tar.gz + Windows zip (client, server, maps)
+just export-templates       # once: verified Godot export templates for `just release`
 ```
+
+Releases: the `VERSION` env var (set by `just release`) is baked into the server via `option_env!` in `server/src/lib.rs`; the client gets it by exporting from a temp copy of `client/` with `config/version` stamped into `project.godot`. Export presets live in `client/export_presets.cfg` (Linux, Windows; no web, since browsers can't do ENet/UDP). `godot_version` in the justfile must match the installed Godot exactly. Pushing a `v*` tag runs `.github/workflows/release.yml`, which does the same build on Ubuntu 22.04 and publishes a GitHub release.
 
 Rust only, from `server/`:
 

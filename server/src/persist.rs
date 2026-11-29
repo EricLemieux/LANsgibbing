@@ -238,7 +238,7 @@ fn save_round(conn: &mut Connection, round: &RoundRecord, now: i64) -> rusqlite:
 
     tx.execute(
         "INSERT INTO matches (map, mode, started_at, ended_at, winner_id, server_version) VALUES (?, ?, ?, ?, ?, ?)",
-        params![round.map, round.mode, round.started_at, round.ended_at, winner_id, env!("CARGO_PKG_VERSION")],
+        params![round.map, round.mode, round.started_at, round.ended_at, winner_id, crate::VERSION],
     )?;
     let match_id = tx.last_insert_rowid();
     let mut ratings = Vec::new();

@@ -22,7 +22,8 @@ usage: lan-fps-server [options]
   --admin ADDR         web admin address (default 127.0.0.1:7780). It has
                        no login, so only bind it beyond loopback on a
                        network you trust
-  --no-admin           don't start the web admin";
+  --no-admin           don't start the web admin
+  -V, --version        print the version";
 
 fn main() {
     let mut bind = "0.0.0.0:7777".to_string();
@@ -46,6 +47,10 @@ fn main() {
             "--no-db" => db_path = None,
             "--admin" => admin_addr = Some(value()),
             "--no-admin" => admin_addr = None,
+            "-V" | "--version" => {
+                println!("lan-fps-server {}", lan_fps_server::VERSION);
+                return;
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return;
@@ -77,7 +82,7 @@ fn main() {
             eprintln!("warning: the admin has no login; anyone who can reach {local} can kick players");
         }
     }
-    eprintln!("lan-fps server listening on {}", server.local_addr().map_or(bind, |a| a.to_string()));
+    eprintln!("lan-fps server {} listening on {}", lan_fps_server::VERSION, server.local_addr().map_or(bind, |a| a.to_string()));
     server.run();
 }
 
