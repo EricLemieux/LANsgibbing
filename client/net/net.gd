@@ -16,7 +16,7 @@ signal killed(killer: int, victim: int)
 ## `map` is a net/map.gd instance, already parsed and hash-checked.
 signal map_loaded(map, mode: String)
 signal spawned(player_id: int, pos: Vector3, yaw: float)
-## rows: [{player_id, score, kills, deaths}]
+## rows: [{player_id, score, kills, deaths, rating}]; rating 0 means unknown
 signal scoreboard(rows: Array)
 ## `winner` is -1 for none or a draw.
 signal match_state(phase: int, ends_at_tick: int, score_limit: int, winner: int)

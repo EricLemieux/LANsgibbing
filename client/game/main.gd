@@ -304,7 +304,7 @@ func _on_scoreboard(rows: Array) -> void:
     _scores.sort_custom(func(a, b): return a.score > b.score or (a.score == b.score and a.kills > b.kills))
     for child in _scoreboard_grid.get_children():
         child.queue_free()
-    for header in ["player", "score", "kills", "deaths"]:
+    for header in ["player", "score", "kills", "deaths", "rating"]:
         _scoreboard_grid.add_child(_cell(header, true))
     for row in _scores:
         var me: bool = row.player_id == Net.player_id
@@ -312,6 +312,7 @@ func _on_scoreboard(rows: Array) -> void:
         _scoreboard_grid.add_child(_cell(str(row.score), me))
         _scoreboard_grid.add_child(_cell(str(row.kills), me))
         _scoreboard_grid.add_child(_cell(str(row.deaths), me))
+        _scoreboard_grid.add_child(_cell(str(row.rating) if row.rating > 0 else "-", me))
 
 
 func _on_match_state(phase: int, ends_at_tick: int, score_limit: int, winner: int) -> void:
@@ -507,7 +508,7 @@ func _build_ui() -> void:
     _scoreboard_panel.hide()
     board_center.add_child(_scoreboard_panel)
     _scoreboard_grid = GridContainer.new()
-    _scoreboard_grid.columns = 4
+    _scoreboard_grid.columns = 5
     _scoreboard_panel.add_child(_scoreboard_grid)
 
     _kill_feed = VBoxContainer.new()

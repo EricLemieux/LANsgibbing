@@ -4,6 +4,7 @@ use std::sync::Arc;
 use lan_fps_server::game::Game;
 use lan_fps_server::map::Map;
 use lan_fps_server::mode::Deathmatch;
+use lan_fps_server::persist::Persist;
 use lan_fps_server::protocol::TICK_RATE;
 use lan_fps_server::server::Server;
 
@@ -13,7 +14,10 @@ usage: lan-fps-server [options]
   --map PATH           map file (default maps/arena.map)
   --score-limit N      kills to win a round, 0 for none (default 20)
   --time-limit SECS    round length (default 600)
-  --intermission SECS  pause between rounds (default 10)";
+  --intermission SECS  pause between rounds (default 10)
+  --db PATH            SQLite file for players, ratings and results
+                       (default data/lan-fps.db; created if missing)
+  --no-db              run without a database: no ratings, nothing saved";
 
 fn main() {
     let mut bind = "0.0.0.0:7777".to_string();
@@ -21,6 +25,7 @@ fn main() {
     let mut score_limit: i16 = 20;
     let mut time_limit: u32 = 600;
     let mut intermission: u32 = 10;
+    let mut db_path = Some("data/lan-fps.db".to_string());
 
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -31,6 +36,8 @@ fn main() {
             "--score-limit" => score_limit = parse(&flag, &value()),
             "--time-limit" => time_limit = parse(&flag, &value()),
             "--intermission" => intermission = parse(&flag, &value()),
+            "--db" => db_path = Some(value()),
+            "--no-db" => db_path = None,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return;
@@ -43,7 +50,16 @@ fn main() {
     eprintln!("map {:?}: {} boxes, {} spawns", map.name, map.boxes.len(), map.spawns.len());
     let mode = Deathmatch { score_limit, time_limit_ticks: time_limit * TICK_RATE as u32 };
     let game = Game::new(Arc::new(map), Box::new(mode), intermission * TICK_RATE as u32);
-    let server = Server::bind(&bind, game).unwrap_or_else(|e| fail(&format!("failed to bind {bind}: {e}")));
+    let persist = db_path.map(|path| {
+        let path = std::path::PathBuf::from(path);
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("can't create {}: {e}", dir.display())));
+        }
+        let p = Persist::open(&path).unwrap_or_else(|e| fail(&format!("can't open database {}: {e}", path.display())));
+        eprintln!("database {}", path.display());
+        p
+    });
+    let server = Server::bind(&bind, game, persist).unwrap_or_else(|e| fail(&format!("failed to bind {bind}: {e}")));
     eprintln!("lan-fps server listening on {}", server.local_addr().map_or(bind, |a| a.to_string()));
     server.run();
 }

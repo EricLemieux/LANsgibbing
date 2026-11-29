@@ -22,6 +22,9 @@ pub enum MatchEvent {
     Scores,
     /// `Game::phase` changed.
     Phase,
+    /// A round just ended. Rows are everyone present at the end, with their
+    /// final scores, by player ID.
+    RoundOver { winner: Option<u8>, rows: Vec<(u8, String, ScoreRow)> },
 }
 
 pub struct Game {
@@ -101,6 +104,12 @@ impl Game {
                         RoundEnd::Winner(id) => Some(id),
                         RoundEnd::Draw => None,
                     };
+                    let rows = self
+                        .scores
+                        .iter()
+                        .filter_map(|(&id, &row)| Some((id, self.world.player(id)?.name.clone(), row)))
+                        .collect();
+                    self.events.push(MatchEvent::RoundOver { winner, rows });
                     self.set_phase(Phase::Intermission { winner });
                     self.world.damage_enabled = false;
                 }
@@ -201,7 +210,15 @@ spawn 0 0 -5 3.14159265
         wait_for_respawn(&mut g);
         kill(&mut g, &mut seq);
         assert_eq!(g.phase(), Phase::Intermission { winner: Some(0) });
-        assert!(g.drain_events().contains(&MatchEvent::Phase));
+        let events = g.drain_events();
+        assert!(events.contains(&MatchEvent::Phase));
+        assert!(events.contains(&MatchEvent::RoundOver {
+            winner: Some(0),
+            rows: vec![
+                (0, "a".into(), ScoreRow { kills: 2, deaths: 0, score: 2 }),
+                (1, "b".into(), ScoreRow { kills: 0, deaths: 2, score: 0 }),
+            ],
+        }));
 
         // No damage during intermission.
         wait_for_respawn(&mut g);

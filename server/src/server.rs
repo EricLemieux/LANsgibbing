@@ -10,6 +10,7 @@ use rusty_enet::{EventNoRef, Host, HostSettings, Packet, PeerID};
 
 use crate::game::{Game, MatchEvent, Phase};
 use crate::map::fnv1a;
+use crate::persist::{unix_now, Job, Persist, Reply, RoundPlayer, RoundRecord};
 use crate::protocol::{
     valid_name, ClientMsg, RejectReason, ScoreEntry, ServerMsg, CHANNEL_COUNT, CH_UNRELIABLE, HELLO_TIMEOUT_MS,
     MAX_CLIENT_PACKET, MAX_PLAYERS, PHASE_INTERMISSION, PHASE_PLAYING, PROTOCOL_VERSION, TICK_RATE,
@@ -34,10 +35,16 @@ pub struct Server {
     conns: HashMap<PeerID, Conn>,
     /// Encoded once; the map doesn't change while the server runs.
     map_data: ServerMsg,
+    /// None runs without a database: no ratings, nothing saved.
+    persist: Option<Persist>,
+    /// Ratings by player ID, filled in as the database answers.
+    ratings: HashMap<u8, f64>,
+    /// Wall-clock start of the current round, for the match record.
+    round_started_at: i64,
 }
 
 impl Server {
-    pub fn bind(addr: &str, game: Game) -> io::Result<Self> {
+    pub fn bind(addr: &str, game: Game, persist: Option<Persist>) -> io::Result<Self> {
         let socket = UdpSocket::bind(addr)?;
         let host = Host::new(
             socket,
@@ -55,7 +62,15 @@ impl Server {
             hash: fnv1a(&map.source),
             source: map.source.clone(),
         };
-        Ok(Self { host, game, conns: HashMap::new(), map_data })
+        Ok(Self {
+            host,
+            game,
+            conns: HashMap::new(),
+            map_data,
+            persist,
+            ratings: HashMap::new(),
+            round_started_at: unix_now(),
+        })
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -133,6 +148,10 @@ impl Server {
         if !valid_name(&name) {
             return self.reject(peer, RejectReason::BadName);
         }
+        // Names are identities in the database, so they must be unique in game.
+        if self.game.world.players().any(|(_, p)| p.name.eq_ignore_ascii_case(&name)) {
+            return self.reject(peer, RejectReason::NameTaken);
+        }
         let Some(player_id) = (0..MAX_PLAYERS as u8).find(|&id| self.game.world.player(id).is_none()) else {
             return self.reject(peer, RejectReason::ServerFull);
         };
@@ -142,6 +161,9 @@ impl Server {
         // everyone, including this peer, on the next tick.
         self.game.add_player(player_id, name.clone());
         self.conns.insert(peer, Conn::Joined { player_id });
+        if let Some(persist) = &self.persist {
+            persist.send(Job::Join { slot: player_id, name: name.clone(), mode: self.game.mode_name().into() });
+        }
 
         self.send(peer, &ServerMsg::Welcome { player_id, tick_rate: TICK_RATE, server_tick: self.game.world.tick });
         self.send(peer, &self.map_data.clone());
@@ -166,6 +188,7 @@ impl Server {
         eprintln!("peer {} disconnected", peer.0);
         if let Some(Conn::Joined { player_id }) = conn {
             self.game.remove_player(player_id);
+            self.ratings.remove(&player_id);
             let left = ServerMsg::PlayerLeft { player_id };
             for other in self.joined_peers().collect::<Vec<_>>() {
                 self.send(other, &left);
@@ -197,7 +220,7 @@ impl Server {
         self.game.step();
 
         let peers: Vec<_> = self.joined_peers().collect();
-        let mut scores_changed = false;
+        let mut scores_changed = self.poll_persist();
         for event in self.game.drain_events() {
             let msg = match event {
                 MatchEvent::World(GameEvent::Shot { shooter, origin, end, hit }) => {
@@ -207,7 +230,16 @@ impl Server {
                 MatchEvent::World(GameEvent::Spawned { player, pos, yaw }) => {
                     ServerMsg::Spawned { player_id: player, pos, yaw }
                 }
-                MatchEvent::Phase => self.match_state(),
+                MatchEvent::Phase => {
+                    if self.game.phase() == Phase::Playing {
+                        self.round_started_at = unix_now();
+                    }
+                    self.match_state()
+                }
+                MatchEvent::RoundOver { winner, rows } => {
+                    self.save_round(winner, rows);
+                    continue;
+                }
                 // Several score changes in one tick go out as one Scoreboard.
                 MatchEvent::Scores => {
                     scores_changed = true;
@@ -252,9 +284,58 @@ impl Server {
             self.game
                 .scores
                 .iter()
-                .map(|(&player_id, r)| ScoreEntry { player_id, score: r.score, kills: r.kills, deaths: r.deaths })
+                .map(|(&player_id, r)| ScoreEntry {
+                    player_id,
+                    score: r.score,
+                    kills: r.kills,
+                    deaths: r.deaths,
+                    rating: self.ratings.get(&player_id).map_or(0, |&r| r.round().clamp(0.0, u16::MAX as f64) as u16),
+                })
                 .collect(),
         )
+    }
+
+    fn save_round(&mut self, winner: Option<u8>, rows: Vec<(u8, String, crate::mode::ScoreRow)>) {
+        let Some(persist) = &self.persist else { return };
+        let name_of = |id| rows.iter().find(|(i, _, _)| *i == id).map(|(_, n, _)| n.clone());
+        persist.send(Job::Round(RoundRecord {
+            map: self.game.world.map.name.clone(),
+            mode: self.game.mode_name().into(),
+            started_at: self.round_started_at,
+            ended_at: unix_now(),
+            winner: winner.and_then(name_of),
+            players: rows
+                .iter()
+                .map(|(_, name, r)| RoundPlayer { name: name.clone(), kills: r.kills, deaths: r.deaths, score: r.score })
+                .collect(),
+        }));
+    }
+
+    /// Applies database replies. Returns true if any rating changed. A reply
+    /// for a player ID whose occupant has since changed is ignored.
+    fn poll_persist(&mut self) -> bool {
+        let Some(persist) = &self.persist else { return false };
+        let mut changed = false;
+        while let Some(reply) = persist.try_recv() {
+            match reply {
+                Reply::Rating { slot, name, rating } => {
+                    if self.game.world.player(slot).is_some_and(|p| p.name == name) {
+                        self.ratings.insert(slot, rating);
+                        changed = true;
+                    }
+                }
+                Reply::RoundSaved { ratings } => {
+                    for (name, rating) in ratings {
+                        let slot = self.game.world.players().find(|(_, p)| p.name == name).map(|(id, _)| id);
+                        if let Some(slot) = slot {
+                            self.ratings.insert(slot, rating);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        changed
     }
 
     fn joined(&self) -> impl Iterator<Item = (PeerID, u8)> + '_ {

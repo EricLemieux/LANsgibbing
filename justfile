@@ -22,9 +22,10 @@ e2e:
     srv=server/target/debug/lan-fps-server
     cargo build -q --manifest-path server/Cargo.toml
     pids=()
-    trap 'kill "${pids[@]}" 2>/dev/null' EXIT
+    trap 'kill "${pids[@]}" 2>/dev/null; rm -f "$big" "$db" "$db-wal" "$db-shm"' EXIT
     # A ~50 KB map, so MapData reaches Godot in several ENet fragments.
     big=$(mktemp --suffix .map)
+    db=$(mktemp -u --suffix .db)
     {
         printf 'lan-fps-map 1\nname big\nbounds -100 -100 100 100\nspawn 0 0 0 0\n'
         for i in $(seq 0 1999); do
@@ -32,9 +33,9 @@ e2e:
             echo "box $x 0 $z $x.5 1.25 $z.5"
         done
     } > "$big"
-    $srv --bind 127.0.0.1:7799 2>/dev/null & pids+=($!)
-    $srv --bind 127.0.0.1:7798 --map maps/duel.map --score-limit 1 --intermission 2 2>/dev/null & pids+=($!)
-    $srv --bind 127.0.0.1:7797 --map "$big" 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7799 --no-db 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7798 --map maps/duel.map --score-limit 1 --intermission 2 --db "$db" 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7797 --map "$big" --no-db 2>/dev/null & pids+=($!)
     sleep 0.3
 
     {{bot}} --server 127.0.0.1:7799 --name ada
@@ -52,7 +53,6 @@ e2e:
     wait $victim
 
     {{bot}} --server 127.0.0.1:7797 --name big
-    rm "$big"
 
 # Re-export a map scene from client/maps_src to maps/
 export-map name="arena":

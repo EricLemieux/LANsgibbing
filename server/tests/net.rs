@@ -30,9 +30,14 @@ fn start_server() -> SocketAddr {
 }
 
 fn start_server_with(map: &str) -> SocketAddr {
+    start_server_full(map, 20, None)
+}
+
+fn start_server_full(map: &str, score_limit: i16, db: Option<&std::path::Path>) -> SocketAddr {
     let map = std::sync::Arc::new(Map::parse(map).unwrap());
-    let game = Game::new(map, Box::new(Deathmatch { score_limit: 20, time_limit_ticks: 18_000 }), 300);
-    let server = Server::bind("127.0.0.1:0", game).unwrap();
+    let game = Game::new(map, Box::new(Deathmatch { score_limit, time_limit_ticks: 18_000 }), 300);
+    let persist = db.map(|path| lan_fps_server::persist::Persist::open(path).unwrap());
+    let server = Server::bind("127.0.0.1:0", game, persist).unwrap();
     let addr = server.local_addr().unwrap();
     std::thread::spawn(move || server.run());
     addr
@@ -261,4 +266,91 @@ fn large_map_arrives_intact() {
         _ => None,
     });
     assert_eq!(got, Some((fnv1a(&src), src)));
+}
+
+#[test]
+fn rejects_duplicate_name() {
+    let addr = start_server();
+    let mut a = Client::connect(addr);
+    a.hello("ada");
+    let mut b = Client::connect(addr);
+    b.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: "ADA".into() });
+    b.wait_until(|c| c.disconnected);
+    assert_eq!(b.inbox, vec![ServerMsg::Reject(RejectReason::NameTaken)]);
+}
+
+/// A database file under the temp dir, deleted with its WAL files on drop.
+struct TempDb(std::path::PathBuf);
+
+impl TempDb {
+    fn new(tag: &str) -> Self {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        Self(std::env::temp_dir().join(format!("lan-fps-net-{tag}-{}-{n}.db", std::process::id())))
+    }
+}
+
+impl Drop for TempDb {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
+        }
+    }
+}
+
+fn ratings(c: &Client) -> Option<Vec<(u8, u16)>> {
+    c.inbox.iter().rev().find_map(|m| match m {
+        ServerMsg::Scoreboard(rows) => Some(rows.iter().map(|r| (r.player_id, r.rating)).collect()),
+        _ => None,
+    })
+}
+
+#[test]
+fn round_result_updates_ratings_and_database() {
+    use lan_fps_server::protocol::BTN_FIRE;
+    let db = TempDb::new("rating");
+    let addr = start_server_full(OPEN_MAP, 1, Some(&db.0));
+    let mut a = Client::connect(addr);
+    let a_id = a.hello("ada");
+    let mut b = Client::connect(addr);
+    let b_id = b.hello("bob");
+
+    // Both start at 1000 once the database answers the join lookups.
+    a.wait_until(|c| ratings(c).is_some_and(|r| r.len() == 2 && r.iter().all(|&(_, rating)| rating == 1000)));
+    a.wait_until(|c| c.latest_snapshot().is_some_and(|(_, _, e)| e.len() == 2));
+    let (_, _, entities) = a.latest_snapshot().unwrap();
+    let pos = |id| entities.iter().find(|e| e.player_id == id).unwrap().pos;
+    let (pa, pb) = (pos(a_id), pos(b_id));
+    let yaw = (-(pb[0] - pa[0])).atan2(-(pb[2] - pa[2]));
+
+    let killed = ServerMsg::Killed { killer: a_id, victim: b_id };
+    let mut seq = 0;
+    a.wait_until(|c| {
+        seq += 1;
+        c.send(&ClientMsg::Input(Input { seq, yaw, buttons: BTN_FIRE, ..Default::default() }));
+        std::thread::sleep(Duration::from_secs_f64(1.0 / 30.0));
+        c.inbox.contains(&killed)
+    });
+    // Score limit 1: that kill ends the round, and the saved result moves
+    // the ratings by K/2 each way.
+    a.wait_until(|c| ratings(c).is_some_and(|r| r.contains(&(a_id, 1016)) && r.contains(&(b_id, 984))));
+    b.pump();
+
+    let conn = rusqlite::Connection::open(&db.0).unwrap();
+    let rows: Vec<(String, i64, f64)> = conn
+        .prepare(
+            "SELECT p.name, mp.score, mp.rating_after FROM match_players mp
+             JOIN players p ON p.id = mp.player_id ORDER BY p.name",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows, vec![("ada".into(), 1, 1016.0), ("bob".into(), 0, 984.0)]);
+    let (map, winner): (String, String) = conn
+        .query_row("SELECT map, p.name FROM matches m JOIN players p ON p.id = m.winner_id", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((map.as_str(), winner.as_str()), ("open", "ada"));
 }

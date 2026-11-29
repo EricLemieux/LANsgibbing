@@ -10,7 +10,8 @@
 #   --hold SECONDS       stay connected this long after passing
 #   --shoot              then shoot another player until they die
 #   --round-end          with --shoot: also expect that kill to end the round,
-#                        and wait for the next round to start
+#                        our rating to rise above 1000 (needs a server with a
+#                        database), and the next round to start
 #   --victim             then stand still until killed and respawned
 #   --bad-version        send the wrong protocol version, expect a Reject
 # Prints PASS or FAIL and exits 0 or 1.
@@ -45,6 +46,7 @@ var died := false
 var spawn_yaw = null
 var phase_seen := []  # MatchState phases received, in order
 var won_round := false
+var my_rating := 0
 
 
 func _initialize() -> void:
@@ -63,6 +65,10 @@ func _initialize() -> void:
 	net.spawned.connect(func(id: int, _pos: Vector3, yaw: float) -> void:
 		if id == net.player_id:
 			spawn_yaw = yaw)
+	net.scoreboard.connect(func(rows: Array) -> void:
+		for row in rows:
+			if row.player_id == net.player_id:
+				my_rating = row.rating)
 	net.map_loaded.connect(func(m, _mode: String) -> void: prediction.map = m)
 	net.match_state.connect(func(phase: int, _ends: int, _limit: int, winner: int) -> void:
 		phase_seen.append(phase)
@@ -113,8 +119,8 @@ func _process(delta: float) -> bool:
 				prediction.apply(seq, Vector2.ZERO, yaw, P.BTN_FIRE)
 		"round_end":
 			# Intermission, then the next round.
-			if won_round and phase_seen.back() == P.PHASE_PLAYING:
-				print("won the round; next round started")
+			if won_round and my_rating > 1000 and phase_seen.back() == P.PHASE_PLAYING:
+				print("won the round, rating now %d; next round started" % my_rating)
 				_pass()
 		"victim":
 			var me: Dictionary = latest.get(net.player_id, {})

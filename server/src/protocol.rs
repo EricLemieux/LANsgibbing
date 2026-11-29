@@ -1,6 +1,6 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -53,6 +53,8 @@ pub enum RejectReason {
     ServerFull = 2,
     BadName = 3,
     ProtocolError = 4,
+    /// Someone in the game already has this name (case-insensitively).
+    NameTaken = 5,
 }
 
 impl RejectReason {
@@ -62,6 +64,7 @@ impl RejectReason {
             2 => Self::ServerFull,
             3 => Self::BadName,
             4 => Self::ProtocolError,
+            5 => Self::NameTaken,
             _ => return None,
         })
     }
@@ -100,6 +103,9 @@ pub struct ScoreEntry {
     pub score: i16,
     pub kills: u16,
     pub deaths: u16,
+    /// Rounded rating for the current mode, or 0 while it's being looked up
+    /// or when the server runs without a database.
+    pub rating: u16,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -297,7 +303,13 @@ impl ServerMsg {
                 let count = r.u8()?;
                 let mut rows = Vec::with_capacity(count as usize);
                 for _ in 0..count {
-                    rows.push(ScoreEntry { player_id: r.u8()?, score: r.i16()?, kills: r.u16()?, deaths: r.u16()? });
+                    rows.push(ScoreEntry {
+                        player_id: r.u8()?,
+                        score: r.i16()?,
+                        kills: r.u16()?,
+                        deaths: r.u16()?,
+                        rating: r.u16()?,
+                    });
                 }
                 ServerMsg::Scoreboard(rows)
             }
@@ -386,6 +398,7 @@ impl ServerMsg {
                     w.i16(row.score);
                     w.u16(row.kills);
                     w.u16(row.deaths);
+                    w.u16(row.rating);
                 }
             }
             ServerMsg::MatchState { phase, ends_at_tick, score_limit, winner } => {
@@ -453,8 +466,8 @@ mod tests {
             ServerMsg::MapData { name: "arena".into(), mode: "deathmatch".into(), hash: 7, source: "x\n".repeat(40_000) },
             ServerMsg::Spawned { player_id: 3, pos: [1.0, 0.0, 2.0], yaw: 1.5 },
             ServerMsg::Scoreboard(vec![
-                ScoreEntry { player_id: 0, score: -1, kills: 0, deaths: 1 },
-                ScoreEntry { player_id: 4, score: 9, kills: 9, deaths: 2 },
+                ScoreEntry { player_id: 0, score: -1, kills: 0, deaths: 1, rating: 0 },
+                ScoreEntry { player_id: 4, score: 9, kills: 9, deaths: 2, rating: 1016 },
             ]),
             ServerMsg::MatchState { phase: PHASE_PLAYING, ends_at_tick: 9000, score_limit: 20, winner: None },
             ServerMsg::MatchState { phase: PHASE_INTERMISSION, ends_at_tick: 9300, score_limit: 20, winner: Some(4) },

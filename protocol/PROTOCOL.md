@@ -1,6 +1,6 @@
 # lan-fps wire protocol
 
-Version **3**. This file is the source of truth. `server/src/protocol.rs` and
+Version **4**. This file is the source of truth. `server/src/protocol.rs` and
 `client/net/protocol.gd` mirror it by hand, so change all three together and
 bump `PROTOCOL_VERSION` when the wire format changes.
 
@@ -33,7 +33,7 @@ packet it can't decode.
 
 | Name | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 3 | |
+| `PROTOCOL_VERSION` | 4 | |
 | `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
@@ -180,14 +180,19 @@ this tick".
 | 0x07 | `Killed` | 1 | `u8 killer`, `u8 victim` |
 | 0x08 | `MapData` | 1 | `str map_name`, `str mode`, `u32 hash`, `u32 length`, then `length` bytes of map text |
 | 0x09 | `Spawned` | 1 | `u8 player_id`, `f32×3 pos`, `f32 yaw` |
-| 0x0A | `Scoreboard` | 1 | `u8 count`, then `count` × (`u8 player_id`, `i16 score`, `u16 kills`, `u16 deaths`) |
+| 0x0A | `Scoreboard` | 1 | `u8 count`, then `count` × (`u8 player_id`, `i16 score`, `u16 kills`, `u16 deaths`, `u16 rating`) |
 | 0x0B | `MatchState` | 1 | `u8 phase` (1 playing, 2 intermission), `u32 ends_at_tick`, `i16 score_limit`, `u8 winner` (0xff = none or draw) |
 | 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`) |
 
 Snapshot `flags`: bit 0 alive.
 
 `Reject` reasons: 1 version mismatch, 2 server full, 3 bad name, 4 protocol
-error. The server disconnects the peer right after sending it.
+error, 5 name taken (someone in the game has the same name, ignoring ASCII
+case). The server disconnects the peer right after sending it.
+
+`Scoreboard.rating` is the player's rating for the current mode, rounded.
+It's 0 while the server is still looking it up, or when the server runs
+without a database. It changes at the end of each round.
 
 After `Welcome`, the server sends `MapData`, `MatchState`, then
 `PlayerJoined` for every player already in the game, including the new
