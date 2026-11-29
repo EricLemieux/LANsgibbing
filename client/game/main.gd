@@ -4,12 +4,14 @@ extends Node3D
 ## DELAY_TICKS in the past, interpolated between snapshots. The server decides
 ## all hits; the local tracer is only a visual.
 ##
-## Auto-connect from the command line:
-##   godot --path client -- --connect 127.0.0.1:7777 --name ada
+## Auto-connect from the command line (--colour is optional, RRGGBB hex):
+##   godot --path client -- --connect 127.0.0.1:7777 --name ada --colour 3366cc
 
 const P := preload("res://net/protocol.gd")
 const Movement := preload("res://net/movement.gd")
 const Prediction := preload("res://game/prediction.gd")
+## Remembers the colour picked in the menu between runs.
+const SETTINGS_PATH := "user://settings.cfg"
 const Interpolation := preload("res://game/interpolation.gd")
 
 const MOUSE_SENSITIVITY := 0.0025
@@ -26,7 +28,10 @@ var _interp := Interpolation.new()
 var _fire_cooldown := 0
 var _health := P.MAX_HEALTH
 var _names := {}  # player_id -> String
-var _capsules := {}  # player_id -> Node3D
+var _colours := {}  # player_id -> 0xRRGGBB, from the server
+var _models := {}  # player_id -> Node3D
+## Whether the latest hit on each player was a headshot, for the kill feed.
+var _last_hit_headshot := {}  # player_id -> bool
 var _last_tick := 0
 var _last_ack := 0
 var _reject_reason := 0
@@ -42,6 +47,10 @@ var _camera: Camera3D
 var _menu: Control
 var _address: LineEdit
 var _name: LineEdit
+var _colour_picker: ColorPickerButton
+## False until a colour is picked, loaded from settings, or given on the
+## command line. Until then the server chooses (saved colour or default).
+var _colour_chosen := false
 var _status: Label
 var _hud: Control
 var _hud_stats: Label
@@ -63,6 +72,7 @@ func _ready() -> void:
     Net.welcomed.connect(_on_welcomed)
     Net.rejected.connect(func(reason: int) -> void: _reject_reason = reason)
     Net.player_joined.connect(_on_player_joined)
+    Net.player_colour.connect(_on_player_colour)
     Net.player_left.connect(_on_player_left)
     Net.snapshot_received.connect(_on_snapshot)
     Net.shot_fired.connect(_on_shot_fired)
@@ -117,10 +127,10 @@ func _process(delta: float) -> void:
     _camera.position = _prediction.render_pos() + Vector3.UP * P.EYE_HEIGHT
     _camera.rotation = Vector3(_pitch, _yaw, 0.0)
 
-    for id in _capsules:
+    for id in _models:
         if id == Net.player_id:
             continue
-        var c: Node3D = _capsules[id]
+        var c: Node3D = _models[id]
         var s := _interp.sample(id)
         c.visible = not s.is_empty()
         if s.is_empty():
@@ -131,7 +141,7 @@ func _process(delta: float) -> void:
     if Net.state == Net.State.JOINED:
         _update_match_hud()
         _hud_stats.text = "player %d  tick %d  ack %d  rtt %d ms  players %d\npred error %.1f cm (max %.1f, %d misses)" % [
-            Net.player_id, _last_tick, _last_ack, Net.rtt_ms(), _capsules.size(),
+            Net.player_id, _last_tick, _last_ack, Net.rtt_ms(), _models.size(),
             _prediction.last_error * 100, _prediction.max_error * 100, _prediction.mispredictions]
 
 
@@ -145,7 +155,8 @@ func _on_connect_pressed() -> void:
             return
         port = parts[1].to_int()
     _reject_reason = 0
-    var err := Net.connect_to_server(host, port, _name.text)
+    var colour := _colour_to_int(_colour_picker.color) if _colour_chosen else P.NO_COLOUR
+    var err := Net.connect_to_server(host, port, _name.text, colour)
     _status.text = "connecting to %s:%d..." % [host, port] if err == OK else "connect failed: %s" % error_string(err)
 
 
@@ -158,16 +169,56 @@ func _on_welcomed(_player_id: int) -> void:
     Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
-func _on_player_joined(id: int, player_name: String) -> void:
+func _on_player_joined(id: int, player_name: String, colour: int) -> void:
     _names[id] = player_name
-    _capsule(id).get_node("Label").text = player_name
+    _set_colour(id, colour)
+    _model(id).get_node("Label").text = player_name
+
+
+## The server switched a player's colour, e.g. to the one saved for their
+## name. When it's ours, the menu picks it up for next time.
+func _on_player_colour(id: int, colour: int) -> void:
+    _set_colour(id, colour)
+    if id == Net.player_id:
+        _colour_picker.color = _int_to_colour(colour)
+        _remember_colour()
+
+
+func _set_colour(id: int, colour: int) -> void:
+    _colours[id] = colour
+    if _models.has(id):
+        _paint(_models[id], colour)
+
+
+## Colours a model: the body in the player's colour, the head a bit lighter.
+func _paint(model: Node3D, colour: int) -> void:
+    var c := _int_to_colour(colour)
+    model.get_node("Body").material_override.albedo_color = c
+    model.get_node("Nose").material_override.albedo_color = c
+    model.get_node("Head").material_override.albedo_color = c.lightened(0.35)
+
+
+func _remember_colour() -> void:
+    _colour_chosen = true
+    var cfg := ConfigFile.new()
+    cfg.load(SETTINGS_PATH)  # Missing on first run; that's fine.
+    cfg.set_value("player", "colour", _colour_to_int(_colour_picker.color))
+    cfg.save(SETTINGS_PATH)
+
+
+static func _colour_to_int(c: Color) -> int:
+    return (c.r8 << 16) | (c.g8 << 8) | c.b8
+
+
+static func _int_to_colour(rgb: int) -> Color:
+    return Color.hex((rgb << 8) | 0xff)
 
 
 func _on_player_left(id: int) -> void:
     _names.erase(id)
-    if _capsules.has(id):
-        _capsules[id].queue_free()
-        _capsules.erase(id)
+    if _models.has(id):
+        _models[id].queue_free()
+        _models.erase(id)
 
 
 func _on_snapshot(tick: int, last_input_seq: int, entities: Array) -> void:
@@ -175,7 +226,7 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array) -> void:
     _last_ack = last_input_seq
     _interp.push(tick, entities)
     for e in entities:
-        _capsule(e.player_id)
+        _model(e.player_id)
         if e.player_id != Net.player_id:
             continue
         if not _has_snapshot:
@@ -191,10 +242,15 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array) -> void:
             _death_label.hide()
 
 
-func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int) -> void:
+func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool) -> void:
+    if hit >= 0:
+        _last_hit_headshot[hit] = headshot
     if shooter == Net.player_id:
-        # Our own tracer was drawn when we fired; only confirm hits.
+        # Our own tracer was drawn when we fired; only confirm hits. A
+        # headshot gets a bigger, yellow marker.
         if hit >= 0:
+            _hit_marker.add_theme_color_override("font_color", Color(1.0, 0.85, 0.2) if headshot else Color(1.0, 0.3, 0.3))
+            _hit_marker.add_theme_font_size_override("font_size", 40 if headshot else 28)
             _hit_marker.modulate.a = 1.0
             create_tween().tween_property(_hit_marker, "modulate:a", 0.0, 0.25)
         return
@@ -204,6 +260,8 @@ func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int) -> vo
 func _on_killed(killer: int, victim: int) -> void:
     var line := Label.new()
     line.text = "%s killed %s" % [_names.get(killer, "?"), _names.get(victim, "?")]
+    if _last_hit_headshot.get(victim, false):
+        line.text += " (headshot)"
     line.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
     if killer == Net.player_id or victim == Net.player_id:
         line.add_theme_color_override("font_color", Color(1.0, 0.9, 0.3))
@@ -215,10 +273,11 @@ func _on_killed(killer: int, victim: int) -> void:
 
 
 func _on_disconnected() -> void:
-    for c in _capsules.values():
+    for c in _models.values():
         c.queue_free()
-    _capsules.clear()
+    _models.clear()
     _names.clear()
+    _colours.clear()
     _interp.clear()
     _prediction.reset(Vector3.ZERO, true)
     _has_snapshot = false
@@ -376,38 +435,53 @@ func _flash_damage() -> void:
     create_tween().tween_property(_damage_flash, "color:a", 0.0, 0.3)
 
 
-## Returns the capsule for a player, creating it on first use. Your own
-## capsule is hidden because the camera sits inside it.
-func _capsule(id: int) -> Node3D:
-    if _capsules.has(id):
-        return _capsules[id]
+## Returns the model for a player, creating it on first use: a box body and
+## a ball head, matching the server's hitboxes. Your own model is hidden
+## because the camera sits inside it.
+func _model(id: int) -> Node3D:
+    if _models.has(id):
+        return _models[id]
     var root := Node3D.new()
-    var mesh := MeshInstance3D.new()
-    var capsule := CapsuleMesh.new()
-    capsule.radius = P.CAPSULE_RADIUS
-    capsule.height = P.CAPSULE_HEIGHT
-    mesh.mesh = capsule
-    mesh.position.y = P.CAPSULE_HEIGHT / 2
-    var mat := StandardMaterial3D.new()
-    mat.albedo_color = Color.from_hsv(float(id) / P.MAX_PLAYERS, 0.6, 0.9)
-    mesh.material_override = mat
-    root.add_child(mesh)
+
+    var body := MeshInstance3D.new()
+    body.name = "Body"
+    var box := BoxMesh.new()
+    box.size = Vector3(P.BODY_HALF_WIDTH * 2, P.BODY_HEIGHT, P.BODY_HALF_DEPTH * 2)
+    body.mesh = box
+    body.position.y = P.BODY_HEIGHT / 2
+    body.material_override = StandardMaterial3D.new()
+    root.add_child(body)
+
+    var head := MeshInstance3D.new()
+    head.name = "Head"
+    var ball := SphereMesh.new()
+    ball.radius = P.HEAD_RADIUS
+    ball.height = P.HEAD_RADIUS * 2
+    head.mesh = ball
+    head.position.y = P.PLAYER_HEIGHT - P.HEAD_RADIUS
+    head.material_override = StandardMaterial3D.new()
+    root.add_child(head)
+
     # A nose so you can see which way remote players face (-Z).
     var nose := MeshInstance3D.new()
-    var box := BoxMesh.new()
-    box.size = Vector3(0.15, 0.15, 0.3)
-    nose.mesh = box
-    nose.position = Vector3(0, P.EYE_HEIGHT, -P.CAPSULE_RADIUS)
+    nose.name = "Nose"
+    var nose_box := BoxMesh.new()
+    nose_box.size = Vector3(0.08, 0.08, 0.12)
+    nose.mesh = nose_box
+    nose.position = Vector3(0, P.PLAYER_HEIGHT - P.HEAD_RADIUS, -P.HEAD_RADIUS)
+    nose.material_override = StandardMaterial3D.new()
     root.add_child(nose)
+
     var label := Label3D.new()
     label.name = "Label"
     label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-    label.position.y = P.CAPSULE_HEIGHT + 0.3
+    label.position.y = P.PLAYER_HEIGHT + 0.3
     label.text = _names.get(id, "player %d" % id)
     root.add_child(label)
-    root.visible = false  # _process shows remote capsules once sampled
+    _paint(root, _colours.get(id, 0x808080))
+    root.visible = false  # _process shows remote models once sampled
     add_child(root)
-    _capsules[id] = root
+    _models[id] = root
     return root
 
 
@@ -545,6 +619,23 @@ func _build_ui() -> void:
         user = OS.get_environment("USERNAME")  # Windows
     _name.text = user.left(P.MAX_NAME_BYTES)
     box.add_child(_name)
+    var colour_row := HBoxContainer.new()
+    var colour_label := Label.new()
+    colour_label.text = "colour"
+    colour_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    colour_row.add_child(colour_label)
+    _colour_picker = ColorPickerButton.new()
+    _colour_picker.edit_alpha = false
+    _colour_picker.custom_minimum_size = Vector2(96, 0)
+    _colour_picker.color = Color(0.5, 0.5, 0.5)
+    _colour_picker.tooltip_text = "Your model's colour. Until you pick one, the server uses the colour it saved for your name."
+    var cfg := ConfigFile.new()
+    if cfg.load(SETTINGS_PATH) == OK and cfg.has_section_key("player", "colour"):
+        _colour_picker.color = _int_to_colour(int(cfg.get_value("player", "colour")))
+        _colour_chosen = true
+    _colour_picker.color_changed.connect(func(_c: Color) -> void: _remember_colour())
+    colour_row.add_child(_colour_picker)
+    box.add_child(colour_row)
     var button := Button.new()
     button.text = "Connect"
     button.pressed.connect(_on_connect_pressed)
@@ -575,6 +666,10 @@ func _apply_cmdline() -> void:
                 auto = true
             "--name":
                 _name.text = args[i + 1]
+            "--colour":
+                if args[i + 1].is_valid_hex_number():
+                    _colour_picker.color = _int_to_colour(args[i + 1].hex_to_int())
+                    _colour_chosen = true
         i += 2
     if auto:
         _on_connect_pressed()

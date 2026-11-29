@@ -1,7 +1,7 @@
 ## Wire format. Mirrors protocol/PROTOCOL.md and server/src/protocol.rs; keep
 ## all three in sync.
 
-const PROTOCOL_VERSION := 6
+const PROTOCOL_VERSION := 7
 const TICK_RATE := 30
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
@@ -10,10 +10,16 @@ const MAX_PITCH := 1.55
 const GRAVITY := 20.0
 const JUMP_SPEED := 7.0
 const EYE_HEIGHT := 1.6
-const CAPSULE_RADIUS := 0.4
-const CAPSULE_HEIGHT := 1.8
+const PLAYER_HALF_WIDTH := 0.4
+const PLAYER_HEIGHT := 1.8
+## Hitboxes; see protocol.rs. Body box turned with yaw, head sphere on top.
+const BODY_HEIGHT := 1.4
+const BODY_HALF_WIDTH := 0.3
+const BODY_HALF_DEPTH := 0.2
+const HEAD_RADIUS := 0.2
 const MAX_HEALTH := 100
 const WEAPON_DAMAGE := 25
+const HEADSHOT_DAMAGE := 50
 const WEAPON_RANGE := 100.0
 const FIRE_INTERVAL_TICKS := 8
 const RESPAWN_TICKS := 90
@@ -41,8 +47,13 @@ const ID_MAP_DATA := 0x08
 const ID_SPAWNED := 0x09
 const ID_SCOREBOARD := 0x0a
 const ID_MATCH_STATE := 0x0b
+const ID_PLAYER_COLOUR := 0x0c
 const ID_INPUT := 0x10
 const ID_SNAPSHOT := 0x20
+
+## Colours are 0xRRGGBB ints. NO_COLOUR in Hello means "no choice": the
+## server uses the colour saved for the name, or a default.
+const NO_COLOUR := 0xffffffff
 
 const REJECT_VERSION_MISMATCH := 1
 const REJECT_SERVER_FULL := 2
@@ -68,11 +79,12 @@ static func reject_text(reason: int) -> String:
 	return "unknown reason %d" % reason
 
 
-static func encode_hello(version: int, player_name: String) -> PackedByteArray:
+static func encode_hello(version: int, player_name: String, colour: int = NO_COLOUR) -> PackedByteArray:
 	var b := StreamPeerBuffer.new()
 	b.put_u8(ID_HELLO)
 	b.put_u16(version)
 	_put_str(b, player_name)
+	b.put_u32(colour)
 	return b.data_array
 
 
@@ -122,21 +134,28 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				return {}
 			msg.player_id = b.get_u8()
 			var name_len := b.get_u8()
-			if n != 3 + name_len:
+			if n != 7 + name_len:
 				return {}
 			msg.name = b.get_data(name_len)[1].get_string_from_utf8()
+			msg.colour = b.get_u32()
+		ID_PLAYER_COLOUR:
+			if n != 6:
+				return {}
+			msg.player_id = b.get_u8()
+			msg.colour = b.get_u32()
 		ID_PLAYER_LEFT:
 			if n != 2:
 				return {}
 			msg.player_id = b.get_u8()
 		ID_SHOT_FIRED:
-			if n != 27:
+			if n != 28:
 				return {}
 			msg.shooter = b.get_u8()
 			msg.origin = _get_vec3(b)
 			msg.end = _get_vec3(b)
 			var hit := b.get_u8()
 			msg.hit = -1 if hit == NO_PLAYER else hit
+			msg.headshot = b.get_u8() != 0
 		ID_KILLED:
 			if n != 3:
 				return {}

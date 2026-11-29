@@ -1,6 +1,6 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
-pub const PROTOCOL_VERSION: u16 = 6;
+pub const PROTOCOL_VERSION: u16 = 7;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -10,10 +10,20 @@ pub const MAX_PITCH: f32 = 1.55;
 pub const GRAVITY: f32 = 20.0;
 pub const JUMP_SPEED: f32 = 7.0;
 pub const EYE_HEIGHT: f32 = 1.6;
-pub const CAPSULE_RADIUS: f32 = 0.4;
-pub const CAPSULE_HEIGHT: f32 = 1.8;
+/// Movement collision box: half its width on X and Z, and its height.
+pub const PLAYER_HALF_WIDTH: f32 = 0.4;
+pub const PLAYER_HEIGHT: f32 = 1.8;
+/// Hitboxes. The body is a box from the feet up to BODY_HEIGHT, turned with
+/// the player's yaw: BODY_HALF_WIDTH across the shoulders, BODY_HALF_DEPTH
+/// front to back. The head is a sphere sitting on it, centred at eye height.
+pub const BODY_HEIGHT: f32 = 1.4;
+pub const BODY_HALF_WIDTH: f32 = 0.3;
+pub const BODY_HALF_DEPTH: f32 = 0.2;
+pub const HEAD_RADIUS: f32 = 0.2;
 pub const MAX_HEALTH: u8 = 100;
+/// Damage for a body hit (4 to kill) and a head hit (2 to kill).
 pub const WEAPON_DAMAGE: u8 = 25;
+pub const HEADSHOT_DAMAGE: u8 = 50;
 pub const WEAPON_RANGE: f32 = 100.0;
 pub const FIRE_INTERVAL_TICKS: u8 = 8;
 /// Lag compensation rewinds other players at most this far (~333 ms).
@@ -25,6 +35,15 @@ pub const BTN_FIRE: u8 = 1 << 1;
 
 pub const FLAG_ALIVE: u8 = 1 << 0;
 const NO_PLAYER: u8 = 0xff;
+
+/// Colours are 0x00RRGGBB. In `Hello`, NO_COLOUR means "no choice": use the
+/// colour saved for this name, or a default.
+pub const NO_COLOUR: u32 = 0xffff_ffff;
+/// Defaults by player ID for players with no colour of their own.
+pub const DEFAULT_COLOURS: [u32; MAX_PLAYERS] = [
+    0xe6194b, 0x3cb44b, 0xffe119, 0x4363d8, 0xf58231, 0x911eb4, 0x42d4f4, 0xf032e6, 0xbfef45, 0xfabed4, 0x469990,
+    0xdcbeff, 0x9a6324, 0xfffac8, 0x800000, 0xaaffc3,
+];
 
 pub const PHASE_PLAYING: u8 = 1;
 pub const PHASE_INTERMISSION: u8 = 2;
@@ -45,6 +64,7 @@ const ID_MAP_DATA: u8 = 0x08;
 const ID_SPAWNED: u8 = 0x09;
 const ID_SCOREBOARD: u8 = 0x0a;
 const ID_MATCH_STATE: u8 = 0x0b;
+const ID_PLAYER_COLOUR: u8 = 0x0c;
 const ID_INPUT: u8 = 0x10;
 const ID_SNAPSHOT: u8 = 0x20;
 
@@ -100,7 +120,8 @@ impl Input {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientMsg {
-    Hello { version: u16, name: String },
+    /// `colour` is None for "no choice" (NO_COLOUR on the wire).
+    Hello { version: u16, name: String, colour: Option<u32> },
     Input(Input),
 }
 
@@ -130,9 +151,12 @@ pub struct ScoreEntry {
 pub enum ServerMsg {
     Welcome { player_id: u8, tick_rate: u16, server_tick: u32 },
     Reject(RejectReason),
-    PlayerJoined { player_id: u8, name: String },
+    PlayerJoined { player_id: u8, name: String, colour: u32 },
+    /// A player's colour changed, e.g. once the server has looked up the
+    /// colour saved for their name.
+    PlayerColour { player_id: u8, colour: u32 },
     PlayerLeft { player_id: u8 },
-    ShotFired { shooter: u8, origin: [f32; 3], end: [f32; 3], hit: Option<u8> },
+    ShotFired { shooter: u8, origin: [f32; 3], end: [f32; 3], hit: Option<u8>, headshot: bool },
     Killed { killer: u8, victim: u8 },
     MapData { name: String, mode: String, hash: u32, source: String },
     Spawned { player_id: u8, pos: [f32; 3], yaw: f32 },
@@ -201,6 +225,10 @@ impl<'a> Reader<'a> {
     }
 
     /// Trailing bytes mean the sender and receiver disagree on the layout.
+    fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
     fn finish(self) -> Result<(), DecodeError> {
         if self.buf.is_empty() { Ok(()) } else { Err(DecodeError) }
     }
@@ -252,7 +280,13 @@ impl ClientMsg {
     pub fn decode(buf: &[u8]) -> Result<Self, DecodeError> {
         let mut r = Reader { buf };
         let msg = match r.u8()? {
-            ID_HELLO => ClientMsg::Hello { version: r.u16()?, name: r.str()? },
+            ID_HELLO => {
+                let (version, name) = (r.u16()?, r.str()?);
+                // Absent in Hellos from before version 7, so those still get
+                // a VersionMismatch rather than a ProtocolError.
+                let colour = if r.is_empty() { NO_COLOUR } else { r.u32()? };
+                ClientMsg::Hello { version, name, colour: (colour <= 0xff_ffff).then_some(colour) }
+            }
             ID_INPUT => ClientMsg::Input(Input {
                 seq: r.u32()?,
                 move_x: r.f32()?,
@@ -272,10 +306,11 @@ impl ClientMsg {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::default();
         match self {
-            ClientMsg::Hello { version, name } => {
+            ClientMsg::Hello { version, name, colour } => {
                 w.u8(ID_HELLO);
                 w.u16(*version);
                 w.str(name);
+                w.u32(colour.unwrap_or(NO_COLOUR));
             }
             ClientMsg::Input(i) => {
                 w.u8(ID_INPUT);
@@ -310,13 +345,15 @@ impl ServerMsg {
                 server_tick: r.u32()?,
             },
             ID_REJECT => ServerMsg::Reject(RejectReason::from_u8(r.u8()?).ok_or(DecodeError)?),
-            ID_PLAYER_JOINED => ServerMsg::PlayerJoined { player_id: r.u8()?, name: r.str()? },
+            ID_PLAYER_JOINED => ServerMsg::PlayerJoined { player_id: r.u8()?, name: r.str()?, colour: r.u32()? },
+            ID_PLAYER_COLOUR => ServerMsg::PlayerColour { player_id: r.u8()?, colour: r.u32()? },
             ID_PLAYER_LEFT => ServerMsg::PlayerLeft { player_id: r.u8()? },
             ID_SHOT_FIRED => ServerMsg::ShotFired {
                 shooter: r.u8()?,
                 origin: r.vec3()?,
                 end: r.vec3()?,
                 hit: r.player()?,
+                headshot: r.u8()? != 0,
             },
             ID_KILLED => ServerMsg::Killed { killer: r.u8()?, victim: r.u8()? },
             ID_MAP_DATA => ServerMsg::MapData { name: r.str()?, mode: r.str()?, hash: r.u32()?, source: r.long_str()? },
@@ -378,21 +415,28 @@ impl ServerMsg {
                 w.u8(ID_REJECT);
                 w.u8(*reason as u8);
             }
-            ServerMsg::PlayerJoined { player_id, name } => {
+            ServerMsg::PlayerJoined { player_id, name, colour } => {
                 w.u8(ID_PLAYER_JOINED);
                 w.u8(*player_id);
                 w.str(name);
+                w.u32(*colour);
+            }
+            ServerMsg::PlayerColour { player_id, colour } => {
+                w.u8(ID_PLAYER_COLOUR);
+                w.u8(*player_id);
+                w.u32(*colour);
             }
             ServerMsg::PlayerLeft { player_id } => {
                 w.u8(ID_PLAYER_LEFT);
                 w.u8(*player_id);
             }
-            ServerMsg::ShotFired { shooter, origin, end, hit } => {
+            ServerMsg::ShotFired { shooter, origin, end, hit, headshot } => {
                 w.u8(ID_SHOT_FIRED);
                 w.u8(*shooter);
                 w.vec3(*origin);
                 w.vec3(*end);
                 w.u8(hit.unwrap_or(NO_PLAYER));
+                w.u8(*headshot as u8);
             }
             ServerMsg::Killed { killer, victim } => {
                 w.u8(ID_KILLED);
@@ -467,7 +511,8 @@ mod tests {
     #[test]
     fn client_msgs_round_trip() {
         let msgs = [
-            ClientMsg::Hello { version: 1, name: "ada".into() },
+            ClientMsg::Hello { version: 1, name: "ada".into(), colour: None },
+            ClientMsg::Hello { version: 1, name: "bob".into(), colour: Some(0x12ab34) },
             ClientMsg::Input(Input {
                 seq: 7,
                 move_x: -1.0,
@@ -489,10 +534,11 @@ mod tests {
         let msgs = [
             ServerMsg::Welcome { player_id: 3, tick_rate: 30, server_tick: 99 },
             ServerMsg::Reject(RejectReason::ServerFull),
-            ServerMsg::PlayerJoined { player_id: 1, name: "bob".into() },
+            ServerMsg::PlayerJoined { player_id: 1, name: "bob".into(), colour: 0x4363d8 },
+            ServerMsg::PlayerColour { player_id: 1, colour: 0x123456 },
             ServerMsg::PlayerLeft { player_id: 1 },
-            ServerMsg::ShotFired { shooter: 1, origin: [0.0, 1.6, 0.0], end: [0.0, 1.6, -100.0], hit: None },
-            ServerMsg::ShotFired { shooter: 1, origin: [0.0, 1.6, 0.0], end: [0.0, 1.6, -3.0], hit: Some(2) },
+            ServerMsg::ShotFired { shooter: 1, origin: [0.0, 1.6, 0.0], end: [0.0, 1.6, -100.0], hit: None, headshot: false },
+            ServerMsg::ShotFired { shooter: 1, origin: [0.0, 1.6, 0.0], end: [0.0, 1.6, -3.0], hit: Some(2), headshot: true },
             ServerMsg::Killed { killer: 1, victim: 2 },
             ServerMsg::MapData { name: "arena".into(), mode: "deathmatch".into(), hash: 7, source: "x\n".repeat(40_000) },
             ServerMsg::Spawned { player_id: 3, pos: [1.0, 0.0, 2.0], yaw: 1.5 },
@@ -528,12 +574,20 @@ mod tests {
     fn rejects_malformed() {
         assert!(ClientMsg::decode(&[]).is_err());
         assert!(ClientMsg::decode(&[0xff]).is_err());
-        let mut hello = ClientMsg::Hello { version: 1, name: "a".into() }.encode();
+        let mut hello = ClientMsg::Hello { version: 1, name: "a".into(), colour: None }.encode();
         hello.push(0);
         assert!(ClientMsg::decode(&hello).is_err(), "trailing byte");
         let mut input = ClientMsg::Input(Input::default()).encode();
         input[5..9].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(ClientMsg::decode(&input).is_err(), "NaN");
+    }
+
+    #[test]
+    fn hello_without_colour_is_no_choice() {
+        // Version 6 and earlier Hellos end after the name.
+        let old = [ID_HELLO, 6, 0, 1, b'a'];
+        assert_eq!(ClientMsg::decode(&old), Ok(ClientMsg::Hello { version: 6, name: "a".into(), colour: None }));
+        assert!(ClientMsg::decode(&[ID_HELLO, 7, 0, 1, b'a', 1, 2]).is_err(), "partial colour");
     }
 
     #[test]

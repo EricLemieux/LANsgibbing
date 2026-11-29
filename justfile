@@ -87,14 +87,26 @@ e2e:
     {{bot}} --server 127.0.0.1:7798 --name shooter --shoot --round-end
     wait $victim
 
+    # Colours: a chosen one is saved, and comes back on a join without one.
+    {{bot}} --server 127.0.0.1:7798 --name painter --colour 336699 --expect-colour 336699
+    {{bot}} --server 127.0.0.1:7798 --name Painter --expect-colour 336699
+
     {{bot}} --server 127.0.0.1:7797 --name big
 
-    # Lag compensation: shots aimed 0.3 m behind a strafing target's centre,
-    # as the shooter sees it, all hit. Without rewinding, most miss.
+    # Lag compensation: shots aimed 0.2 m behind a strafing target's centre
+    # (the body is 0.3 m to each side), as the shooter sees it, all hit.
+    # Without rewinding, most miss.
     {{bot}} --server 127.0.0.1:7795 --name strafer --victim --strafe &
     victim=$!
     sleep 1.5
-    {{bot}} --server 127.0.0.1:7795 --name sniper --shoot --trail 0.3 --accuracy 100
+    {{bot}} --server 127.0.0.1:7795 --name sniper --shoot --trail 0.2 --accuracy 100
+    wait $victim
+
+    # Headshots: two kill, and every hit reports as one.
+    {{bot}} --server 127.0.0.1:7795 --name target2 --victim &
+    victim=$!
+    sleep 1.5
+    {{bot}} --server 127.0.0.1:7795 --name headhunter --shoot --headshots
     wait $victim
 
     # Kick a Godot client from the web admin. It's the only player, so ID 0.

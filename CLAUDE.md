@@ -46,7 +46,7 @@ The installed Rust/Cargo is 1.77, which can't parse crates that use edition 2024
 **Server layers** (each owns the next, nothing else touches them):
 - `server.rs`: ENet host and the fixed 30 Hz tick loop. Owns `Game`, connections, rate limits, bans, and the links to the persist and admin threads. Single-threaded and synchronous.
 - `game.rs` + `mode.rs`: rounds, intermission, scores; `GameMode` trait (only `Deathmatch` so far).
-- `sim.rs`: `World`: players, input queues, movement, hitscan with lag compensation (pose history of `MAX_REWIND_TICKS`), respawns. Knows nothing about the network.
+- `sim.rs`: `World`: players, input queues, movement, hitscan with lag compensation (pose history of `MAX_REWIND_TICKS`), respawns. Knows nothing about the network. Hitboxes (yaw-rotated body box + head sphere, `ray_hitboxes`) are separate from the axis-aligned movement collision box (`PLAYER_HALF_WIDTH`/`PLAYER_HEIGHT`); `client/game/main.gd` `_model()` draws the same shapes.
 - `persist.rs`: SQLite on its own thread. The tick loop sends `Job`s and polls `Reply`s, never blocking. Migrations are an append-only `MIGRATIONS` array tracked by `user_version`.
 - `admin.rs`: axum + vendored htmx (`server/admin/htmx.min.js`) on its own thread and tokio runtime. The tick loop publishes a `Status` through a watch channel and applies `Command`s at the start of a tick, replying via oneshot after republishing status. Database pages open their own read-only connections (WAL). HTML is built with `format!` and the `esc`/`url_part` helpers; POSTs require the `HX-Request` header.
 - `rating.rs`: free-for-all Elo (start 1000, K = 32).

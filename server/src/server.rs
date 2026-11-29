@@ -13,7 +13,7 @@ use crate::game::{Game, MatchEvent, Phase};
 use crate::map::fnv1a;
 use crate::persist::{unix_now, Ban, Job, Persist, Reply, RoundPlayer, RoundRecord};
 use crate::protocol::{
-    valid_name, ClientMsg, RejectReason, ScoreEntry, ServerMsg, CHANNEL_COUNT, CH_UNRELIABLE, HELLO_TIMEOUT_MS,
+    valid_name, ClientMsg, RejectReason, DEFAULT_COLOURS, ScoreEntry, ServerMsg, CHANNEL_COUNT, CH_UNRELIABLE, HELLO_TIMEOUT_MS,
     MAX_CLIENT_PACKET, MAX_PLAYERS, PHASE_INTERMISSION, PHASE_PLAYING, PROTOCOL_VERSION, TICK_RATE,
 };
 use crate::sim::GameEvent;
@@ -92,6 +92,9 @@ pub struct Server {
     persist: Option<Persist>,
     /// Ratings by player ID, filled in as the database answers.
     ratings: HashMap<u8, f64>,
+    /// Model colour by player ID, and whether the player chose it in Hello.
+    /// An unchosen colour is a default until the database answers.
+    colours: HashMap<u8, (u32, bool)>,
     /// Wall-clock start of the current round, for the match record.
     round_started_at: i64,
     admin: Option<admin::Link>,
@@ -126,6 +129,7 @@ impl Server {
             map_data,
             persist,
             ratings: HashMap::new(),
+            colours: HashMap::new(),
             round_started_at: unix_now(),
             admin: None,
         })
@@ -204,14 +208,16 @@ impl Server {
             return;
         };
         match (self.conns.get(&peer), msg) {
-            (Some(Conn::Pending { .. }), ClientMsg::Hello { version, name }) => self.on_hello(peer, version, name),
+            (Some(Conn::Pending { .. }), ClientMsg::Hello { version, name, colour }) => {
+                self.on_hello(peer, version, name, colour)
+            }
             (Some(Conn::Pending { .. }), ClientMsg::Input(_)) => self.reject(peer, RejectReason::ProtocolError),
             (Some(&Conn::Joined { player_id }), ClientMsg::Input(input)) => self.game.push_input(player_id, input),
             _ => {}
         }
     }
 
-    fn on_hello(&mut self, peer: PeerID, version: u16, name: String) {
+    fn on_hello(&mut self, peer: PeerID, version: u16, name: String, colour: Option<u32>) {
         if version != PROTOCOL_VERSION {
             return self.reject(peer, RejectReason::VersionMismatch);
         }
@@ -236,8 +242,9 @@ impl Server {
         // everyone, including this peer, on the next tick.
         self.game.add_player(player_id, name.clone());
         self.conns.insert(peer, Conn::Joined { player_id });
+        self.colours.insert(player_id, (colour.unwrap_or(DEFAULT_COLOURS[player_id as usize]), colour.is_some()));
         if let Some(persist) = &self.persist {
-            persist.send(Job::Join { slot: player_id, name: name.clone(), mode: self.game.mode_name().into() });
+            persist.send(Job::Join { slot: player_id, name: name.clone(), mode: self.game.mode_name().into(), colour });
         }
 
         self.send(peer, &ServerMsg::Welcome { player_id, tick_rate: TICK_RATE, server_tick: self.game.world.tick });
@@ -247,12 +254,12 @@ impl Server {
             .game
             .world
             .players()
-            .map(|(id, p)| ServerMsg::PlayerJoined { player_id: id, name: p.name.clone() })
+            .map(|(id, p)| ServerMsg::PlayerJoined { player_id: id, name: p.name.clone(), colour: self.colour(id) })
             .collect();
         for msg in &roster {
             self.send(peer, msg);
         }
-        let joined = ServerMsg::PlayerJoined { player_id, name };
+        let joined = ServerMsg::PlayerJoined { player_id, name, colour: self.colour(player_id) };
         for other in self.joined_peers().filter(|&p| p != peer).collect::<Vec<_>>() {
             self.send(other, &joined);
         }
@@ -271,6 +278,7 @@ impl Server {
     fn remove_player(&mut self, player_id: u8) {
         self.game.remove_player(player_id);
         self.ratings.remove(&player_id);
+        self.colours.remove(&player_id);
         let left = ServerMsg::PlayerLeft { player_id };
         for other in self.joined_peers().collect::<Vec<_>>() {
             self.send(other, &left);
@@ -327,8 +335,8 @@ impl Server {
         let mut scores_changed = self.poll_persist();
         for event in self.game.drain_events() {
             let msg = match event {
-                MatchEvent::World(GameEvent::Shot { shooter, origin, end, hit }) => {
-                    ServerMsg::ShotFired { shooter, origin, end, hit }
+                MatchEvent::World(GameEvent::Shot { shooter, origin, end, hit, headshot }) => {
+                    ServerMsg::ShotFired { shooter, origin, end, hit, headshot }
                 }
                 MatchEvent::World(GameEvent::Killed { killer, victim }) => ServerMsg::Killed { killer, victim },
                 MatchEvent::World(GameEvent::Spawned { player, pos, yaw }) => {
@@ -485,6 +493,7 @@ impl Server {
                     kills: row.kills,
                     deaths: row.deaths,
                     rating: self.ratings.get(&id).copied(),
+                    colour: self.colour(id),
                     ping_ms: peer.round_trip_time().as_millis() as u32,
                     addr: peer.address().map_or_else(String::new, |a| a.to_string()),
                     alive: p.alive,
@@ -558,12 +567,19 @@ impl Server {
     fn poll_persist(&mut self) -> bool {
         let Some(persist) = &self.persist else { return false };
         let mut changed = false;
+        let mut recoloured = Vec::new();
         while let Some(reply) = persist.try_recv() {
             match reply {
-                Reply::Rating { slot, name, rating } => {
+                Reply::Joined { slot, name, rating, colour } => {
                     if self.game.world.player(slot).is_some_and(|p| p.name == name) {
                         self.ratings.insert(slot, rating);
                         changed = true;
+                        // A player who didn't choose gets their saved colour.
+                        if let (Some(saved), Some(&(current, false))) = (colour, self.colours.get(&slot)) {
+                            if saved != current {
+                                recoloured.push((slot, saved));
+                            }
+                        }
                     }
                 }
                 Reply::RoundSaved { ratings } => {
@@ -577,7 +593,18 @@ impl Server {
                 }
             }
         }
+        for (player_id, colour) in recoloured {
+            self.colours.insert(player_id, (colour, false));
+            let msg = ServerMsg::PlayerColour { player_id, colour };
+            for peer in self.joined_peers().collect::<Vec<_>>() {
+                self.send(peer, &msg);
+            }
+        }
         changed
+    }
+
+    fn colour(&self, player_id: u8) -> u32 {
+        self.colours.get(&player_id).map_or(DEFAULT_COLOURS[player_id as usize], |&(c, _)| c)
     }
 
     fn joined(&self) -> impl Iterator<Item = (PeerID, u8)> + '_ {

@@ -77,7 +77,7 @@ func box_count() -> int:
 
 ## Clamps a player position so their collision box stays in bounds.
 func clamp_to_bounds(pos: Vector3) -> Vector3:
-	var r := P.CAPSULE_RADIUS
+	var r := P.PLAYER_HALF_WIDTH
 	pos.x = clampf(pos.x, bounds.x + r, bounds.z - r)
 	pos.z = clampf(pos.z, bounds.y + r, bounds.w - r)
 	return pos
@@ -88,8 +88,8 @@ func clamp_to_bounds(pos: Vector3) -> Vector3:
 func sweep_axis(pos: Vector3, axis: int, delta: float) -> Array:
 	var me_min := _player_min(pos)
 	var me_max := _player_max(pos)
-	var lo := 0.0 if axis == 1 else P.CAPSULE_RADIUS
-	var hi := P.CAPSULE_HEIGHT if axis == 1 else P.CAPSULE_RADIUS
+	var lo := 0.0 if axis == 1 else P.PLAYER_HALF_WIDTH
+	var hi := P.PLAYER_HEIGHT if axis == 1 else P.PLAYER_HALF_WIDTH
 	var target: float = pos[axis] + delta
 	var blocked := false
 	for i in box_min.size():
@@ -146,11 +146,11 @@ static func fnv1a(text: String) -> int:
 
 
 static func _player_min(pos: Vector3) -> Vector3:
-	return Vector3(pos.x - P.CAPSULE_RADIUS, pos.y, pos.z - P.CAPSULE_RADIUS)
+	return Vector3(pos.x - P.PLAYER_HALF_WIDTH, pos.y, pos.z - P.PLAYER_HALF_WIDTH)
 
 
 static func _player_max(pos: Vector3) -> Vector3:
-	return Vector3(pos.x + P.CAPSULE_RADIUS, pos.y + P.CAPSULE_HEIGHT, pos.z + P.CAPSULE_RADIUS)
+	return Vector3(pos.x + P.PLAYER_HALF_WIDTH, pos.y + P.PLAYER_HEIGHT, pos.z + P.PLAYER_HALF_WIDTH)
 
 
 static func _overlaps_except(a_min: Vector3, a_max: Vector3, b_min: Vector3, b_max: Vector3, skip: int) -> bool:

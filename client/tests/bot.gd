@@ -15,6 +15,13 @@
 #   --victim             then stand still until killed and respawned
 #   --strafe             with --victim: strafe left and right instead
 #   --accuracy PCT       with --shoot: at least PCT% of shots must hit
+#   --headshots          with --shoot: aim at the head and expect every hit
+#                        to be a headshot (otherwise aim at the chest and
+#                        expect none)
+#   --colour RRGGBB      join with this colour (default: let the server pick)
+#   --expect-colour RRGGBB
+#                        before passing, our colour must be this, as told by
+#                        PlayerJoined or a later PlayerColour
 #   --trail METRES       with --shoot: aim this far behind a moving target's
 #                        centre, so hits depend on lag compensation
 #   --bad-version        send the wrong protocol version, expect a Reject
@@ -39,7 +46,8 @@ var interp := Interpolation.new()
 var opts := {
 	"server": "127.0.0.1:%d" % P.DEFAULT_PORT, "name": "bot", "players": 0, "hold": 0.0,
 	"shoot": false, "round_end": false, "victim": false, "bad_version": false,
-	"expect_kick": false, "strafe": false, "accuracy": 0.0, "trail": 0.0,
+	"expect_kick": false, "strafe": false, "accuracy": 0.0, "trail": 0.0, "headshots": false,
+	"colour": P.NO_COLOUR, "expect_colour": -1,
 }
 var phase := "connecting"
 var deadline := 20.0
@@ -52,6 +60,8 @@ var latest_ack := 0
 var saw_self_join := false
 var reject_reason := 0
 var hits := 0
+var head_hits := 0
+var my_colour := -1
 var shots := 0
 var died := false
 var spawn_yaw = null
@@ -65,15 +75,21 @@ func _initialize() -> void:
 	net = NetScript.new()
 	root.add_child(net)
 	net.rejected.connect(func(r: int) -> void: reject_reason = r)
-	net.player_joined.connect(func(id: int, n: String) -> void:
+	net.player_joined.connect(func(id: int, n: String, colour: int) -> void:
 		if id == net.player_id and n == opts.name:
-			saw_self_join = true)
+			saw_self_join = true
+			my_colour = colour)
+	net.player_colour.connect(func(id: int, colour: int) -> void:
+		if id == net.player_id:
+			my_colour = colour)
 	net.snapshot_received.connect(_on_snapshot)
-	net.shot_fired.connect(func(shooter: int, _o: Vector3, _e: Vector3, hit: int) -> void:
+	net.shot_fired.connect(func(shooter: int, _o: Vector3, _e: Vector3, hit: int, headshot: bool) -> void:
 		if shooter == net.player_id:
 			shots += 1
 			if hit >= 0:
-				hits += 1)
+				hits += 1
+				if headshot:
+					head_hits += 1)
 	net.killed.connect(_on_killed)
 	net.spawned.connect(func(id: int, _pos: Vector3, yaw: float) -> void:
 		if id == net.player_id:
@@ -91,7 +107,7 @@ func _initialize() -> void:
 	if opts.bad_version:
 		net.hello_version = P.PROTOCOL_VERSION + 1
 	var parts: PackedStringArray = opts.server.rsplit(":", true, 1)
-	var err: Error = net.connect_to_server(parts[0], int(parts[1]), opts.name)
+	var err: Error = net.connect_to_server(parts[0], int(parts[1]), opts.name, opts.colour)
 	if err != OK:
 		_finish("connect_to_server: %s" % error_string(err))
 
@@ -134,9 +150,11 @@ func _process(delta: float) -> bool:
 				var ahead: Vector3 = target.pos - seen.pos
 				ahead.y = 0.0
 				var aim_at: Vector3 = seen.pos - ahead.normalized() * opts.trail
-				# Aim from our eye at their chest, so a height difference is fine.
+				# Aim from our eye at their chest or head, so a height
+				# difference is fine.
+				var height := P.PLAYER_HEIGHT - P.HEAD_RADIUS if opts.headshots else 1.0
 				var eye: Vector3 = latest[net.player_id].pos + Vector3.UP * P.EYE_HEIGHT
-				var d: Vector3 = aim_at + Vector3.UP * 1.2 - eye
+				var d: Vector3 = aim_at + Vector3.UP * height - eye
 				var yaw := atan2(-d.x, -d.z)
 				var pitch := atan2(d.y, Vector2(d.x, d.z).length())
 				var seq: int = net.send_input(Vector2.ZERO, yaw, pitch, P.BTN_FIRE, interp.render_tick)
@@ -188,12 +206,16 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array) -> void:
 
 func _on_killed(killer: int, victim: int) -> void:
 	if opts.shoot and killer == net.player_id and phase == "shooting":
-		var needed := ceili(float(P.MAX_HEALTH) / P.WEAPON_DAMAGE)
+		var damage := P.HEADSHOT_DAMAGE if opts.headshots else P.WEAPON_DAMAGE
+		var needed := ceili(float(P.MAX_HEALTH) / damage)
 		if hits != needed:
 			_finish("killed after %d hits, expected %d" % [hits, needed])
 			return
+		if head_hits != (hits if opts.headshots else 0):
+			_finish("%d of %d hits were headshots" % [head_hits, hits])
+			return
 		var accuracy := 100.0 * hits / maxi(shots, 1)
-		print("killed player %d with %d hits from %d shots (%.0f%%)" % [victim, hits, shots, accuracy])
+		print("killed player %d with %d hits (%d headshots) from %d shots (%.0f%%)" % [victim, hits, head_hits, shots, accuracy])
 		if accuracy < opts.accuracy:
 			_finish("accuracy %.0f%% is under %.0f%%" % [accuracy, opts.accuracy])
 			return
@@ -237,6 +259,11 @@ func _check_walk() -> void:
 
 
 func _pass() -> void:
+	if opts.expect_colour >= 0:
+		if my_colour != opts.expect_colour:
+			_finish("our colour is %06x, expected %06x" % [my_colour, opts.expect_colour])
+			return
+		print("colour %06x" % my_colour)
 	if opts.expect_kick:
 		print("waiting to be kicked")
 		phase = "awaiting_kick"
@@ -304,6 +331,14 @@ func _parse_args() -> void:
 			"--accuracy":
 				i += 1
 				opts.accuracy = float(args[i])
+			"--colour":
+				i += 1
+				opts.colour = args[i].hex_to_int()
+			"--expect-colour":
+				i += 1
+				opts.expect_colour = args[i].hex_to_int()
+			"--headshots":
+				opts.headshots = true
 			"--trail":
 				i += 1
 				opts.trail = float(args[i])

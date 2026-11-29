@@ -55,6 +55,8 @@ pub struct PlayerStatus {
     pub kills: u16,
     pub deaths: u16,
     pub rating: Option<f64>,
+    /// 0x00RRGGBB.
+    pub colour: u32,
     pub ping_ms: u32,
     pub addr: String,
     pub alive: bool,
@@ -194,6 +196,7 @@ fn live_html(s: &AppState) -> String {
         } else {
             esc(&p.name)
         };
+        let name = format!("{}{name}", swatch(p.colour));
         let state = if p.alive { format!("{} hp", p.health) } else { "dead".into() };
         let rating = p.rating.map_or("-".into(), |r| format!("{r:.0}"));
         let _ = write!(
@@ -502,9 +505,15 @@ async fn match_detail(State(s): State<Shared>, Path(id): Path<i64>) -> Response 
 async fn player(State(s): State<Shared>, Path(name): Path<String>) -> Response {
     let lookup = name.clone();
     let found = query(&s, move |c| {
-        let Some((id, name, created, seen)) = c
-            .query_row("SELECT id, name, created_at, last_seen FROM players WHERE name = ?", [&lookup], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+        let Some((id, name, created, seen, colour)) = c
+            .query_row("SELECT id, name, created_at, last_seen, colour FROM players WHERE name = ?", [&lookup], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<u32>>(4)?,
+                ))
             })
             .optional()?
         else {
@@ -546,16 +555,17 @@ async fn player(State(s): State<Shared>, Path(name): Path<String>) -> Response {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(Some((name, created, seen, ratings, recent)))
+        Ok(Some((name, created, seen, colour, ratings, recent)))
     })
     .await;
-    let (name, created, seen, ratings, recent) = match found {
+    let (name, created, seen, colour, ratings, recent) = match found {
         Ok(Some(found)) => found,
         Ok(None) => return not_found(&format!("No player is called {}.", esc(&name))),
         Err(e) => return e,
     };
     let mut h = format!(
-        "<h1>{}</h1><p class=\"summary\">first seen {} · last seen {}</p>",
+        "<h1>{}{}</h1><p class=\"summary\">first seen {} · last seen {}</p>",
+        colour.map_or(String::new(), swatch),
         esc(&name),
         time_html(created),
         time_html(seen)
@@ -689,6 +699,8 @@ button.danger { color: var(--danger); }
 .pager a { margin-right: 1em; }
 .actions { display: flex; gap: .4em; }
 .version { margin-left: auto; font-size: .85em; }
+.swatch { display: inline-block; width: .8em; height: .8em; margin-right: .4em; border-radius: 2px;
+          border: 1px solid var(--line); vertical-align: -.05em; }
 .ban-form { display: flex; flex-wrap: wrap; gap: .5em; margin: 1em 0; }
 input { font: inherit; padding: .25em .5em; border: 1px solid var(--line); border-radius: 4px;
         background: var(--bg); color: var(--fg); }
@@ -742,6 +754,11 @@ fn clock(secs: i64) -> String {
     } else {
         format!("{m}:{s:02}")
     }
+}
+
+/// A small square of a 0x00RRGGBB colour, shown before a player's name.
+fn swatch(colour: u32) -> String {
+    format!(r#"<span class="swatch" style="background:#{:06x}"></span>"#, colour & 0xff_ffff)
 }
 
 fn kd(kills: i64, deaths: i64) -> String {

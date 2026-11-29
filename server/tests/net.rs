@@ -5,7 +5,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use lan_fps_server::protocol::{
-    ClientMsg, Input, RejectReason, ServerMsg, CHANNEL_COUNT, CH_RELIABLE, CH_UNRELIABLE, MOVE_SPEED,
+    ClientMsg, Input, RejectReason, ServerMsg, CHANNEL_COUNT, DEFAULT_COLOURS, CH_RELIABLE, CH_UNRELIABLE, MOVE_SPEED,
     PROTOCOL_VERSION,
 };
 use lan_fps_server::game::Game;
@@ -103,7 +103,7 @@ impl Client {
     }
 
     fn hello(&mut self, name: &str) -> u8 {
-        self.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into() });
+        self.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour: None });
         self.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Welcome { .. })));
         match self.inbox.iter().find(|m| matches!(m, ServerMsg::Welcome { .. })) {
             Some(&ServerMsg::Welcome { player_id, .. }) => player_id,
@@ -129,7 +129,7 @@ fn join_move_and_snapshot() {
     let mut c = Client::connect(addr);
     let id = c.hello("ada");
     let msgs = c.take();
-    assert!(msgs.contains(&ServerMsg::PlayerJoined { player_id: id, name: "ada".into() }), "{msgs:?}");
+    assert!(msgs.contains(&ServerMsg::PlayerJoined { player_id: id, name: "ada".into(), colour: DEFAULT_COLOURS[id as usize] }), "{msgs:?}");
     assert!(
         msgs.contains(&ServerMsg::MapData {
             name: "open".into(),
@@ -172,8 +172,8 @@ fn second_player_sees_join_and_leave() {
     assert_ne!(a_id, b_id);
 
     let b_msgs = b.take();
-    assert!(b_msgs.contains(&ServerMsg::PlayerJoined { player_id: a_id, name: "a".into() }), "{b_msgs:?}");
-    a.wait_until(|c| c.inbox.contains(&ServerMsg::PlayerJoined { player_id: b_id, name: "b".into() }));
+    assert!(b_msgs.contains(&ServerMsg::PlayerJoined { player_id: a_id, name: "a".into(), colour: DEFAULT_COLOURS[a_id as usize] }), "{b_msgs:?}");
+    a.wait_until(|c| c.inbox.contains(&ServerMsg::PlayerJoined { player_id: b_id, name: "b".into(), colour: DEFAULT_COLOURS[b_id as usize] }));
     a.wait_until(|c| c.latest_snapshot().is_some_and(|(_, _, e)| e.len() == 2));
 
     b.host.peer_mut(b.peer).disconnect(0);
@@ -185,7 +185,7 @@ fn second_player_sees_join_and_leave() {
 fn rejects_wrong_version() {
     let addr = start_server();
     let mut c = Client::connect(addr);
-    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION + 1, name: "x".into() });
+    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION + 1, name: "x".into(), colour: None });
     c.wait_until(|c| c.disconnected);
     assert_eq!(c.inbox, vec![ServerMsg::Reject(RejectReason::VersionMismatch)]);
 }
@@ -194,7 +194,7 @@ fn rejects_wrong_version() {
 fn rejects_bad_name() {
     let addr = start_server();
     let mut c = Client::connect(addr);
-    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: String::new() });
+    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: String::new(), colour: None });
     c.wait_until(|c| c.disconnected);
     assert_eq!(c.inbox, vec![ServerMsg::Reject(RejectReason::BadName)]);
 }
@@ -219,7 +219,7 @@ fn rejects_when_full() {
         })
         .collect();
     let mut extra = Client::connect(addr);
-    extra.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: "late".into() });
+    extra.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: "late".into(), colour: None });
     extra.wait_until(|c| c.disconnected);
     assert_eq!(extra.inbox, vec![ServerMsg::Reject(RejectReason::ServerFull)]);
     clients.iter_mut().for_each(Client::pump);
@@ -227,7 +227,7 @@ fn rejects_when_full() {
 
 #[test]
 fn shoot_until_killed() {
-    use lan_fps_server::protocol::{BTN_FIRE, MAX_HEALTH, WEAPON_DAMAGE};
+    use lan_fps_server::protocol::{BTN_FIRE, HEADSHOT_DAMAGE, MAX_HEALTH};
     let addr = start_server();
     let mut a = Client::connect(addr);
     let a_id = a.hello("a");
@@ -241,7 +241,8 @@ fn shoot_until_killed() {
     // forward = (-sin yaw, 0, -cos yaw), so yaw = atan2(-dx, -dz).
     let yaw = (-(pb[0] - pa[0])).atan2(-(pb[2] - pa[2]));
 
-    let shots_to_kill = MAX_HEALTH.div_ceil(WEAPON_DAMAGE) as u32;
+    // Level shots from eye height go at the head.
+    let shots_to_kill = MAX_HEALTH.div_ceil(HEADSHOT_DAMAGE) as u32;
     let killed = ServerMsg::Killed { killer: a_id, victim: b_id };
     let mut seq = 0;
     a.wait_until(|c| {
@@ -250,8 +251,15 @@ fn shoot_until_killed() {
         std::thread::sleep(Duration::from_secs_f64(1.0 / 30.0));
         c.inbox.contains(&killed)
     });
-    let hits = a.inbox.iter().filter(|m| matches!(m, ServerMsg::ShotFired { shooter, hit: Some(h), .. } if *shooter == a_id && *h == b_id)).count();
-    assert_eq!(hits as u32, shots_to_kill);
+    let hits: Vec<bool> = a
+        .inbox
+        .iter()
+        .filter_map(|m| match m {
+            ServerMsg::ShotFired { shooter, hit: Some(h), headshot, .. } if *shooter == a_id && *h == b_id => Some(*headshot),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hits, vec![true; shots_to_kill as usize]);
 
     b.wait_until(|c| c.inbox.contains(&killed));
     b.wait_until(|c| c.latest_snapshot().is_some_and(|(_, _, e)| e.iter().any(|e| e.player_id == b_id && !e.alive && e.health == 0)));
@@ -284,7 +292,7 @@ fn rejects_duplicate_name() {
     let mut a = Client::connect(addr);
     a.hello("ada");
     let mut b = Client::connect(addr);
-    b.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: "ADA".into() });
+    b.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: "ADA".into(), colour: None });
     b.wait_until(|c| c.disconnected);
     assert_eq!(b.inbox, vec![ServerMsg::Reject(RejectReason::NameTaken)]);
 }
@@ -482,7 +490,7 @@ fn admin_ends_round_and_shows_history() {
 /// Connects, says Hello, and returns the server's first reply.
 fn hello_reply(addr: SocketAddr, name: &str) -> ServerMsg {
     let mut c = Client::connect(addr);
-    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into() });
+    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour: None });
     c.wait_until(|c| !c.inbox.is_empty());
     c.inbox.remove(0)
 }
@@ -553,4 +561,56 @@ fn flooding_client_is_disconnected() {
     assert!(c.inbox.contains(&ServerMsg::Reject(RejectReason::ProtocolError)));
     calm.wait_until(|c| c.inbox.contains(&ServerMsg::PlayerLeft { player_id: id }));
     assert!(!calm.disconnected);
+}
+
+#[test]
+fn colours_are_chosen_saved_and_restored() {
+    let db = TempDb::new("colour");
+    let addr = start_server_full(OPEN_MAP, 20, Some(&db.0));
+    let hello = |c: &mut Client, name: &str, colour| {
+        c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour });
+        c.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Welcome { .. })));
+    };
+    let mut watcher = Client::connect(addr);
+    hello(&mut watcher, "watcher", None);
+
+    // A chosen colour goes to everyone straight away.
+    let mut a = Client::connect(addr);
+    hello(&mut a, "ada", Some(0x112233));
+    let joined = |c: &Client| {
+        c.inbox.iter().find_map(|m| match m {
+            ServerMsg::PlayerJoined { name, colour, player_id } if name == "ada" => Some((*player_id, *colour)),
+            _ => None,
+        })
+    };
+    watcher.wait_until(|c| joined(c).is_some());
+    let (a_id, colour) = joined(&watcher).unwrap();
+    assert_eq!(colour, 0x112233);
+    a.host.peer_mut(a.peer).disconnect(0);
+    a.wait_until(|c| c.disconnected);
+    watcher.wait_until(|c| c.inbox.contains(&ServerMsg::PlayerLeft { player_id: a_id }));
+    watcher.take();
+
+    // Rejoining without choosing starts on the default, then switches to the
+    // saved colour once the database answers.
+    let mut a = Client::connect(addr);
+    hello(&mut a, "ADA", None);
+    a.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::PlayerColour { colour: 0x112233, .. })));
+    let id = match a.inbox.iter().find(|m| matches!(m, ServerMsg::Welcome { .. })) {
+        Some(&ServerMsg::Welcome { player_id, .. }) => player_id,
+        _ => unreachable!(),
+    };
+    assert!(a.inbox.contains(&ServerMsg::PlayerJoined {
+        player_id: id,
+        name: "ADA".into(),
+        colour: DEFAULT_COLOURS[id as usize]
+    }));
+    watcher.wait_until(|c| c.inbox.contains(&ServerMsg::PlayerColour { player_id: id, colour: 0x112233 }));
+
+    // A name with nothing saved keeps its default.
+    let mut b = Client::connect(addr);
+    hello(&mut b, "bob", None);
+    std::thread::sleep(Duration::from_millis(200));
+    b.pump();
+    assert!(!b.inbox.iter().any(|m| matches!(m, ServerMsg::PlayerColour { player_id, .. } if *player_id != id)));
 }

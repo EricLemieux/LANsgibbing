@@ -7,11 +7,14 @@ const GameMap := preload("res://net/map.gd")
 
 signal welcomed(player_id: int)
 signal rejected(reason: int)
-signal player_joined(player_id: int, player_name: String)
+signal player_joined(player_id: int, player_name: String, colour: int)
+## A player's model colour changed (0xRRGGBB), e.g. to the one the server had
+## saved for their name.
+signal player_colour(player_id: int, colour: int)
 signal player_left(player_id: int)
 signal snapshot_received(tick: int, last_input_seq: int, entities: Array)
 ## `hit` is the victim's player ID, or -1 for a miss.
-signal shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int)
+signal shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool)
 signal killed(killer: int, victim: int)
 ## `map` is a net/map.gd instance, already parsed and hash-checked.
 signal map_loaded(map, mode: String)
@@ -36,10 +39,13 @@ var error := ""
 var _conn: ENetConnection
 var _peer: ENetPacketPeer
 var _name := ""
+var _colour := P.NO_COLOUR
 var _input_seq := 0
 
 
-func connect_to_server(address: String, port: int, player_name: String) -> Error:
+## `colour` is 0xRRGGBB, or P.NO_COLOUR to let the server pick (the colour
+## it saved for this name last time, or a default).
+func connect_to_server(address: String, port: int, player_name: String, colour: int = P.NO_COLOUR) -> Error:
 	close()
 	_conn = ENetConnection.new()
 	var err := _conn.create_host(1, P.CHANNEL_COUNT)
@@ -51,6 +57,7 @@ func connect_to_server(address: String, port: int, player_name: String) -> Error
 		close()
 		return ERR_CANT_CONNECT
 	_name = player_name
+	_colour = colour
 	error = ""
 	state = State.CONNECTING
 	return OK
@@ -92,7 +99,7 @@ func _process(_delta: float) -> void:
 			ENetConnection.EVENT_NONE:
 				return
 			ENetConnection.EVENT_CONNECT:
-				_peer.send(P.CH_RELIABLE, P.encode_hello(hello_version, _name), ENetPacketPeer.FLAG_RELIABLE)
+				_peer.send(P.CH_RELIABLE, P.encode_hello(hello_version, _name, _colour), ENetPacketPeer.FLAG_RELIABLE)
 			ENetConnection.EVENT_RECEIVE:
 				_on_packet(_peer.get_packet())
 			ENetConnection.EVENT_DISCONNECT, ENetConnection.EVENT_ERROR:
@@ -115,11 +122,13 @@ func _on_packet(data: PackedByteArray) -> void:
 		P.ID_REJECT:
 			rejected.emit(msg.reason)
 		P.ID_PLAYER_JOINED:
-			player_joined.emit(msg.player_id, msg.name)
+			player_joined.emit(msg.player_id, msg.name, msg.colour)
+		P.ID_PLAYER_COLOUR:
+			player_colour.emit(msg.player_id, msg.colour)
 		P.ID_PLAYER_LEFT:
 			player_left.emit(msg.player_id)
 		P.ID_SHOT_FIRED:
-			shot_fired.emit(msg.shooter, msg.origin, msg.end, msg.hit)
+			shot_fired.emit(msg.shooter, msg.origin, msg.end, msg.hit, msg.headshot)
 		P.ID_KILLED:
 			killed.emit(msg.killer, msg.victim)
 		P.ID_MAP_DATA:

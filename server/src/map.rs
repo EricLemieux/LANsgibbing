@@ -2,7 +2,7 @@
 //! from the text format in PROTOCOL.md. The client parses the same text, so
 //! collision code here and in client/net/map.gd must agree.
 
-use crate::protocol::{CAPSULE_HEIGHT, CAPSULE_RADIUS};
+use crate::protocol::{PLAYER_HEIGHT, PLAYER_HALF_WIDTH};
 
 pub type Vec3 = [f32; 3];
 
@@ -140,7 +140,7 @@ impl Map {
     /// Clamps a player position so their collision box stays in bounds.
     pub fn clamp_to_bounds(&self, mut pos: Vec3) -> Vec3 {
         let [x0, z0, x1, z1] = self.bounds;
-        let r = CAPSULE_RADIUS;
+        let r = PLAYER_HALF_WIDTH;
         pos[0] = pos[0].clamp(x0 + r, x1 - r);
         pos[2] = pos[2].clamp(z0 + r, z1 - r);
         pos
@@ -202,18 +202,18 @@ impl Map {
     }
 }
 
-/// The player's collision box: the capsule's bounding box.
+/// The player's collision box for movement. Hitboxes are separate (sim.rs).
 pub fn player_box(pos: Vec3) -> Aabb {
-    let r = CAPSULE_RADIUS;
-    Aabb { min: [pos[0] - r, pos[1], pos[2] - r], max: [pos[0] + r, pos[1] + CAPSULE_HEIGHT, pos[2] + r] }
+    let r = PLAYER_HALF_WIDTH;
+    Aabb { min: [pos[0] - r, pos[1], pos[2] - r], max: [pos[0] + r, pos[1] + PLAYER_HEIGHT, pos[2] + r] }
 }
 
 fn player_extent_neg(axis: usize) -> f32 {
-    if axis == 1 { 0.0 } else { CAPSULE_RADIUS }
+    if axis == 1 { 0.0 } else { PLAYER_HALF_WIDTH }
 }
 
 fn player_extent_pos(axis: usize) -> f32 {
-    if axis == 1 { CAPSULE_HEIGHT } else { CAPSULE_RADIUS }
+    if axis == 1 { PLAYER_HEIGHT } else { PLAYER_HALF_WIDTH }
 }
 
 /// Strict overlap, ignoring contact within COLLISION_EPS.
@@ -228,7 +228,7 @@ fn overlaps_except(a: &Aabb, b: &Aabb, skip: usize) -> bool {
 
 /// Slab test. Returns the entry distance, or None if the ray misses or
 /// starts inside the box.
-fn ray_aabb(origin: Vec3, dir: Vec3, b: &Aabb) -> Option<f32> {
+pub(crate) fn ray_aabb(origin: Vec3, dir: Vec3, b: &Aabb) -> Option<f32> {
     let mut t0 = f32::NEG_INFINITY;
     let mut t1 = f32::INFINITY;
     for i in 0..3 {
@@ -303,7 +303,7 @@ spawn -10 0 0 -1.5708
         // Walking -X into the cube from x = 3 stops with the player's edge on its face.
         let (p, hit) = m.sweep_axis([3.0, 0.0, 0.0], 0, -5.0);
         assert!(hit);
-        assert_eq!(p[0], 1.0 + CAPSULE_RADIUS);
+        assert_eq!(p[0], 1.0 + PLAYER_HALF_WIDTH);
         // Flush against the face, sliding along Z isn't blocked.
         let (q, hit) = m.sweep_axis(p, 2, 3.0);
         assert!(!hit);

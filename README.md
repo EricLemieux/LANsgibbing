@@ -53,6 +53,13 @@ Players have no accounts or passwords: a player's name (ignoring ASCII case) is
 their identity, and two people can't be in the game under one name at once. That
 suits a LAN, where nobody needs to prove who they are.
 
+Players pick a model colour in the connect menu, and the client remembers it.
+The server saves each name's colour too, so a player on a new machine who
+hasn't picked one gets their saved colour back.
+
+Players are a box body with a ball head, and those are also the hitboxes. A
+body hit does 25 damage and a head hit 50, so two headshots kill.
+
 The server keeps a SQLite database (`--db`, default `data/lan-fps.db`; `--no-db`
 turns it off). A worker thread owns the connection, so the game loop never waits
 on it. The database holds:

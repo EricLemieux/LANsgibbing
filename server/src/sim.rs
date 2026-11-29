@@ -3,11 +3,11 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::map::{Map, Spawn, Vec3};
+use crate::map::{ray_aabb, Aabb, Map, Spawn, Vec3};
 use crate::protocol::{
-    EntityState, Input, BTN_FIRE, BTN_JUMP, CAPSULE_HEIGHT, CAPSULE_RADIUS, EYE_HEIGHT, FIRE_INTERVAL_TICKS, GRAVITY,
-    JUMP_SPEED, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS, MOVE_SPEED, RESPAWN_TICKS, TICK_RATE,
-    WEAPON_DAMAGE, WEAPON_RANGE,
+    EntityState, Input, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_FIRE, BTN_JUMP, EYE_HEIGHT,
+    FIRE_INTERVAL_TICKS, GRAVITY, HEADSHOT_DAMAGE, HEAD_RADIUS, JUMP_SPEED, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS,
+    MAX_REWIND_TICKS, MOVE_SPEED, PLAYER_HEIGHT, RESPAWN_TICKS, TICK_RATE, WEAPON_DAMAGE, WEAPON_RANGE,
 };
 
 const MAX_QUEUED_INPUTS: usize = 4;
@@ -59,7 +59,8 @@ impl Player {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum GameEvent {
-    Shot { shooter: u8, origin: Vec3, end: Vec3, hit: Option<u8> },
+    /// `headshot` is true when `hit` is set and the ray met the head first.
+    Shot { shooter: u8, origin: Vec3, end: Vec3, hit: Option<u8>, headshot: bool },
     Killed { killer: u8, victim: u8 },
     /// A player appeared at a spawn point, on joining or respawning.
     Spawned { player: u8, pos: Vec3, yaw: f32 },
@@ -69,6 +70,7 @@ pub enum GameEvent {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Pose {
     pos: Vec3,
+    yaw: f32,
     alive: bool,
 }
 
@@ -175,10 +177,10 @@ impl World {
         // Trace every shot before applying damage, so two players who fire
         // on the same tick can trade kills.
         let shots: Vec<_> = shooters.iter().map(|&(id, view)| (id, self.trace_shot(id, view))).collect();
-        for (shooter, (origin, end, hit)) in shots {
-            self.events.push(GameEvent::Shot { shooter, origin, end, hit });
+        for (shooter, (origin, end, hit, headshot)) in shots {
+            self.events.push(GameEvent::Shot { shooter, origin, end, hit, headshot });
             if let Some(victim) = hit.filter(|_| self.damage_enabled) {
-                self.damage(shooter, victim, WEAPON_DAMAGE);
+                self.damage(shooter, victim, if headshot { HEADSHOT_DAMAGE } else { WEAPON_DAMAGE });
             }
         }
 
@@ -188,7 +190,7 @@ impl World {
     fn record_frame(&mut self) {
         let mut poses = [None; MAX_PLAYERS];
         for (id, p) in self.players() {
-            poses[id as usize] = Some(Pose { pos: p.pos, alive: p.alive });
+            poses[id as usize] = Some(Pose { pos: p.pos, yaw: p.yaw, alive: p.alive });
         }
         self.history.push_back(Frame { tick: self.tick, poses });
         while self.history.len() > MAX_REWIND_TICKS as usize {
@@ -202,7 +204,7 @@ impl World {
     /// None if the player didn't exist then.
     fn pose_at(&self, id: u8, t: f64) -> Option<Pose> {
         let p = self.player(id)?;
-        let now = Pose { pos: p.pos, alive: p.alive };
+        let now = Pose { pos: p.pos, yaw: p.yaw, alive: p.alive };
         let t = t.clamp(self.tick.saturating_sub(MAX_REWIND_TICKS) as f64, self.tick as f64);
         let lo_tick = t.floor() as u32;
         if lo_tick >= self.tick {
@@ -225,7 +227,13 @@ impl World {
         if lo.alive != hi.alive || len(sub(hi.pos, lo.pos)) > TELEPORT_DISTANCE {
             return Some(if frac < 0.5 { lo } else { hi });
         }
-        Some(Pose { pos: add(lo.pos, scale(sub(hi.pos, lo.pos), frac)), alive: lo.alive })
+        // Turn the short way round, as the client's lerp_angle does.
+        let turn = (hi.yaw - lo.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        Some(Pose {
+            pos: add(lo.pos, scale(sub(hi.pos, lo.pos), frac)),
+            yaw: lo.yaw + turn * frac,
+            alive: lo.alive,
+        })
     }
 
     pub fn snapshot(&self) -> Vec<EntityState> {
@@ -242,28 +250,28 @@ impl World {
             .collect()
     }
 
-    /// Returns (origin, end, victim). The ray starts at the shooter's eye
-    /// now and stops at the first capsule, map box, the floor, or
-    /// WEAPON_RANGE. Capsules are where players were at `view` (None means
+    /// Returns (origin, end, victim, headshot). The ray starts at the
+    /// shooter's eye now and stops at the first hitbox, map box, the floor,
+    /// or WEAPON_RANGE. Hitboxes are where players were at `view` (None means
     /// now); a target must be alive both then and now.
-    fn trace_shot(&self, shooter: u8, view: Option<f64>) -> (Vec3, Vec3, Option<u8>) {
+    fn trace_shot(&self, shooter: u8, view: Option<f64>) -> (Vec3, Vec3, Option<u8>, bool) {
         let s = self.player(shooter).unwrap();
         let origin = s.eye();
         let dir = aim_dir(s.yaw, s.pitch);
         let mut max_t = self.map.raycast(origin, dir, WEAPON_RANGE);
         let mut hit = None;
+        let mut headshot = false;
         for (id, _) in self.players().filter(|&(id, p)| id != shooter && p.alive) {
             let Some(pose) = self.pose_at(id, view.unwrap_or(self.tick as f64)).filter(|p| p.alive) else {
                 continue;
             };
-            let a = add(pose.pos, [0.0, CAPSULE_RADIUS, 0.0]);
-            let b = add(pose.pos, [0.0, CAPSULE_HEIGHT - CAPSULE_RADIUS, 0.0]);
-            if let Some(t) = ray_capsule(origin, dir, max_t, a, b, CAPSULE_RADIUS) {
+            if let Some((t, head)) = ray_hitboxes(origin, dir, pose.pos, pose.yaw).filter(|&(t, _)| t < max_t) {
                 max_t = t;
                 hit = Some(id);
+                headshot = head;
             }
         }
-        (origin, add(origin, scale(dir, max_t)), hit)
+        (origin, add(origin, scale(dir, max_t)), hit, headshot)
     }
 
     fn damage(&mut self, attacker: u8, victim: u8, amount: u8) {
@@ -365,40 +373,47 @@ pub fn aim_dir(yaw: f32, pitch: f32) -> Vec3 {
     [-sy * cp, sp, -cy * cp]
 }
 
-/// Distance along the ray (origin + dir * t, 0 <= t <= max_t, dir unit) to
-/// a capsule with axis a..b, or None on a miss. The entry distance is exact
-/// for hits on the cylinder side seen head-on and a close estimate otherwise.
-fn ray_capsule(origin: Vec3, dir: Vec3, max_t: f32, a: Vec3, b: Vec3, r: f32) -> Option<f32> {
-    let (t, d2) = closest_ray_segment(origin, dir, max_t, a, b);
-    if d2 > r * r {
-        return None;
+/// Distance along a unit ray to a player's hitboxes standing at `pos`
+/// facing `yaw`, and whether the nearer one hit is the head. None on a miss.
+fn ray_hitboxes(origin: Vec3, dir: Vec3, pos: Vec3, yaw: f32) -> Option<(f32, bool)> {
+    let head = ray_sphere(origin, dir, add(pos, [0.0, PLAYER_HEIGHT - HEAD_RADIUS, 0.0]), HEAD_RADIUS);
+    let body = ray_body(origin, dir, pos, yaw);
+    match (head, body) {
+        (Some(h), Some(b)) => Some(if h <= b { (h, true) } else { (b, false) }),
+        (Some(h), None) => Some((h, true)),
+        (None, Some(b)) => Some((b, false)),
+        (None, None) => None,
     }
-    Some((t - (r * r - d2).sqrt()).max(0.0))
 }
 
-/// Closest approach between the ray segment origin..origin+dir*max_t and
-/// the segment a..b. Returns (t along the ray, squared distance). Adapted
-/// from Ericson, Real-Time Collision Detection, 5.1.9.
-fn closest_ray_segment(origin: Vec3, dir: Vec3, max_t: f32, a: Vec3, b: Vec3) -> (f32, f32) {
-    let d1 = scale(dir, max_t);
-    let d2 = sub(b, a);
-    let r = sub(origin, a);
-    let (e1, e2) = (dot(d1, d1), dot(d2, d2));
-    let (f, c, bb) = (dot(d2, r), dot(d1, r), dot(d1, d2));
-    let denom = e1 * e2 - bb * bb;
-    let mut s = if denom > 1e-9 { ((bb * f - c * e2) / denom).clamp(0.0, 1.0) } else { 0.0 };
-    let mut u = (bb * s + f) / e2;
-    if u < 0.0 {
-        u = 0.0;
-        s = (-c / e1).clamp(0.0, 1.0);
-    } else if u > 1.0 {
-        u = 1.0;
-        s = ((bb - c) / e1).clamp(0.0, 1.0);
+/// The body box, turned with the player: the ray is moved into the box's
+/// frame (x along the player's right, z along their forward) and slab-tested.
+fn ray_body(origin: Vec3, dir: Vec3, pos: Vec3, yaw: f32) -> Option<f32> {
+    let (sin, cos) = yaw.sin_cos();
+    let right = [cos, 0.0, -sin];
+    let forward = [-sin, 0.0, -cos];
+    let to_local = |v: Vec3| [dot(v, right), v[1], dot(v, forward)];
+    let body = Aabb {
+        min: [-BODY_HALF_WIDTH, 0.0, -BODY_HALF_DEPTH],
+        max: [BODY_HALF_WIDTH, BODY_HEIGHT, BODY_HALF_DEPTH],
+    };
+    ray_aabb(to_local(sub(origin, pos)), to_local(dir), &body)
+}
+
+/// Entry distance along a unit ray to a sphere, or None on a miss. 0 if the
+/// ray starts inside.
+fn ray_sphere(origin: Vec3, dir: Vec3, centre: Vec3, r: f32) -> Option<f32> {
+    let m = sub(origin, centre);
+    let b = dot(m, dir);
+    let c = dot(m, m) - r * r;
+    if c > 0.0 && b > 0.0 {
+        return None;
     }
-    let p1 = add(origin, scale(d1, s));
-    let p2 = add(a, scale(d2, u));
-    let diff = sub(p1, p2);
-    (s * max_t, dot(diff, diff))
+    let disc = b * b - c;
+    if disc < 0.0 {
+        return None;
+    }
+    Some((-b - disc.sqrt()).max(0.0))
 }
 
 fn add(a: Vec3, b: Vec3) -> Vec3 {
@@ -424,6 +439,7 @@ fn len(a: Vec3) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::PLAYER_HALF_WIDTH;
 
     /// No boxes, spawns on a 12 m cross facing the centre.
     const OPEN_MAP: &str = "\
@@ -456,13 +472,16 @@ spawn 0 0 -12 3.1416
         w.players[id as usize].as_mut().unwrap().pos = at;
     }
 
-    /// Player 0 at the origin facing -Z; player 1 `dist` metres in front.
+    /// Player 0 at the origin facing -Z; player 1 `dist` metres in front,
+    /// facing back at them.
     fn duel(dist: f32) -> World {
         let mut w = open_world();
         w.add_player(0, "a".into());
         w.add_player(1, "b".into());
         place(&mut w, 0, [0.0; 3]);
         place(&mut w, 1, [0.0, 0.0, -dist]);
+        w.players[0].as_mut().unwrap().yaw = 0.0;
+        w.players[1].as_mut().unwrap().yaw = std::f32::consts::PI;
         w.drain_events();
         w
     }
@@ -548,7 +567,7 @@ spawn 0 0 -12 3.1416
             w.push_input(0, input(seq, 0.0, 1.0, 0.0));
             w.step();
         }
-        assert_eq!(pos(&w)[2], -20.0 + CAPSULE_RADIUS);
+        assert_eq!(pos(&w)[2], -20.0 + PLAYER_HALF_WIDTH);
     }
 
     #[test]
@@ -582,23 +601,66 @@ spawn 0 0 -12 3.1416
     }
 
     #[test]
-    fn hitscan_hits_and_respects_cooldown() {
+    fn level_shot_is_a_headshot_and_respects_cooldown() {
         let mut w = duel(10.0);
         fire(&mut w, 1);
-        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - WEAPON_DAMAGE);
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - HEADSHOT_DAMAGE);
         let events = w.drain_events();
-        let GameEvent::Shot { hit, end, .. } = &events[0] else { panic!("{events:?}") };
-        assert_eq!(*hit, Some(1));
-        // Eye height is above the capsule's axis, so the ray enters the top cap.
-        let cap_entry = (CAPSULE_RADIUS.powi(2) - (EYE_HEIGHT - (CAPSULE_HEIGHT - CAPSULE_RADIUS)).powi(2)).sqrt();
-        assert!((end[2] + 10.0 - cap_entry).abs() < 1e-3, "end {end:?}");
-        // Holding fire for the next 7 ticks does nothing; the 8th fires.
+        let GameEvent::Shot { hit, end, headshot, .. } = &events[0] else { panic!("{events:?}") };
+        assert_eq!((*hit, *headshot), (Some(1), true));
+        // The head is centred at eye height, so a level shot meets its front.
+        assert!((end[2] + 10.0 - HEAD_RADIUS).abs() < 1e-4, "end {end:?}");
+        // Holding fire for the next 7 ticks does nothing; the 8th fires and
+        // the second headshot kills.
         for seq in 2..=8 {
             fire(&mut w, seq);
         }
         assert!(w.drain_events().is_empty());
         fire(&mut w, 9);
-        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - 2 * WEAPON_DAMAGE);
+        assert!(!w.player(1).unwrap().alive);
+    }
+
+    /// Fires at height `y` on a target `dist` metres straight ahead.
+    fn fire_at_height(w: &mut World, seq: u32, dist: f32, y: f32) -> GameEvent {
+        let pitch = ((y - EYE_HEIGHT) / dist).atan();
+        w.push_input(0, Input { seq, pitch, buttons: BTN_FIRE, ..Default::default() });
+        w.step();
+        w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Shot { .. })).unwrap()
+    }
+
+    #[test]
+    fn body_shot_does_body_damage() {
+        let mut w = duel(10.0);
+        let GameEvent::Shot { hit, headshot, end, .. } = fire_at_height(&mut w, 1, 10.0, 1.0) else { unreachable!() };
+        assert_eq!((hit, headshot), (Some(1), false));
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - WEAPON_DAMAGE);
+        // Player 1 faces us, so the ray meets the front of the box.
+        assert!((end[2] + 10.0 - BODY_HALF_DEPTH).abs() < 1e-3, "end {end:?}");
+    }
+
+    #[test]
+    fn body_box_turns_with_the_player() {
+        // 0.25 m off centre: inside the shoulders (0.3) but outside the
+        // depth (0.2), so it hits a target facing us and misses one side-on.
+        let mut w = duel(10.0);
+        place(&mut w, 1, [0.25, 0.0, -10.0]);
+        let GameEvent::Shot { hit, .. } = fire_at_height(&mut w, 1, 10.0, 1.0) else { unreachable!() };
+        assert_eq!(hit, Some(1));
+
+        let mut w = duel(10.0);
+        place(&mut w, 1, [0.25, 0.0, -10.0]);
+        w.players[1].as_mut().unwrap().yaw = std::f32::consts::FRAC_PI_2;
+        let GameEvent::Shot { hit, .. } = fire_at_height(&mut w, 1, 10.0, 1.0) else { unreachable!() };
+        assert_eq!(hit, None);
+    }
+
+    #[test]
+    fn nothing_between_head_and_shoulders() {
+        // Beside the head (more than HEAD_RADIUS out) and above the body.
+        let mut w = duel(10.0);
+        place(&mut w, 1, [0.25, 0.0, -10.0]);
+        let GameEvent::Shot { hit, .. } = fire_at_height(&mut w, 1, 10.0, 1.5) else { unreachable!() };
+        assert_eq!(hit, None);
     }
 
     #[test]
@@ -627,7 +689,7 @@ spawn 0 0 -12 3.1416
         w.add_player(2, "c".into());
         place(&mut w, 2, [0.0, 0.0, -5.0]);
         fire(&mut w, 1);
-        assert_eq!(w.player(2).unwrap().health, MAX_HEALTH - WEAPON_DAMAGE);
+        assert_eq!(w.player(2).unwrap().health, MAX_HEALTH - HEADSHOT_DAMAGE);
         assert_eq!(w.player(1).unwrap().health, MAX_HEALTH);
     }
 
@@ -717,11 +779,11 @@ spawn 0 0 0 0
         let mut seq = 0;
         // Walking without jumping stops flush against the step.
         walk(&mut w, &mut seq, 30, 0);
-        assert_eq!(pos(&w), [0.0, 0.0, -1.0 + CAPSULE_RADIUS]);
+        assert_eq!(pos(&w), [0.0, 0.0, -1.0 + PLAYER_HALF_WIDTH]);
         // Jumping climbs onto it, then the wall stops us on top.
         walk(&mut w, &mut seq, 60, BTN_JUMP);
         let p = pos(&w);
-        assert_eq!(p[2], -7.0 + CAPSULE_RADIUS);
+        assert_eq!(p[2], -7.0 + PLAYER_HALF_WIDTH);
         assert!(p[1] >= 1.0, "fell off the step: {p:?}");
     }
 
@@ -789,7 +851,7 @@ spawn 0 0 0 0
         assert!((w.player(1).unwrap().pos[0] - 1.0).abs() < 1e-4);
         // At tick 1 the target was still on the shooter's line.
         assert_eq!(fire_seen(&mut w, seq, 1, 0), Some(1));
-        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - WEAPON_DAMAGE);
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - HEADSHOT_DAMAGE);
     }
 
     #[test]
@@ -803,13 +865,13 @@ spawn 0 0 0 0
     fn lag_compensation_interpolates_between_ticks() {
         let mut w = map_world(LANE_MAP);
         let seq = strafe(&mut w, 6);
-        // A level shot from eye height crosses the capsule's top cap, which
-        // is 0.35 m wide there. At tick 3.5 the target was 0.42 m along the
-        // strafe, so the shot misses; at tick 2.5 (0.25 m) it hits.
-        assert_eq!(fire_seen(&mut w, seq, 3, 128), None);
+        // A level shot from eye height goes at the head, HEAD_RADIUS (0.2 m)
+        // wide. At tick 2.5 the target was 0.25 m along the strafe, so the
+        // shot misses; at tick 1.5 (0.083 m) it hits.
+        assert_eq!(fire_seen(&mut w, seq, 2, 128), None);
         let mut w = map_world(LANE_MAP);
         let seq = strafe(&mut w, 6);
-        assert_eq!(fire_seen(&mut w, seq, 2, 128), Some(1));
+        assert_eq!(fire_seen(&mut w, seq, 1, 128), Some(1));
     }
 
     #[test]

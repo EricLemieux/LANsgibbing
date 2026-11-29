@@ -1,6 +1,6 @@
 # lan-fps wire protocol
 
-Version **6**. This file is the source of truth. `server/src/protocol.rs` and
+Version **7**. This file is the source of truth. `server/src/protocol.rs` and
 `client/net/protocol.gd` mirror it by hand, so change all three together and
 bump `PROTOCOL_VERSION` when the wire format changes.
 
@@ -33,7 +33,7 @@ packet it can't decode.
 
 | Name | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 6 | |
+| `PROTOCOL_VERSION` | 7 | |
 | `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
@@ -41,10 +41,15 @@ packet it can't decode.
 | `GRAVITY` | 20.0 | m/s² |
 | `JUMP_SPEED` | 7.0 | m/s, about 1.2 m high |
 | `EYE_HEIGHT` | 1.6 | Shots start here above the player's position |
-| `CAPSULE_RADIUS` | 0.4 | Hitbox radius, and half the width of the collision box |
-| `CAPSULE_HEIGHT` | 1.8 | Hitbox and collision box height, including both caps |
+| `PLAYER_HALF_WIDTH` | 0.4 | Half the width of the movement collision box |
+| `PLAYER_HEIGHT` | 1.8 | Collision box height, and the top of the head |
+| `BODY_HEIGHT` | 1.4 | Body hitbox: a box from the feet up to here |
+| `BODY_HALF_WIDTH` | 0.3 | Body hitbox, half its width across the shoulders |
+| `BODY_HALF_DEPTH` | 0.2 | Body hitbox, half its depth front to back |
+| `HEAD_RADIUS` | 0.2 | Head hitbox: a sphere centred `PLAYER_HEIGHT - HEAD_RADIUS` (= `EYE_HEIGHT`) up |
 | `MAX_HEALTH` | 100 | |
-| `WEAPON_DAMAGE` | 25 | Per hit, so 4 hits kill |
+| `WEAPON_DAMAGE` | 25 | Per body hit, so 4 kill |
+| `HEADSHOT_DAMAGE` | 50 | Per head hit, so 2 kill |
 | `WEAPON_RANGE` | 100.0 | m |
 | `FIRE_INTERVAL_TICKS` | 8 | Simulated inputs between shots (~3.75 shots/s) |
 | `RESPAWN_TICKS` | 90 | Server ticks from death to respawn (3 s) |
@@ -55,7 +60,7 @@ packet it can't decode.
 
 Godot conventions: Y up, -Z forward, metres. `yaw` is radians around +Y, 0
 facing -Z. `pitch` is radians, positive looks up, clamped to ±1.55. A player's
-position is the bottom of their capsule.
+position is the point between their feet.
 
 ## Maps
 
@@ -81,8 +86,8 @@ named `Spawn*` become spawns that face along their Y rotation.
 ## Collision
 
 Movement collides the player's collision box with map boxes. The collision
-box is the capsule's bounding box: `pos ± CAPSULE_RADIUS` on X and Z, and
-`pos.y .. pos.y + CAPSULE_HEIGHT` on Y. Players don't collide with each
+box is axis-aligned and doesn't turn: `pos ± PLAYER_HALF_WIDTH` on X and Z, and
+`pos.y .. pos.y + PLAYER_HEIGHT` on Y. Players don't collide with each
 other. `EPS = 1e-4`.
 
 `sweep(axis, delta)` moves along one axis and stops at the nearest box in
@@ -129,14 +134,30 @@ if fire held and fire_cooldown == 0: fire, fire_cooldown = FIRE_INTERVAL_TICKS
    fire on the same tick can kill each other. A shot is a ray from
    `pos + (0, EYE_HEIGHT, 0)` along
    `(-sin yaw cos pitch, sin pitch, -cos yaw cos pitch)`. It stops at the
-   nearest living capsule other than the shooter, the nearest map box, the
-   floor (y = 0), or `WEAPON_RANGE`. The shooter's eye is where they are
-   now, but other players are rewound to the input's view time (see Lag
-   compensation). During intermission shots fire but do no damage.
+   nearest hitbox of a living player other than the shooter, the nearest
+   map box, the floor (y = 0), or `WEAPON_RANGE`. The shooter's eye is where
+   they are now, but other players are rewound to the input's view time
+   (see Lag compensation). During intermission shots fire but do no damage.
+
+   Each player has two hitboxes (see Hitboxes). A hit on the head does
+   `HEADSHOT_DAMAGE`, on the body `WEAPON_DAMAGE`.
 4. Count kills and deaths, let the game mode score them, and check whether
    the round is over (see Rounds).
 5. Send `ShotFired`, `Killed`, `Spawned` and `MatchState` events, one
    `Scoreboard` if any score changed, then a `Snapshot` to each client.
+
+## Hitboxes
+
+A player is a box body with a ball head, both relative to `pos`:
+
+- Body: a box from y = 0 to `BODY_HEIGHT`, `2 × BODY_HALF_WIDTH` wide along
+  the player's right (`(cos yaw, 0, -sin yaw)`) and `2 × BODY_HALF_DEPTH`
+  deep along their forward (`(-sin yaw, 0, -cos yaw)`). It turns with yaw.
+- Head: a sphere of `HEAD_RADIUS` centred at y = `PLAYER_HEIGHT - HEAD_RADIUS`,
+  which is eye height, so a level shot at someone's eyes is a headshot.
+
+A ray hits whichever it enters first. Clients draw players with the same
+shapes, so what you see is what you can hit.
 
 ## Lag compensation
 
@@ -146,11 +167,11 @@ carries that time as `view_tick` plus `view_frac`/256: the interpolation
 render tick when the input was made. `view_tick` 0 means "now", with no
 rewind.
 
-The server records every player's position and alive flag at the end of
+The server records every player's position, yaw and alive flag at the end of
 each tick, for the last `MAX_REWIND_TICKS` ticks. Tracing a shot, it
 clamps the view time to `[tick - MAX_REWIND_TICKS, tick]` and places each
 other player there, interpolating linearly between the two recorded ticks
-around it, the same way the client does. If the player was alive in one of
+around it (yaw the short way round), the same way the client does. If the player was alive in one of
 those ticks and dead in the other, or moved more than 3 m between them, it
 uses the nearer tick instead. A player hit this way must be alive both at
 the view time and now. Map boxes don't move and aren't rewound.
@@ -173,11 +194,19 @@ zero, everyone respawns, and the next round starts on the same map.
 
 | ID | Name | Ch | Fields |
 |---|---|---|---|
-| 0x01 | `Hello` | 1 | `u16 version`, `str name` |
+| 0x01 | `Hello` | 1 | `u16 version`, `str name`, `u32 colour` |
 | 0x10 | `Input` | 0 | `u32 seq`, `f32 move_x`, `f32 move_y`, `f32 yaw`, `f32 pitch`, `u8 buttons`, `u32 view_tick`, `u8 view_frac` |
 
 `Hello` must be the first message. The server answers with `Welcome` or
 `Reject`.
+
+Colours are `0x00RRGGBB`. `Hello.colour` is the player's chosen model colour,
+or `0xFFFFFFFF` for "no choice". The server saves a chosen colour for the
+name. With no choice it starts the player on a default (a fixed palette
+indexed by player ID), then switches to the saved colour, if there is one,
+with `PlayerColour` once the database answers. The server reads a `Hello`
+that ends after the name (as from clients before version 7) as "no
+choice", so those clients get `Reject(VersionMismatch)`.
 
 The client sends one `Input` per client tick, with `seq` starting at 1 and
 going up by 1 each time. The server queues them per player and simulates one
@@ -198,14 +227,15 @@ after a frame hitch, stays well inside the allowance.
 |---|---|---|---|
 | 0x02 | `Welcome` | 1 | `u8 player_id`, `u16 tick_rate`, `u32 server_tick` |
 | 0x03 | `Reject` | 1 | `u8 reason` |
-| 0x04 | `PlayerJoined` | 1 | `u8 player_id`, `str name` |
+| 0x04 | `PlayerJoined` | 1 | `u8 player_id`, `str name`, `u32 colour` |
 | 0x05 | `PlayerLeft` | 1 | `u8 player_id` |
-| 0x06 | `ShotFired` | 1 | `u8 shooter`, `f32×3 origin`, `f32×3 end`, `u8 hit` (0xff = miss) |
+| 0x06 | `ShotFired` | 1 | `u8 shooter`, `f32×3 origin`, `f32×3 end`, `u8 hit` (0xff = miss), `u8 headshot` (1 if `hit` was in the head) |
 | 0x07 | `Killed` | 1 | `u8 killer`, `u8 victim` |
 | 0x08 | `MapData` | 1 | `str map_name`, `str mode`, `u32 hash`, `u32 length`, then `length` bytes of map text |
 | 0x09 | `Spawned` | 1 | `u8 player_id`, `f32×3 pos`, `f32 yaw` |
 | 0x0A | `Scoreboard` | 1 | `u8 count`, then `count` × (`u8 player_id`, `i16 score`, `u16 kills`, `u16 deaths`, `u16 rating`) |
 | 0x0B | `MatchState` | 1 | `u8 phase` (1 playing, 2 intermission), `u32 ends_at_tick`, `i16 score_limit`, `u8 winner` (0xff = none or draw) |
+| 0x0C | `PlayerColour` | 1 | `u8 player_id`, `u32 colour` |
 | 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`) |
 
 Snapshot `flags`: bit 0 alive.
@@ -228,7 +258,8 @@ After `Welcome`, the server sends `MapData`, `MatchState`, then
 `PlayerJoined` for every player already in the game, including the new
 player. It broadcasts the new player's `PlayerJoined` to the others. On the
 next tick everyone gets the new player's `Spawned` and a `Scoreboard`.
-`PlayerLeft` goes to everyone when a player disconnects.
+`PlayerLeft` goes to everyone when a player disconnects. `PlayerColour` goes
+to everyone when a player's colour changes after `PlayerJoined`.
 
 `MapData.hash` is 32-bit FNV-1a over the map text with `\r` bytes removed.
 The client checks it and its own parse of the text, and disconnects if

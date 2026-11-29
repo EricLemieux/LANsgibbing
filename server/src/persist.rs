@@ -55,6 +55,8 @@ const MIGRATIONS: &[&str] = &["
         reason TEXT NOT NULL,
         created_at INTEGER NOT NULL
     );
+", "
+    ALTER TABLE players ADD COLUMN colour INTEGER;
 "];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,8 +98,9 @@ impl Ban {
 #[derive(Debug)]
 pub enum Job {
     /// A player joined; record them and look up their rating. `slot` is the
-    /// in-game player ID, echoed back in the reply.
-    Join { slot: u8, name: String, mode: String },
+    /// in-game player ID, echoed back in the reply. A chosen `colour` is
+    /// saved; with None the saved one, if any, comes back in the reply.
+    Join { slot: u8, name: String, mode: String, colour: Option<u32> },
     Round(RoundRecord),
     /// Adds a ban, or replaces the one for the same name.
     Ban(Ban),
@@ -106,7 +109,8 @@ pub enum Job {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
-    Rating { slot: u8, name: String, rating: f64 },
+    /// Answer to `Join`: the player's rating and saved colour.
+    Joined { slot: u8, name: String, rating: f64, colour: Option<u32> },
     /// New ratings, by name, for everyone in a saved round.
     RoundSaved { ratings: Vec<(String, f64)> },
 }
@@ -193,12 +197,16 @@ fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
 fn run_job(conn: &mut Connection, job: Job) -> rusqlite::Result<Option<Reply>> {
     let now = unix_now();
     match job {
-        Job::Join { slot, name, mode } => {
+        Job::Join { slot, name, mode, colour } => {
             let tx = conn.transaction()?;
             let id = upsert_player(&tx, &name, now)?;
             let rating = rating_of(&tx, id, &mode)?;
+            if let Some(c) = colour {
+                tx.execute("UPDATE players SET colour = ? WHERE id = ?", params![c, id])?;
+            }
+            let colour = tx.query_row("SELECT colour FROM players WHERE id = ?", [id], |r| r.get(0))?;
             tx.commit()?;
-            Ok(Some(Reply::Rating { slot, name, rating }))
+            Ok(Some(Reply::Joined { slot, name, rating, colour }))
         }
         Job::Round(round) => save_round(conn, &round, now).map(Some),
         Job::Ban(ban) => {
@@ -332,8 +340,8 @@ mod tests {
     fn new_player_starts_at_initial_rating() {
         let db = TempDb::new("join");
         let p = Persist::open(&db.0).unwrap();
-        p.send(Job::Join { slot: 3, name: "ada".into(), mode: "deathmatch".into() });
-        assert_eq!(wait(&p), Reply::Rating { slot: 3, name: "ada".into(), rating: INITIAL_RATING });
+        p.send(Job::Join { slot: 3, name: "ada".into(), mode: "deathmatch".into(), colour: None });
+        assert_eq!(wait(&p), Reply::Joined { slot: 3, name: "ada".into(), rating: INITIAL_RATING, colour: None });
     }
 
     #[test]
@@ -346,8 +354,8 @@ mod tests {
         }
         // Names match case-insensitively, and the data is still there after reopening.
         let p = Persist::open(&db.0).unwrap();
-        p.send(Job::Join { slot: 0, name: "ADA".into(), mode: "deathmatch".into() });
-        assert_eq!(wait(&p), Reply::Rating { slot: 0, name: "ADA".into(), rating: 1016.0 });
+        p.send(Job::Join { slot: 0, name: "ADA".into(), mode: "deathmatch".into(), colour: None });
+        assert_eq!(wait(&p), Reply::Joined { slot: 0, name: "ADA".into(), rating: 1016.0, colour: None });
 
         let conn = Connection::open(&db.0).unwrap();
         let (rounds, wins, kills): (i64, i64, i64) = conn
@@ -395,10 +403,23 @@ mod tests {
             p.send(Job::Ban(ban("bob", None)));
             p.send(Job::Unban { name: "BOB".into() });
             // A round-trip through the worker means the jobs before it ran.
-            p.send(Job::Join { slot: 0, name: "x".into(), mode: "deathmatch".into() });
+            p.send(Job::Join { slot: 0, name: "x".into(), mode: "deathmatch".into(), colour: None });
             wait(&p);
         }
         let mut p = Persist::open(&db.0).unwrap();
         assert_eq!(p.take_bans(), vec![ban("ada", Some("10.0.0.5"))]);
+    }
+
+    #[test]
+    fn colour_is_saved_and_returned_when_not_chosen() {
+        let db = TempDb::new("colour");
+        let p = Persist::open(&db.0).unwrap();
+        let join = |colour| Job::Join { slot: 1, name: "ada".into(), mode: "deathmatch".into(), colour };
+        p.send(join(Some(0x123456)));
+        assert!(matches!(wait(&p), Reply::Joined { colour: Some(0x123456), .. }));
+        p.send(join(None));
+        assert!(matches!(wait(&p), Reply::Joined { colour: Some(0x123456), .. }));
+        p.send(join(Some(0xabcdef)));
+        assert!(matches!(wait(&p), Reply::Joined { colour: Some(0xabcdef), .. }));
     }
 }
