@@ -13,6 +13,10 @@
 #                        our rating to rise above 1000 (needs a server with a
 #                        database), and the next round to start
 #   --victim             then stand still until killed and respawned
+#   --strafe             with --victim: strafe left and right instead
+#   --accuracy PCT       with --shoot: at least PCT% of shots must hit
+#   --trail METRES       with --shoot: aim this far behind a moving target's
+#                        centre, so hits depend on lag compensation
 #   --bad-version        send the wrong protocol version, expect a Reject
 #   --expect-kick        then print "waiting to be kicked" and expect a
 #                        Reject(Kicked) from the admin
@@ -22,6 +26,7 @@ extends SceneTree
 const P := preload("res://net/protocol.gd")
 const NetScript := preload("res://net/net.gd")
 const Prediction := preload("res://game/prediction.gd")
+const Interpolation := preload("res://game/interpolation.gd")
 const WALK_INPUTS := P.TICK_RATE * 3
 const JUMP_AT_SEQS := [40, 60]
 ## With walls in the way the walk can stop early; it must cover at least this.
@@ -29,10 +34,12 @@ const MIN_WALK_METRES := 2.0
 
 var net: Node
 var prediction := Prediction.new()
+## Other players as the game would draw them, a couple of ticks behind.
+var interp := Interpolation.new()
 var opts := {
 	"server": "127.0.0.1:%d" % P.DEFAULT_PORT, "name": "bot", "players": 0, "hold": 0.0,
 	"shoot": false, "round_end": false, "victim": false, "bad_version": false,
-	"expect_kick": false,
+	"expect_kick": false, "strafe": false, "accuracy": 0.0, "trail": 0.0,
 }
 var phase := "connecting"
 var deadline := 20.0
@@ -45,6 +52,7 @@ var latest_ack := 0
 var saw_self_join := false
 var reject_reason := 0
 var hits := 0
+var shots := 0
 var died := false
 var spawn_yaw = null
 var phase_seen := []  # MatchState phases received, in order
@@ -62,8 +70,10 @@ func _initialize() -> void:
 			saw_self_join = true)
 	net.snapshot_received.connect(_on_snapshot)
 	net.shot_fired.connect(func(shooter: int, _o: Vector3, _e: Vector3, hit: int) -> void:
-		if shooter == net.player_id and hit >= 0:
-			hits += 1)
+		if shooter == net.player_id:
+			shots += 1
+			if hit >= 0:
+				hits += 1)
 	net.killed.connect(_on_killed)
 	net.spawned.connect(func(id: int, _pos: Vector3, yaw: float) -> void:
 		if id == net.player_id:
@@ -88,6 +98,7 @@ func _initialize() -> void:
 
 func _process(delta: float) -> bool:
 	clock += delta
+	interp.advance(delta)
 	if clock > deadline:
 		_finish("timeout in phase %s (ack %d, players %d)" % [phase, latest_ack, latest.size()])
 	match phase:
@@ -113,12 +124,22 @@ func _process(delta: float) -> bool:
 				var target := _target()
 				if target.is_empty():
 					return false
+				# Aim where the game would draw them: interpolated, a couple
+				# of ticks in the past. Lag compensation makes that count.
+				var seen := interp.sample(target.player_id)
+				if seen.is_empty() or not seen.alive:
+					return false
+				# The newest snapshot is ahead of what we see, so it gives the
+				# direction they're moving in.
+				var ahead: Vector3 = target.pos - seen.pos
+				ahead.y = 0.0
+				var aim_at: Vector3 = seen.pos - ahead.normalized() * opts.trail
 				# Aim from our eye at their chest, so a height difference is fine.
 				var eye: Vector3 = latest[net.player_id].pos + Vector3.UP * P.EYE_HEIGHT
-				var d: Vector3 = target.pos + Vector3.UP * 1.2 - eye
+				var d: Vector3 = aim_at + Vector3.UP * 1.2 - eye
 				var yaw := atan2(-d.x, -d.z)
 				var pitch := atan2(d.y, Vector2(d.x, d.z).length())
-				var seq: int = net.send_input(Vector2.ZERO, yaw, pitch, P.BTN_FIRE)
+				var seq: int = net.send_input(Vector2.ZERO, yaw, pitch, P.BTN_FIRE, interp.render_tick)
 				prediction.apply(seq, Vector2.ZERO, yaw, P.BTN_FIRE)
 		"round_end":
 			# Intermission, then the next round.
@@ -126,6 +147,11 @@ func _process(delta: float) -> bool:
 				print("won the round, rating now %d; next round started" % my_rating)
 				_pass()
 		"victim":
+			if opts.strafe and _tick_due():
+				# 2.5 m one way, then back, at full speed.
+				sent += 1
+				var dir := 1.0 if (sent / 15) % 2 == 0 else -1.0
+				net.send_input(Vector2(dir, 0), spawn_yaw, 0.0)
 			var me: Dictionary = latest.get(net.player_id, {})
 			if died and not me.is_empty() and me.alive and me.health == P.MAX_HEALTH:
 				print("respawned at %s" % me.pos)
@@ -144,7 +170,8 @@ func _tick_due() -> bool:
 	return true
 
 
-func _on_snapshot(_tick: int, last_input_seq: int, entities: Array) -> void:
+func _on_snapshot(tick: int, last_input_seq: int, entities: Array) -> void:
+	interp.push(tick, entities)
 	latest_ack = last_input_seq
 	latest.clear()
 	for e in entities:
@@ -165,7 +192,11 @@ func _on_killed(killer: int, victim: int) -> void:
 		if hits != needed:
 			_finish("killed after %d hits, expected %d" % [hits, needed])
 			return
-		print("killed player %d with %d hits" % [victim, hits])
+		var accuracy := 100.0 * hits / maxi(shots, 1)
+		print("killed player %d with %d hits from %d shots (%.0f%%)" % [victim, hits, shots, accuracy])
+		if accuracy < opts.accuracy:
+			_finish("accuracy %.0f%% is under %.0f%%" % [accuracy, opts.accuracy])
+			return
 		if opts.round_end:
 			phase = "round_end"
 		else:
@@ -268,4 +299,12 @@ func _parse_args() -> void:
 				opts.bad_version = true
 			"--expect-kick":
 				opts.expect_kick = true
+			"--strafe":
+				opts.strafe = true
+			"--accuracy":
+				i += 1
+				opts.accuracy = float(args[i])
+			"--trail":
+				i += 1
+				opts.trail = float(args[i])
 		i += 1

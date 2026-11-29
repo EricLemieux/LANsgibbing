@@ -1,7 +1,7 @@
 ## Wire format. Mirrors protocol/PROTOCOL.md and server/src/protocol.rs; keep
 ## all three in sync.
 
-const PROTOCOL_VERSION := 5
+const PROTOCOL_VERSION := 6
 const TICK_RATE := 30
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
@@ -50,6 +50,7 @@ const REJECT_BAD_NAME := 3
 const REJECT_PROTOCOL_ERROR := 4
 const REJECT_NAME_TAKEN := 5
 const REJECT_KICKED := 6
+const REJECT_BANNED := 7
 
 const SNAPSHOT_HEADER_BYTES := 10
 const SNAPSHOT_ENTITY_BYTES := 27
@@ -63,6 +64,7 @@ static func reject_text(reason: int) -> String:
 		REJECT_PROTOCOL_ERROR: return "protocol error"
 		REJECT_NAME_TAKEN: return "someone in the game already has that name"
 		REJECT_KICKED: return "an admin kicked you"
+		REJECT_BANNED: return "you are banned from this server"
 	return "unknown reason %d" % reason
 
 
@@ -74,7 +76,9 @@ static func encode_hello(version: int, player_name: String) -> PackedByteArray:
 	return b.data_array
 
 
-static func encode_input(seq: int, move: Vector2, yaw: float, pitch: float, buttons: int) -> PackedByteArray:
+## `view_tick` is the fractional server tick other players were drawn at
+## (interpolation's render tick), for lag compensation. 0 or less means "now".
+static func encode_input(seq: int, move: Vector2, yaw: float, pitch: float, buttons: int, view_tick: float) -> PackedByteArray:
 	var b := StreamPeerBuffer.new()
 	b.put_u8(ID_INPUT)
 	b.put_u32(seq)
@@ -83,6 +87,12 @@ static func encode_input(seq: int, move: Vector2, yaw: float, pitch: float, butt
 	b.put_float(yaw)
 	b.put_float(pitch)
 	b.put_u8(buttons)
+	if view_tick <= 0.0:
+		b.put_u32(0)
+		b.put_u8(0)
+	else:
+		b.put_u32(int(view_tick))
+		b.put_u8(int((view_tick - floorf(view_tick)) * 256.0))
 	return b.data_array
 
 

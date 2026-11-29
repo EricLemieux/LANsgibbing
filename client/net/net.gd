@@ -67,12 +67,14 @@ func close() -> void:
 
 
 ## Sends one tick of input and returns its sequence number, or 0 if not
-## joined. Call once per physics tick.
-func send_input(move: Vector2, yaw: float, pitch: float, buttons: int = 0) -> int:
+## joined. Call once per physics tick. `view_tick` is the server tick other
+## players are drawn at (Interpolation.render_tick); the server rewinds them
+## to it when tracing this input's shot.
+func send_input(move: Vector2, yaw: float, pitch: float, buttons: int = 0, view_tick: float = 0.0) -> int:
 	if state != State.JOINED:
 		return 0
 	_input_seq += 1
-	_peer.send(P.CH_UNRELIABLE, P.encode_input(_input_seq, move, yaw, pitch, buttons), 0)
+	_peer.send(P.CH_UNRELIABLE, P.encode_input(_input_seq, move, yaw, pitch, buttons, view_tick), 0)
 	_conn.flush()
 	return _input_seq
 

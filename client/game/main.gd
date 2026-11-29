@@ -100,7 +100,9 @@ func _physics_process(_delta: float) -> void:
             buttons |= P.BTN_JUMP
         if Input.is_action_pressed("fire"):
             buttons |= P.BTN_FIRE
-    var seq := Net.send_input(move, _yaw, _pitch, buttons)
+    # The server rewinds other players to the tick we're drawing them at, so
+    # shots land where they looked like they did.
+    var seq := Net.send_input(move, _yaw, _pitch, buttons, _interp.render_tick)
     _prediction.apply(seq, move, _yaw, buttons)
 
     # Same order as step_player on the server: count down, then fire.

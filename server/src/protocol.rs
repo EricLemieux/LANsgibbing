@@ -1,6 +1,6 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
-pub const PROTOCOL_VERSION: u16 = 5;
+pub const PROTOCOL_VERSION: u16 = 6;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -16,6 +16,8 @@ pub const MAX_HEALTH: u8 = 100;
 pub const WEAPON_DAMAGE: u8 = 25;
 pub const WEAPON_RANGE: f32 = 100.0;
 pub const FIRE_INTERVAL_TICKS: u8 = 8;
+/// Lag compensation rewinds other players at most this far (~333 ms).
+pub const MAX_REWIND_TICKS: u32 = 10;
 pub const RESPAWN_TICKS: u32 = 90;
 
 pub const BTN_JUMP: u8 = 1 << 0;
@@ -56,6 +58,7 @@ pub enum RejectReason {
     /// Someone in the game already has this name (case-insensitively).
     NameTaken = 5,
     Kicked = 6,
+    Banned = 7,
 }
 
 impl RejectReason {
@@ -67,6 +70,7 @@ impl RejectReason {
             4 => Self::ProtocolError,
             5 => Self::NameTaken,
             6 => Self::Kicked,
+            7 => Self::Banned,
             _ => return None,
         })
     }
@@ -80,6 +84,18 @@ pub struct Input {
     pub yaw: f32,
     pub pitch: f32,
     pub buttons: u8,
+    /// The server tick the client was showing other players at when it
+    /// made this input, for lag compensation. 0 means "now".
+    pub view_tick: u32,
+    /// Fraction of a tick past `view_tick`, in 1/256ths.
+    pub view_frac: u8,
+}
+
+impl Input {
+    /// `view_tick` plus its fraction, or None for "now".
+    pub fn view_time(&self) -> Option<f64> {
+        (self.view_tick != 0).then(|| self.view_tick as f64 + self.view_frac as f64 / 256.0)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -244,6 +260,8 @@ impl ClientMsg {
                 yaw: r.f32()?,
                 pitch: r.f32()?,
                 buttons: r.u8()?,
+                view_tick: r.u32()?,
+                view_frac: r.u8()?,
             }),
             _ => return Err(DecodeError),
         };
@@ -267,6 +285,8 @@ impl ClientMsg {
                 w.f32(i.yaw);
                 w.f32(i.pitch);
                 w.u8(i.buttons);
+                w.u32(i.view_tick);
+                w.u8(i.view_frac);
             }
         }
         w.buf
@@ -448,7 +468,16 @@ mod tests {
     fn client_msgs_round_trip() {
         let msgs = [
             ClientMsg::Hello { version: 1, name: "ada".into() },
-            ClientMsg::Input(Input { seq: 7, move_x: -1.0, move_y: 0.5, yaw: 3.0, pitch: -0.2, buttons: 1 }),
+            ClientMsg::Input(Input {
+                seq: 7,
+                move_x: -1.0,
+                move_y: 0.5,
+                yaw: 3.0,
+                pitch: -0.2,
+                buttons: 1,
+                view_tick: 90_000,
+                view_frac: 128,
+            }),
         ];
         for m in msgs {
             assert_eq!(ClientMsg::decode(&m.encode()), Ok(m));

@@ -61,7 +61,11 @@ The server runs a small web admin (axum, with htmx bundled into the binary) at
 - **Live** refreshes every second. It shows the map, round phase, time left and
   every connected player with score, rating, ping and address. Its buttons kick
   a player (their client shows "an admin kicked you") or end the round now,
-  scored as if the time limit had run out, so it counts for ratings.
+  scored as if the time limit had run out, so it counts for ratings. **Ban**
+  bans the player's name and IP address (the IP only if it isn't loopback,
+  since every local client shares that one) and disconnects them.
+- **Bans** lists bans, unbans, and bans names that aren't online. Bans are
+  stored in the database; with `--no-db` they last until the server restarts.
 - **Leaderboard**, **Rounds** and the round and player pages read the database.
   They open their own read-only connections and never touch the game loop.
 
@@ -73,6 +77,22 @@ another site can't send them through your browser.
 The game loop stays synchronous. It publishes a status snapshot to the admin
 three times a second and applies admin commands at the start of a tick. The
 POST waits for that, so the page you see afterwards already reflects the kick.
+
+## Hardening
+
+- **Lag compensation.** Clients draw other players about 67 ms in the past.
+  Each input carries the tick the client was drawing, and the server traces
+  that input's shot against players rewound to it (up to 333 ms), so a shot
+  hits if it was on target on the shooter's screen. The e2e tests shoot 0.3 m
+  behind a strafing target's centre: every shot hits with lag compensation,
+  and about 1 in 10 without it.
+- **Rate limiting.** Each connection may send a burst of 60 packets, refilled
+  at 60 a second (twice the input rate). Extra packets are dropped, and a
+  client that keeps sending at 4x the input rate or more is disconnected.
+- **Bans** by name and IP, from the admin (see above).
+- **No delta snapshots.** A full 16-player snapshot is 442 bytes. That's
+  about 1.7 Mbit/s for the whole server at 30 Hz, nothing on a LAN, so
+  snapshots stay full and simple.
 
 ## Toolchain note
 

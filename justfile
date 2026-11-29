@@ -15,7 +15,7 @@ test:
     cargo test --manifest-path server/Cargo.toml
     just e2e
 
-# Godot bots against throwaway servers on ports 7796-7799
+# Godot bots against throwaway servers on ports 7795-7799
 e2e:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -38,6 +38,7 @@ e2e:
     $srv --bind 127.0.0.1:7798 --map maps/duel.map --score-limit 1 --intermission 2 --db "$db" --no-admin 2>/dev/null & pids+=($!)
     $srv --bind 127.0.0.1:7797 --map "$big" --no-db --no-admin 2>/dev/null & pids+=($!)
     $srv --bind 127.0.0.1:7796 --no-db --admin 127.0.0.1:8796 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7795 --map maps/duel.map --no-db --no-admin 2>/dev/null & pids+=($!)
     sleep 0.3
 
     {{bot}} --server 127.0.0.1:7799 --name ada
@@ -55,6 +56,14 @@ e2e:
     wait $victim
 
     {{bot}} --server 127.0.0.1:7797 --name big
+
+    # Lag compensation: shots aimed 0.3 m behind a strafing target's centre,
+    # as the shooter sees it, all hit. Without rewinding, most miss.
+    {{bot}} --server 127.0.0.1:7795 --name strafer --victim --strafe &
+    victim=$!
+    sleep 1.5
+    {{bot}} --server 127.0.0.1:7795 --name sniper --shoot --trail 0.3 --accuracy 100
+    wait $victim
 
     # Kick a Godot client from the web admin. It's the only player, so ID 0.
     {{bot}} --server 127.0.0.1:7796 --name kickme --expect-kick > "$kicklog" &

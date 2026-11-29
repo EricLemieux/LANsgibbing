@@ -48,6 +48,13 @@ const MIGRATIONS: &[&str] = &["
         rating_after REAL NOT NULL,
         PRIMARY KEY (match_id, player_id)
     );
+", "
+    CREATE TABLE bans (
+        name TEXT PRIMARY KEY COLLATE NOCASE,
+        ip TEXT,
+        reason TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
 "];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,12 +76,32 @@ pub struct RoundRecord {
     pub players: Vec<RoundPlayer>,
 }
 
+/// A banned name, and the IP address it played from if that was banned too.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ban {
+    pub name: String,
+    pub ip: Option<String>,
+    pub reason: String,
+    /// Unix seconds.
+    pub created_at: i64,
+}
+
+impl Ban {
+    /// True if a player with this name, connecting from `ip`, is banned.
+    pub fn matches(&self, name: &str, ip: Option<&str>) -> bool {
+        self.name.eq_ignore_ascii_case(name) || (self.ip.is_some() && self.ip.as_deref() == ip)
+    }
+}
+
 #[derive(Debug)]
 pub enum Job {
     /// A player joined; record them and look up their rating. `slot` is the
     /// in-game player ID, echoed back in the reply.
     Join { slot: u8, name: String, mode: String },
     Round(RoundRecord),
+    /// Adds a ban, or replaces the one for the same name.
+    Ban(Ban),
+    Unban { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +114,7 @@ pub enum Reply {
 pub struct Persist {
     jobs: Sender<Job>,
     replies: Receiver<Reply>,
+    bans: Vec<Ban>,
 }
 
 impl Persist {
@@ -97,6 +125,7 @@ impl Persist {
         let mut conn = Connection::open(path)?;
         configure(&conn)?;
         migrate(&mut conn)?;
+        let bans = load_bans(&conn)?;
         let (jobs, job_rx) = channel::<Job>();
         let (reply_tx, replies) = channel();
         std::thread::Builder::new()
@@ -104,17 +133,24 @@ impl Persist {
             .spawn(move || {
                 for job in job_rx {
                     match run_job(&mut conn, job) {
-                        Ok(reply) => {
+                        Ok(Some(reply)) => {
                             if reply_tx.send(reply).is_err() {
                                 break;
                             }
                         }
+                        Ok(None) => {}
                         Err(e) => eprintln!("persist: {e}"),
                     }
                 }
             })
             .expect("spawn persist thread");
-        Ok(Self { jobs, replies })
+        Ok(Self { jobs, replies, bans })
+    }
+
+    /// The bans stored when the database was opened. The server keeps the
+    /// live list in memory and sends changes back as jobs.
+    pub fn take_bans(&mut self) -> Vec<Ban> {
+        std::mem::take(&mut self.bans)
     }
 
     pub fn send(&self, job: Job) {
@@ -154,7 +190,7 @@ fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn run_job(conn: &mut Connection, job: Job) -> rusqlite::Result<Reply> {
+fn run_job(conn: &mut Connection, job: Job) -> rusqlite::Result<Option<Reply>> {
     let now = unix_now();
     match job {
         Job::Join { slot, name, mode } => {
@@ -162,10 +198,27 @@ fn run_job(conn: &mut Connection, job: Job) -> rusqlite::Result<Reply> {
             let id = upsert_player(&tx, &name, now)?;
             let rating = rating_of(&tx, id, &mode)?;
             tx.commit()?;
-            Ok(Reply::Rating { slot, name, rating })
+            Ok(Some(Reply::Rating { slot, name, rating }))
         }
-        Job::Round(round) => save_round(conn, &round, now),
+        Job::Round(round) => save_round(conn, &round, now).map(Some),
+        Job::Ban(ban) => {
+            conn.execute(
+                "INSERT OR REPLACE INTO bans (name, ip, reason, created_at) VALUES (?, ?, ?, ?)",
+                params![ban.name, ban.ip, ban.reason, ban.created_at],
+            )?;
+            Ok(None)
+        }
+        Job::Unban { name } => {
+            conn.execute("DELETE FROM bans WHERE name = ?", [name])?;
+            Ok(None)
+        }
     }
+}
+
+fn load_bans(conn: &Connection) -> rusqlite::Result<Vec<Ban>> {
+    let mut stmt = conn.prepare("SELECT name, ip, reason, created_at FROM bans ORDER BY created_at")?;
+    let bans = stmt.query_map([], |r| Ok(Ban { name: r.get(0)?, ip: r.get(1)?, reason: r.get(2)?, created_at: r.get(3)? }))?;
+    bans.collect()
 }
 
 /// One transaction: the match row, a row per player, and updated ratings.
@@ -324,5 +377,28 @@ mod tests {
         conn.pragma_update(None, "user_version", 99).unwrap();
         drop(conn);
         assert!(Persist::open(&db.0).is_err());
+    }
+
+    #[test]
+    fn bans_persist_across_reopen() {
+        let db = TempDb::new("bans");
+        let ban = |name: &str, ip: Option<&str>| Ban {
+            name: name.into(),
+            ip: ip.map(Into::into),
+            reason: "griefing".into(),
+            created_at: 5,
+        };
+        {
+            let mut p = Persist::open(&db.0).unwrap();
+            assert!(p.take_bans().is_empty());
+            p.send(Job::Ban(ban("ada", Some("10.0.0.5"))));
+            p.send(Job::Ban(ban("bob", None)));
+            p.send(Job::Unban { name: "BOB".into() });
+            // A round-trip through the worker means the jobs before it ran.
+            p.send(Job::Join { slot: 0, name: "x".into(), mode: "deathmatch".into() });
+            wait(&p);
+        }
+        let mut p = Persist::open(&db.0).unwrap();
+        assert_eq!(p.take_bans(), vec![ban("ada", Some("10.0.0.5"))]);
     }
 }

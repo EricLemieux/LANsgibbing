@@ -6,11 +6,15 @@ use std::sync::Arc;
 use crate::map::{Map, Spawn, Vec3};
 use crate::protocol::{
     EntityState, Input, BTN_FIRE, BTN_JUMP, CAPSULE_HEIGHT, CAPSULE_RADIUS, EYE_HEIGHT, FIRE_INTERVAL_TICKS, GRAVITY,
-    JUMP_SPEED, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, RESPAWN_TICKS, TICK_RATE, WEAPON_DAMAGE,
-    WEAPON_RANGE,
+    JUMP_SPEED, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS, MOVE_SPEED, RESPAWN_TICKS, TICK_RATE,
+    WEAPON_DAMAGE, WEAPON_RANGE,
 };
 
 const MAX_QUEUED_INPUTS: usize = 4;
+/// Between two recorded ticks, a move this long is a respawn, so lag
+/// compensation snaps to the nearer tick instead of interpolating. Matches
+/// TELEPORT_DISTANCE in the client's interpolation.
+const TELEPORT_DISTANCE: f32 = 3.0;
 const DT: f32 = 1.0 / TICK_RATE as f32;
 
 pub struct Player {
@@ -61,6 +65,19 @@ pub enum GameEvent {
     Spawned { player: u8, pos: Vec3, yaw: f32 },
 }
 
+/// Where a player was at the end of a tick, for lag compensation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pose {
+    pos: Vec3,
+    alive: bool,
+}
+
+/// Everyone's pose at the end of one tick.
+struct Frame {
+    tick: u32,
+    poses: [Option<Pose>; MAX_PLAYERS],
+}
+
 pub struct World {
     pub tick: u32,
     pub map: Arc<Map>,
@@ -68,11 +85,20 @@ pub struct World {
     pub damage_enabled: bool,
     players: [Option<Player>; MAX_PLAYERS],
     events: Vec<GameEvent>,
+    /// The last MAX_REWIND_TICKS frames, oldest first.
+    history: VecDeque<Frame>,
 }
 
 impl World {
     pub fn new(map: Arc<Map>) -> Self {
-        Self { tick: 0, map, damage_enabled: true, players: Default::default(), events: Vec::new() }
+        Self {
+            tick: 0,
+            map,
+            damage_enabled: true,
+            players: Default::default(),
+            events: Vec::new(),
+            history: VecDeque::new(),
+        }
     }
 
     pub fn player(&self, id: u8) -> Option<&Player> {
@@ -121,8 +147,8 @@ impl World {
     }
 
     /// One tick: respawns, then every player's movement, then every shot.
-    /// Shots resolve against positions after this tick's movement, with no
-    /// lag compensation.
+    /// Each shot is traced against other players as they were at the input's
+    /// view time (see `pose_at`), and against the map as it is.
     ///
     /// A player with no queued input isn't simulated at all that tick, not
     /// even gravity. Their state then depends only on the inputs received,
@@ -142,19 +168,64 @@ impl World {
             let Some(input) = p.queue.pop_front() else { continue };
             p.last_input_seq = input.seq;
             if step_player(p, &input, &self.map) {
-                shooters.push(id as u8);
+                shooters.push((id as u8, input.view_time()));
             }
         }
 
         // Trace every shot before applying damage, so two players who fire
         // on the same tick can trade kills.
-        let shots: Vec<_> = shooters.iter().map(|&id| (id, self.trace_shot(id))).collect();
+        let shots: Vec<_> = shooters.iter().map(|&(id, view)| (id, self.trace_shot(id, view))).collect();
         for (shooter, (origin, end, hit)) in shots {
             self.events.push(GameEvent::Shot { shooter, origin, end, hit });
             if let Some(victim) = hit.filter(|_| self.damage_enabled) {
                 self.damage(shooter, victim, WEAPON_DAMAGE);
             }
         }
+
+        self.record_frame();
+    }
+
+    fn record_frame(&mut self) {
+        let mut poses = [None; MAX_PLAYERS];
+        for (id, p) in self.players() {
+            poses[id as usize] = Some(Pose { pos: p.pos, alive: p.alive });
+        }
+        self.history.push_back(Frame { tick: self.tick, poses });
+        while self.history.len() > MAX_REWIND_TICKS as usize {
+            self.history.pop_front();
+        }
+    }
+
+    /// A player's pose at fractional tick `t`, clamped to the last
+    /// MAX_REWIND_TICKS. Between two recorded ticks it interpolates like the
+    /// client does, snapping to the nearer tick across a respawn or death.
+    /// None if the player didn't exist then.
+    fn pose_at(&self, id: u8, t: f64) -> Option<Pose> {
+        let p = self.player(id)?;
+        let now = Pose { pos: p.pos, alive: p.alive };
+        let t = t.clamp(self.tick.saturating_sub(MAX_REWIND_TICKS) as f64, self.tick as f64);
+        let lo_tick = t.floor() as u32;
+        if lo_tick >= self.tick {
+            return Some(now);
+        }
+        let recorded = |tick: u32| -> Option<Pose> {
+            if tick == self.tick {
+                return Some(now);
+            }
+            let newest = self.history.back()?.tick;
+            let back = newest.checked_sub(tick)? as usize;
+            let frame = self.history.get(self.history.len().checked_sub(back + 1)?)?;
+            frame.poses[id as usize]
+        };
+        let frac = (t - lo_tick as f64) as f32;
+        let (lo, hi) = match (recorded(lo_tick), recorded(lo_tick + 1)) {
+            (Some(lo), Some(hi)) => (lo, hi),
+            (lo, hi) => return lo.or(hi),
+        };
+        if lo.alive != hi.alive || len(sub(hi.pos, lo.pos)) > TELEPORT_DISTANCE {
+            return Some(if frac < 0.5 { lo } else { hi });
+        }
+        Some(Pose { pos: add(lo.pos, scale(sub(hi.pos, lo.pos), frac)), alive: lo.alive })
     }
 
     pub fn snapshot(&self) -> Vec<EntityState> {
@@ -171,17 +242,22 @@ impl World {
             .collect()
     }
 
-    /// Returns (origin, end, victim). The ray stops at the first living
-    /// capsule, map box, the floor, or WEAPON_RANGE.
-    fn trace_shot(&self, shooter: u8) -> (Vec3, Vec3, Option<u8>) {
+    /// Returns (origin, end, victim). The ray starts at the shooter's eye
+    /// now and stops at the first capsule, map box, the floor, or
+    /// WEAPON_RANGE. Capsules are where players were at `view` (None means
+    /// now); a target must be alive both then and now.
+    fn trace_shot(&self, shooter: u8, view: Option<f64>) -> (Vec3, Vec3, Option<u8>) {
         let s = self.player(shooter).unwrap();
         let origin = s.eye();
         let dir = aim_dir(s.yaw, s.pitch);
         let mut max_t = self.map.raycast(origin, dir, WEAPON_RANGE);
         let mut hit = None;
-        for (id, p) in self.players().filter(|&(id, p)| id != shooter && p.alive) {
-            let a = add(p.pos, [0.0, CAPSULE_RADIUS, 0.0]);
-            let b = add(p.pos, [0.0, CAPSULE_HEIGHT - CAPSULE_RADIUS, 0.0]);
+        for (id, _) in self.players().filter(|&(id, p)| id != shooter && p.alive) {
+            let Some(pose) = self.pose_at(id, view.unwrap_or(self.tick as f64)).filter(|p| p.alive) else {
+                continue;
+            };
+            let a = add(pose.pos, [0.0, CAPSULE_RADIUS, 0.0]);
+            let b = add(pose.pos, [0.0, CAPSULE_HEIGHT - CAPSULE_RADIUS, 0.0]);
             if let Some(t) = ray_capsule(origin, dir, max_t, a, b, CAPSULE_RADIUS) {
                 max_t = t;
                 hit = Some(id);
@@ -671,5 +747,100 @@ spawn 0 0 0 0
         w.damage_enabled = false;
         fire(&mut w, 1);
         assert_eq!(w.player(1).unwrap().health, MAX_HEALTH);
+    }
+
+    /// Shooter at z = 10 facing -Z, target at the origin.
+    const LANE_MAP: &str = "\
+lan-fps-map 1
+name lane
+bounds -20 -20 20 20
+spawn 0 0 10 0
+spawn 0 0 0 0
+";
+
+    /// Steps once with the target still (tick 1), then strafes the target
+    /// along +X for `ticks` ticks, 1/6 m per tick. Returns the next input seq
+    /// for the shooter.
+    fn strafe(w: &mut World, ticks: u32) -> u32 {
+        w.add_player(0, "shooter".into());
+        w.add_player(1, "target".into());
+        w.step();
+        for seq in 1..=ticks {
+            w.push_input(1, input(seq, 1.0, 0.0, 0.0));
+            w.step();
+        }
+        w.drain_events();
+        1
+    }
+
+    fn fire_seen(w: &mut World, seq: u32, view_tick: u32, view_frac: u8) -> Option<u8> {
+        w.push_input(0, Input { seq, buttons: BTN_FIRE, view_tick, view_frac, ..Default::default() });
+        w.step();
+        w.drain_events().into_iter().find_map(|e| match e {
+            GameEvent::Shot { hit, .. } => Some(hit),
+            _ => None,
+        })?
+    }
+
+    #[test]
+    fn lag_compensation_hits_where_the_target_was_seen() {
+        let mut w = map_world(LANE_MAP);
+        let seq = strafe(&mut w, 6);
+        assert!((w.player(1).unwrap().pos[0] - 1.0).abs() < 1e-4);
+        // At tick 1 the target was still on the shooter's line.
+        assert_eq!(fire_seen(&mut w, seq, 1, 0), Some(1));
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - WEAPON_DAMAGE);
+    }
+
+    #[test]
+    fn without_view_tick_shots_use_current_positions() {
+        let mut w = map_world(LANE_MAP);
+        let seq = strafe(&mut w, 6);
+        assert_eq!(fire_seen(&mut w, seq, 0, 0), None);
+    }
+
+    #[test]
+    fn lag_compensation_interpolates_between_ticks() {
+        let mut w = map_world(LANE_MAP);
+        let seq = strafe(&mut w, 6);
+        // A level shot from eye height crosses the capsule's top cap, which
+        // is 0.35 m wide there. At tick 3.5 the target was 0.42 m along the
+        // strafe, so the shot misses; at tick 2.5 (0.25 m) it hits.
+        assert_eq!(fire_seen(&mut w, seq, 3, 128), None);
+        let mut w = map_world(LANE_MAP);
+        let seq = strafe(&mut w, 6);
+        assert_eq!(fire_seen(&mut w, seq, 2, 128), Some(1));
+    }
+
+    #[test]
+    fn rewind_is_capped() {
+        let mut w = map_world(LANE_MAP);
+        let seq = strafe(&mut w, 30);
+        // Tick 1 is beyond MAX_REWIND_TICKS; the shot is traced at the
+        // oldest allowed tick instead, where the target was long gone.
+        assert_eq!(fire_seen(&mut w, seq, 1, 0), None);
+        assert_eq!(w.pose_at(1, 1.0).map(|p| p.pos[0] > 3.0), Some(true));
+    }
+
+    #[test]
+    fn lag_compensation_ignores_targets_dead_then() {
+        let mut w = map_world(LANE_MAP);
+        w.add_player(0, "shooter".into());
+        w.add_player(1, "target".into());
+        let target = w.players[1].as_mut().unwrap();
+        target.alive = false;
+        target.respawn_tick = 1000;
+        w.step();
+        w.players[1].as_mut().unwrap().alive = true;
+        w.step();
+        w.drain_events();
+        // Dead at tick 1, alive (and in the same place) from tick 2.
+        assert_eq!(fire_seen(&mut w, 1, 1, 0), None);
+        for seq in 2..=FIRE_INTERVAL_TICKS as u32 {
+            w.push_input(0, Input { seq, ..Default::default() });
+            w.step();
+        }
+        let seen = w.tick - 1;
+        assert_eq!(fire_seen(&mut w, FIRE_INTERVAL_TICKS as u32 + 1, seen, 0), Some(1));
     }
 }

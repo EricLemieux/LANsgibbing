@@ -1,6 +1,6 @@
 # lan-fps wire protocol
 
-Version **5**. This file is the source of truth. `server/src/protocol.rs` and
+Version **6**. This file is the source of truth. `server/src/protocol.rs` and
 `client/net/protocol.gd` mirror it by hand, so change all three together and
 bump `PROTOCOL_VERSION` when the wire format changes.
 
@@ -33,7 +33,7 @@ packet it can't decode.
 
 | Name | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 4 | |
+| `PROTOCOL_VERSION` | 6 | |
 | `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
@@ -48,6 +48,7 @@ packet it can't decode.
 | `WEAPON_RANGE` | 100.0 | m |
 | `FIRE_INTERVAL_TICKS` | 8 | Simulated inputs between shots (~3.75 shots/s) |
 | `RESPAWN_TICKS` | 90 | Server ticks from death to respawn (3 s) |
+| `MAX_REWIND_TICKS` | 10 | Lag compensation rewinds at most this far (~333 ms) |
 | `HELLO_TIMEOUT_MS` | 5000 | Server drops connections that don't say `Hello` in time |
 
 ## Coordinates
@@ -129,18 +130,35 @@ if fire held and fire_cooldown == 0: fire, fire_cooldown = FIRE_INTERVAL_TICKS
    `pos + (0, EYE_HEIGHT, 0)` along
    `(-sin yaw cos pitch, sin pitch, -cos yaw cos pitch)`. It stops at the
    nearest living capsule other than the shooter, the nearest map box, the
-   floor (y = 0), or `WEAPON_RANGE`. Targets are where they are after this
-   tick's movement. There is no lag compensation yet. During intermission
-   shots fire but do no damage.
+   floor (y = 0), or `WEAPON_RANGE`. The shooter's eye is where they are
+   now, but other players are rewound to the input's view time (see Lag
+   compensation). During intermission shots fire but do no damage.
 4. Count kills and deaths, let the game mode score them, and check whether
    the round is over (see Rounds).
 5. Send `ShotFired`, `Killed`, `Spawned` and `MatchState` events, one
    `Scoreboard` if any score changed, then a `Snapshot` to each client.
 
+## Lag compensation
+
+The client draws other players about 2 ticks in the past (see Client
+prediction and interpolation), so it aims at where they were. Each `Input`
+carries that time as `view_tick` plus `view_frac`/256: the interpolation
+render tick when the input was made. `view_tick` 0 means "now", with no
+rewind.
+
+The server records every player's position and alive flag at the end of
+each tick, for the last `MAX_REWIND_TICKS` ticks. Tracing a shot, it
+clamps the view time to `[tick - MAX_REWIND_TICKS, tick]` and places each
+other player there, interpolating linearly between the two recorded ticks
+around it, the same way the client does. If the player was alive in one of
+those ticks and dead in the other, or moved more than 3 m between them, it
+uses the nearer tick instead. A player hit this way must be alive both at
+the view time and now. Map boxes don't move and aren't rewound.
+
 ## Rounds
 
 The server runs one game mode (`server/src/mode.rs`, `trait GameMode`). The
-mode scores kills and decides when a round ends. Version 3 has one mode:
+mode scores kills and decides when a round ends. There is one mode so far:
 
 - `deathmatch`: each kill scores 1. The round ends when a player reaches
   the score limit (`--score-limit`, default 20, 0 for none), or at the time
@@ -156,7 +174,7 @@ zero, everyone respawns, and the next round starts on the same map.
 | ID | Name | Ch | Fields |
 |---|---|---|---|
 | 0x01 | `Hello` | 1 | `u16 version`, `str name` |
-| 0x10 | `Input` | 0 | `u32 seq`, `f32 move_x`, `f32 move_y`, `f32 yaw`, `f32 pitch`, `u8 buttons` |
+| 0x10 | `Input` | 0 | `u32 seq`, `f32 move_x`, `f32 move_y`, `f32 yaw`, `f32 pitch`, `u8 buttons`, `u32 view_tick`, `u8 view_frac` |
 
 `Hello` must be the first message. The server answers with `Welcome` or
 `Reject`.
@@ -166,7 +184,13 @@ going up by 1 each time. The server queues them per player and simulates one
 per server tick, so every input is simulated once. It keeps at most 4 queued
 and drops the oldest past that. Inputs with `seq` at or below the last one
 queued are dropped. `buttons`: bit 0 jump, bit 1 fire, both meaning "held
-this tick".
+this tick". `view_tick` and `view_frac` are for lag compensation.
+
+Each connection gets a packet allowance of 60 packets, refilled at 60 per
+second (twice the input rate). The server drops packets past it. If it drops
+more than 60 from one connection within a second, it sends
+`Reject(ProtocolError)` and disconnects it. Normal play, including bursts
+after a frame hitch, stays well inside the allowance.
 
 ## Server → client
 
@@ -188,9 +212,13 @@ Snapshot `flags`: bit 0 alive.
 
 `Reject` reasons: 1 version mismatch, 2 server full, 3 bad name, 4 protocol
 error, 5 name taken (someone in the game has the same name, ignoring ASCII
-case), 6 kicked by an admin. The server disconnects the peer right after
-sending it. Only `Kicked` can arrive after `Welcome`; the server sends
-`PlayerLeft` for the kicked player to everyone else.
+case), 6 kicked by an admin, 7 banned. The server disconnects the peer right
+after sending it. `Kicked`, `Banned` (an admin banned a connected player)
+and `ProtocolError` (flooding) can also arrive after `Welcome`; the server
+then sends `PlayerLeft` for that player to everyone else.
+
+A ban matches a name, ignoring ASCII case, and optionally an IP address.
+The server checks bans on `Hello`.
 
 `Scoreboard.rating` is the player's rating for the current mode, rounded.
 It's 0 while the server is still looking it up, or when the server runs
