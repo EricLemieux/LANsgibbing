@@ -602,6 +602,8 @@ spawn 0 0 -12 3.1416
     }
 
     #[test]
+    // 1.5708 is the yaw written in OPEN_MAP, not an approximation of pi/2.
+    #[allow(clippy::approx_constant)]
     fn spawns_spread_out() {
         let mut w = open_world();
         w.add_player(0, "a".into());

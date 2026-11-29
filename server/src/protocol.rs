@@ -1,6 +1,6 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -55,6 +55,7 @@ pub enum RejectReason {
     ProtocolError = 4,
     /// Someone in the game already has this name (case-insensitively).
     NameTaken = 5,
+    Kicked = 6,
 }
 
 impl RejectReason {
@@ -65,6 +66,7 @@ impl RejectReason {
             3 => Self::BadName,
             4 => Self::ProtocolError,
             5 => Self::NameTaken,
+            6 => Self::Kicked,
             _ => return None,
         })
     }

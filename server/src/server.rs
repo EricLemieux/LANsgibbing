@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use rusty_enet::consts::{PEER_PACKET_THROTTLE_INTERVAL, PEER_PACKET_THROTTLE_SCALE};
 use rusty_enet::{EventNoRef, Host, HostSettings, Packet, PeerID};
 
+use crate::admin::{self, Action, Command};
 use crate::game::{Game, MatchEvent, Phase};
 use crate::map::fnv1a;
 use crate::persist::{unix_now, Job, Persist, Reply, RoundPlayer, RoundRecord};
@@ -20,6 +21,8 @@ use crate::sim::GameEvent;
 /// Extra ENet slots beyond MAX_PLAYERS, so a client on a full server gets a
 /// `Reject(ServerFull)` instead of a silent connection timeout.
 const SPARE_PEERS: usize = 4;
+/// Ticks between admin status updates (3 a second).
+const ADMIN_STATUS_TICKS: u32 = 10;
 
 enum Conn {
     /// Connected, waiting for Hello.
@@ -41,6 +44,7 @@ pub struct Server {
     ratings: HashMap<u8, f64>,
     /// Wall-clock start of the current round, for the match record.
     round_started_at: i64,
+    admin: Option<admin::Link>,
 }
 
 impl Server {
@@ -70,7 +74,12 @@ impl Server {
             persist,
             ratings: HashMap::new(),
             round_started_at: unix_now(),
+            admin: None,
         })
+    }
+
+    pub fn set_admin(&mut self, link: admin::Link) {
+        self.admin = Some(link);
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -187,12 +196,17 @@ impl Server {
         let conn = self.conns.remove(&peer);
         eprintln!("peer {} disconnected", peer.0);
         if let Some(Conn::Joined { player_id }) = conn {
-            self.game.remove_player(player_id);
-            self.ratings.remove(&player_id);
-            let left = ServerMsg::PlayerLeft { player_id };
-            for other in self.joined_peers().collect::<Vec<_>>() {
-                self.send(other, &left);
-            }
+            self.remove_player(player_id);
+        }
+    }
+
+    /// Takes a player out of the game and tells everyone still joined.
+    fn remove_player(&mut self, player_id: u8) {
+        self.game.remove_player(player_id);
+        self.ratings.remove(&player_id);
+        let left = ServerMsg::PlayerLeft { player_id };
+        for other in self.joined_peers().collect::<Vec<_>>() {
+            self.send(other, &left);
         }
     }
 
@@ -217,6 +231,7 @@ impl Server {
             self.reject(peer, RejectReason::ProtocolError);
         }
 
+        self.run_admin_commands();
         self.game.step();
 
         let peers: Vec<_> = self.joined_peers().collect();
@@ -263,7 +278,90 @@ impl Server {
             let last_input_seq = self.game.world.player(player_id).map_or(0, |p| p.last_input_seq);
             self.send(peer, &ServerMsg::Snapshot { tick, last_input_seq, entities: entities.clone() });
         }
+        if tick % ADMIN_STATUS_TICKS == 0 {
+            self.publish_admin_status();
+        }
         self.host.flush();
+    }
+
+    /// Applies admin actions before the game steps, so their events go out
+    /// this tick. Each reply is sent after the new status is published, so
+    /// the admin page's refresh already shows the change.
+    fn run_admin_commands(&mut self) {
+        let mut done = Vec::new();
+        while let Some(Command { action, reply }) = self.admin.as_ref().and_then(|a| a.try_recv()) {
+            let result = match action {
+                Action::Kick(player_id) => self.kick(player_id),
+                Action::EndRound => {
+                    if self.game.phase() == Phase::Playing {
+                        self.game.end_round();
+                        Ok("Round ended.".to_string())
+                    } else {
+                        Err("The round is already over.".to_string())
+                    }
+                }
+            };
+            eprintln!("admin: {}", result.as_ref().unwrap_or_else(|e| e));
+            done.push((reply, result));
+        }
+        if !done.is_empty() {
+            self.publish_admin_status();
+            for (reply, result) in done {
+                let _ = reply.send(result);
+            }
+        }
+    }
+
+    fn kick(&mut self, player_id: u8) -> Result<String, String> {
+        let Some(name) = self.game.world.player(player_id).map(|p| p.name.clone()) else {
+            return Err(format!("No player {player_id}."));
+        };
+        let Some(peer) = self.joined().find(|&(_, id)| id == player_id).map(|(peer, _)| peer) else {
+            return Err(format!("No connection for player {player_id}."));
+        };
+        // reject() marks the connection Closing, so the disconnect event that
+        // follows won't remove the player a second time.
+        self.reject(peer, RejectReason::Kicked);
+        self.remove_player(player_id);
+        Ok(format!("Kicked {name}."))
+    }
+
+    fn publish_admin_status(&self) {
+        let Some(admin) = &self.admin else { return };
+        let name_of = |id: u8| self.game.world.player(id).map(|p| p.name.clone());
+        let mut players = self
+            .joined()
+            .filter_map(|(peer, id)| {
+                let p = self.game.world.player(id)?;
+                let row = self.game.scores.get(&id).copied().unwrap_or_default();
+                let peer = self.host.peer(peer);
+                Some(admin::PlayerStatus {
+                    id,
+                    name: p.name.clone(),
+                    score: row.score,
+                    kills: row.kills,
+                    deaths: row.deaths,
+                    rating: self.ratings.get(&id).copied(),
+                    ping_ms: peer.round_trip_time().as_millis() as u32,
+                    addr: peer.address().map_or_else(String::new, |a| a.to_string()),
+                    alive: p.alive,
+                    health: p.health,
+                })
+            })
+            .collect::<Vec<_>>();
+        players.sort_by_key(|p| (std::cmp::Reverse(p.score), p.id));
+        let tick = self.game.world.tick;
+        admin.publish(admin::Status {
+            map: self.game.world.map.name.clone(),
+            mode: self.game.mode_name().into(),
+            intermission: match self.game.phase() {
+                Phase::Playing => None,
+                Phase::Intermission { winner } => Some(winner.and_then(name_of)),
+            },
+            secs_left: self.game.phase_ends_at().saturating_sub(tick) / TICK_RATE as u32,
+            score_limit: self.game.score_limit(),
+            players,
+        });
     }
 
     fn match_state(&self) -> ServerMsg {

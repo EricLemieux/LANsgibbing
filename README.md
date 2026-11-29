@@ -7,20 +7,21 @@ and the simulation rules both sides follow.
 ## Running
 
 ```
-just server                      # 0.0.0.0:7777, maps/arena.map, data/lan-fps.db
+just server                      # 0.0.0.0:7777, maps/arena.map, data/lan-fps.db,
+                                 # admin at http://127.0.0.1:7780/
 just client 192.168.1.20:7777 ada
 just test                        # Rust tests, then Godot bots against live servers
 ```
 
 `just server --help` lists the server options: map, score and time limits,
-intermission length, and the database path.
+intermission length, the database path and the admin address.
 
 ## Layout
 
 | Path | What's there |
 |---|---|
 | `protocol/PROTOCOL.md` | Wire format, shared constants, movement, collision and round rules |
-| `server/` | Rust server: `sim` (world), `game` + `mode` (rounds), `map`, `server` (ENet + tick loop), `persist` + `rating` (SQLite) |
+| `server/` | Rust server: `sim` (world), `game` + `mode` (rounds), `map`, `server` (ENet + tick loop), `persist` + `rating` (SQLite), `admin` (web admin) |
 | `client/` | Godot project: `net/` (connection, codec, map, movement), `game/` (scene, prediction, interpolation), `tests/bot.gd` |
 | `client/maps_src/` | Map scenes for the Godot editor; `just export-map NAME` writes `maps/NAME.map` |
 | `maps/` | Map files the server loads |
@@ -52,7 +53,35 @@ The schema version lives in SQLite's `user_version`. Migrations in
 `server/src/persist.rs` run at startup, and the server refuses a database newer
 than itself.
 
+## Web admin
+
+The server runs a small web admin (axum, with htmx bundled into the binary) at
+`--admin`, default `127.0.0.1:7780`. `--no-admin` turns it off.
+
+- **Live** refreshes every second. It shows the map, round phase, time left and
+  every connected player with score, rating, ping and address. Its buttons kick
+  a player (their client shows "an admin kicked you") or end the round now,
+  scored as if the time limit had run out, so it counts for ratings.
+- **Leaderboard**, **Rounds** and the round and player pages read the database.
+  They open their own read-only connections and never touch the game loop.
+
+The admin has no login. It listens on loopback by default; binding it to a LAN
+address lets anyone on that network kick players, and the server prints a
+warning when you do. Its POSTs require the `HX-Request` header, so a page on
+another site can't send them through your browser.
+
+The game loop stays synchronous. It publishes a status snapshot to the admin
+three times a second and applies admin commands at the start of a tick. The
+POST waits for that, so the page you see afterwards already reflects the kick.
+
 ## Toolchain note
 
-`server/` builds with Rust 1.77. Newer rusqlite releases need edition 2024, so
-`rusqlite` is pinned to 0.31. Lift the pin after upgrading the toolchain.
+`server/` builds with Rust 1.77 (Cargo 1.77 can't read crates that use
+edition 2024). Two things keep it building:
+
+- `rusqlite` is pinned to 0.31 in `Cargo.toml`.
+- `Cargo.lock` holds older releases of axum (0.8.4), axum-core (0.5.2), tokio
+  (1.53.3) and hyper-util (0.1.20). Running `cargo update` will pull newer
+  ones and break the build.
+
+After `rustup update`, lift the rusqlite pin and run `cargo update`.

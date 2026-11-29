@@ -14,6 +14,8 @@
 #                        database), and the next round to start
 #   --victim             then stand still until killed and respawned
 #   --bad-version        send the wrong protocol version, expect a Reject
+#   --expect-kick        then print "waiting to be kicked" and expect a
+#                        Reject(Kicked) from the admin
 # Prints PASS or FAIL and exits 0 or 1.
 extends SceneTree
 
@@ -30,6 +32,7 @@ var prediction := Prediction.new()
 var opts := {
 	"server": "127.0.0.1:%d" % P.DEFAULT_PORT, "name": "bot", "players": 0, "hold": 0.0,
 	"shoot": false, "round_end": false, "victim": false, "bad_version": false,
+	"expect_kick": false,
 }
 var phase := "connecting"
 var deadline := 20.0
@@ -203,7 +206,10 @@ func _check_walk() -> void:
 
 
 func _pass() -> void:
-	if opts.hold > 0.0:
+	if opts.expect_kick:
+		print("waiting to be kicked")
+		phase = "awaiting_kick"
+	elif opts.hold > 0.0:
 		print("passed; holding for %.1f s" % opts.hold)
 		phase = "holding"
 		deadline = clock + opts.hold + 1.0
@@ -214,6 +220,9 @@ func _pass() -> void:
 func _on_disconnected() -> void:
 	if opts.bad_version and reject_reason == P.REJECT_VERSION_MISMATCH:
 		print("rejected: %s" % P.reject_text(reject_reason))
+		_finish("")
+	elif phase == "awaiting_kick" and reject_reason == P.REJECT_KICKED:
+		print("kicked: %s" % P.reject_text(reject_reason))
 		_finish("")
 	elif phase != "done":
 		_finish("disconnected in phase %s (reject reason %d)" % [phase, reject_reason])
@@ -257,4 +266,6 @@ func _parse_args() -> void:
 				opts.victim = true
 			"--bad-version":
 				opts.bad_version = true
+			"--expect-kick":
+				opts.expect_kick = true
 		i += 1

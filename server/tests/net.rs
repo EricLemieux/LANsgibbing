@@ -34,13 +34,23 @@ fn start_server_with(map: &str) -> SocketAddr {
 }
 
 fn start_server_full(map: &str, score_limit: i16, db: Option<&std::path::Path>) -> SocketAddr {
+    start(map, score_limit, db, false).0
+}
+
+/// Returns the game address, and the admin's HTTP address if `admin` is set.
+fn start(map: &str, score_limit: i16, db: Option<&std::path::Path>, admin: bool) -> (SocketAddr, Option<SocketAddr>) {
     let map = std::sync::Arc::new(Map::parse(map).unwrap());
     let game = Game::new(map, Box::new(Deathmatch { score_limit, time_limit_ticks: 18_000 }), 300);
     let persist = db.map(|path| lan_fps_server::persist::Persist::open(path).unwrap());
-    let server = Server::bind("127.0.0.1:0", game, persist).unwrap();
+    let mut server = Server::bind("127.0.0.1:0", game, persist).unwrap();
+    let http = admin.then(|| {
+        let (http, link) = lan_fps_server::admin::start("127.0.0.1:0", db.map(Into::into)).unwrap();
+        server.set_admin(link);
+        http
+    });
     let addr = server.local_addr().unwrap();
     std::thread::spawn(move || server.run());
-    addr
+    (addr, http)
 }
 
 struct Client {
@@ -353,4 +363,106 @@ fn round_result_updates_ratings_and_database() {
         })
         .unwrap();
     assert_eq!((map.as_str(), winner.as_str()), ("open", "ada"));
+}
+
+/// A minimal HTTP/1.1 request. Returns the status code and body.
+fn http(addr: SocketAddr, method: &str, path: &str, htmx: bool) -> (u16, String) {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let extra = if htmx { "HX-Request: true\r\n" } else { "" };
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let status = response.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let body = response.split_once("\r\n\r\n").map_or(String::new(), |(_, b)| b.to_string());
+    (status, body)
+}
+
+/// Polls an admin page until `done` accepts its body.
+fn wait_for_page(addr: SocketAddr, path: &str, done: impl Fn(&str) -> bool) -> String {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let (status, body) = http(addr, "GET", path, false);
+        if status == 200 && done(&body) {
+            return body;
+        }
+        assert!(Instant::now() < deadline, "{path} never matched; last: {status} {body}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn admin_lists_and_kicks_players() {
+    let (addr, http_addr) = start(OPEN_MAP, 20, None, true);
+    let web = http_addr.unwrap();
+    let mut a = Client::connect(addr);
+    let a_id = a.hello("<ada>");
+    let mut b = Client::connect(addr);
+    b.hello("bob");
+
+    // Names are escaped, and the page shows players as they join.
+    let live = wait_for_page(web, "/live", |b| b.contains("bob"));
+    assert!(live.contains("&lt;ada&gt;") && !live.contains("<ada>"), "{live}");
+    let (status, page) = http(web, "GET", "/", false);
+    assert_eq!(status, 200);
+    assert!(page.contains("htmx.min.js") && page.contains("hx-get=\"/live\""));
+    let (status, js) = http(web, "GET", "/htmx.min.js", false);
+    assert_eq!((status, js.len()), (200, 50917));
+
+    // Actions need the htmx header.
+    let (status, _) = http(web, "POST", &format!("/kick/{a_id}"), false);
+    assert_eq!(status, 403);
+    assert!(!a.disconnected);
+
+    let (status, flash) = http(web, "POST", &format!("/kick/{a_id}"), true);
+    assert_eq!(status, 200);
+    assert!(flash.contains("Kicked &lt;ada&gt;."), "{flash}");
+    a.wait_until(|c| c.disconnected);
+    assert!(a.inbox.contains(&ServerMsg::Reject(RejectReason::Kicked)), "{:?}", a.inbox);
+    b.wait_until(|c| c.inbox.contains(&ServerMsg::PlayerLeft { player_id: a_id }));
+    // The status was published before the reply, so the page already shows it.
+    let (_, live) = http(web, "GET", "/live", false);
+    assert!(!live.contains("ada"), "{live}");
+
+    let (_, flash) = http(web, "POST", &format!("/kick/{a_id}"), true);
+    assert!(flash.contains("No player"), "{flash}");
+    // No database: history pages say so.
+    let (status, body) = http(web, "GET", "/leaderboard", false);
+    assert_eq!(status, 404);
+    assert!(body.contains("No database"));
+}
+
+#[test]
+fn admin_ends_round_and_shows_history() {
+    let db = TempDb::new("admin");
+    let (addr, http_addr) = start(OPEN_MAP, 20, Some(&db.0), true);
+    let web = http_addr.unwrap();
+    let mut a = Client::connect(addr);
+    a.hello("ada");
+    let mut b = Client::connect(addr);
+    b.hello("bob");
+    wait_for_page(web, "/live", |b| b.contains("bob") && b.contains("1000"));
+
+    let (_, flash) = http(web, "POST", "/end-round", true);
+    assert!(flash.contains("Round ended."), "{flash}");
+    a.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::MatchState { phase: 2, winner: None, .. })));
+    let (_, flash) = http(web, "POST", "/end-round", true);
+    assert!(flash.contains("already over"), "{flash}");
+    let (_, live) = http(web, "GET", "/live", false);
+    assert!(live.contains("intermission, draw"), "{live}");
+
+    // A 0-0 round between equals is a draw that leaves both at 1000.
+    let rounds = wait_for_page(web, "/matches", |b| b.contains("/matches/1"));
+    assert!(rounds.contains("draw"), "{rounds}");
+    let round = http(web, "GET", "/matches/1", false).1;
+    assert!(round.contains("/players/ada") && round.contains("/players/bob"), "{round}");
+    let board = http(web, "GET", "/leaderboard", false).1;
+    assert!(board.contains("ada") && board.contains(">1000<"), "{board}");
+    let (status, profile) = http(web, "GET", "/players/ADA", false);
+    assert_eq!(status, 200);
+    assert!(profile.contains("<h1>ada</h1>") && profile.contains("/matches/1"), "{profile}");
+    assert_eq!(http(web, "GET", "/players/nobody", false).0, 404);
+    assert_eq!(http(web, "GET", "/matches/99", false).0, 404);
 }

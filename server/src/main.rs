@@ -1,6 +1,7 @@
 use std::process::exit;
 use std::sync::Arc;
 
+use lan_fps_server::admin;
 use lan_fps_server::game::Game;
 use lan_fps_server::map::Map;
 use lan_fps_server::mode::Deathmatch;
@@ -17,7 +18,11 @@ usage: lan-fps-server [options]
   --intermission SECS  pause between rounds (default 10)
   --db PATH            SQLite file for players, ratings and results
                        (default data/lan-fps.db; created if missing)
-  --no-db              run without a database: no ratings, nothing saved";
+  --no-db              run without a database: no ratings, nothing saved
+  --admin ADDR         web admin address (default 127.0.0.1:7780). It has
+                       no login, so only bind it beyond loopback on a
+                       network you trust
+  --no-admin           don't start the web admin";
 
 fn main() {
     let mut bind = "0.0.0.0:7777".to_string();
@@ -26,6 +31,7 @@ fn main() {
     let mut time_limit: u32 = 600;
     let mut intermission: u32 = 10;
     let mut db_path = Some("data/lan-fps.db".to_string());
+    let mut admin_addr = Some("127.0.0.1:7780".to_string());
 
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -38,6 +44,8 @@ fn main() {
             "--intermission" => intermission = parse(&flag, &value()),
             "--db" => db_path = Some(value()),
             "--no-db" => db_path = None,
+            "--admin" => admin_addr = Some(value()),
+            "--no-admin" => admin_addr = None,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return;
@@ -50,7 +58,7 @@ fn main() {
     eprintln!("map {:?}: {} boxes, {} spawns", map.name, map.boxes.len(), map.spawns.len());
     let mode = Deathmatch { score_limit, time_limit_ticks: time_limit * TICK_RATE as u32 };
     let game = Game::new(Arc::new(map), Box::new(mode), intermission * TICK_RATE as u32);
-    let persist = db_path.map(|path| {
+    let persist = db_path.clone().map(|path| {
         let path = std::path::PathBuf::from(path);
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("can't create {}: {e}", dir.display())));
@@ -59,7 +67,16 @@ fn main() {
         eprintln!("database {}", path.display());
         p
     });
-    let server = Server::bind(&bind, game, persist).unwrap_or_else(|e| fail(&format!("failed to bind {bind}: {e}")));
+    let mut server = Server::bind(&bind, game, persist).unwrap_or_else(|e| fail(&format!("failed to bind {bind}: {e}")));
+    if let Some(addr) = admin_addr {
+        let (local, link) = admin::start(&addr, db_path.as_ref().map(Into::into))
+            .unwrap_or_else(|e| fail(&format!("failed to start admin on {addr}: {e}")));
+        server.set_admin(link);
+        eprintln!("admin at http://{local}/");
+        if !local.ip().is_loopback() {
+            eprintln!("warning: the admin has no login; anyone who can reach {local} can kick players");
+        }
+    }
     eprintln!("lan-fps server listening on {}", server.local_addr().map_or(bind, |a| a.to_string()));
     server.run();
 }

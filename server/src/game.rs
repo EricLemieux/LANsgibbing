@@ -100,18 +100,7 @@ impl Game {
         match self.phase {
             Phase::Playing => {
                 if let Some(end) = self.mode.round_end(&self.scores, elapsed) {
-                    let winner = match end {
-                        RoundEnd::Winner(id) => Some(id),
-                        RoundEnd::Draw => None,
-                    };
-                    let rows = self
-                        .scores
-                        .iter()
-                        .filter_map(|(&id, &row)| Some((id, self.world.player(id)?.name.clone(), row)))
-                        .collect();
-                    self.events.push(MatchEvent::RoundOver { winner, rows });
-                    self.set_phase(Phase::Intermission { winner });
-                    self.world.damage_enabled = false;
+                    self.finish_round(end);
                 }
             }
             Phase::Intermission { .. } => {
@@ -125,6 +114,30 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// Ends the current round now, scored as if the time limit had run out.
+    /// Does nothing during intermission.
+    pub fn end_round(&mut self) {
+        if self.phase == Phase::Playing {
+            let end = self.mode.round_end(&self.scores, u32::MAX).unwrap_or(RoundEnd::Draw);
+            self.finish_round(end);
+        }
+    }
+
+    fn finish_round(&mut self, end: RoundEnd) {
+        let winner = match end {
+            RoundEnd::Winner(id) => Some(id),
+            RoundEnd::Draw => None,
+        };
+        let rows = self
+            .scores
+            .iter()
+            .filter_map(|(&id, &row)| Some((id, self.world.player(id)?.name.clone(), row)))
+            .collect();
+        self.events.push(MatchEvent::RoundOver { winner, rows });
+        self.set_phase(Phase::Intermission { winner });
+        self.world.damage_enabled = false;
     }
 
     fn set_phase(&mut self, phase: Phase) {
@@ -258,5 +271,19 @@ spawn 0 0 -5 3.14159265
             g.step();
         }
         assert_eq!(g.phase(), Phase::Intermission { winner: None });
+    }
+
+    #[test]
+    fn end_round_scores_the_leader_and_ignores_intermission() {
+        let mut g = game(10, 10_000);
+        let mut seq = 0;
+        kill(&mut g, &mut seq);
+        g.drain_events();
+        g.end_round();
+        assert_eq!(g.phase(), Phase::Intermission { winner: Some(0) });
+        let events = g.drain_events();
+        assert!(events.iter().any(|e| matches!(e, MatchEvent::RoundOver { winner: Some(0), .. })));
+        g.end_round();
+        assert!(g.drain_events().is_empty());
     }
 }

@@ -1,6 +1,6 @@
 # lan-fps wire protocol
 
-Version **4**. This file is the source of truth. `server/src/protocol.rs` and
+Version **5**. This file is the source of truth. `server/src/protocol.rs` and
 `client/net/protocol.gd` mirror it by hand, so change all three together and
 bump `PROTOCOL_VERSION` when the wire format changes.
 
@@ -188,7 +188,9 @@ Snapshot `flags`: bit 0 alive.
 
 `Reject` reasons: 1 version mismatch, 2 server full, 3 bad name, 4 protocol
 error, 5 name taken (someone in the game has the same name, ignoring ASCII
-case). The server disconnects the peer right after sending it.
+case), 6 kicked by an admin. The server disconnects the peer right after
+sending it. Only `Kicked` can arrive after `Welcome`; the server sends
+`PlayerLeft` for the kicked player to everyone else.
 
 `Scoreboard.rating` is the player's rating for the current mode, rounded.
 It's 0 while the server is still looking it up, or when the server runs

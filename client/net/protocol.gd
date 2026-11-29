@@ -1,7 +1,7 @@
 ## Wire format. Mirrors protocol/PROTOCOL.md and server/src/protocol.rs; keep
 ## all three in sync.
 
-const PROTOCOL_VERSION := 4
+const PROTOCOL_VERSION := 5
 const TICK_RATE := 30
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
@@ -49,6 +49,7 @@ const REJECT_SERVER_FULL := 2
 const REJECT_BAD_NAME := 3
 const REJECT_PROTOCOL_ERROR := 4
 const REJECT_NAME_TAKEN := 5
+const REJECT_KICKED := 6
 
 const SNAPSHOT_HEADER_BYTES := 10
 const SNAPSHOT_ENTITY_BYTES := 27
@@ -61,6 +62,7 @@ static func reject_text(reason: int) -> String:
 		REJECT_BAD_NAME: return "name must be 1-%d bytes with no leading or trailing spaces" % MAX_NAME_BYTES
 		REJECT_PROTOCOL_ERROR: return "protocol error"
 		REJECT_NAME_TAKEN: return "someone in the game already has that name"
+		REJECT_KICKED: return "an admin kicked you"
 	return "unknown reason %d" % reason
 
 
