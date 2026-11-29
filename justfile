@@ -10,6 +10,38 @@ server *args:
 client addr="127.0.0.1:7777" name=env_var("USER"):
     godot --path client -- --connect {{addr}} --name {{name}}
 
+# Clients are named dev1, dev2, ... Extra args go to the server, e.g.
+# `just dev 3 --map maps/duel.map`. Closing every window or Ctrl-C stops it all.
+# Local playtest: build and start a server, then open CLIENTS windows that join it
+dev clients="2" *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build -q --manifest-path server/Cargo.toml
+    pids=()
+    trap 'kill "${pids[@]}" 2>/dev/null; wait 2>/dev/null' EXIT
+    server/target/debug/lan-fps-server --bind 127.0.0.1:7777 {{args}} & server=$!
+    pids+=($server)
+    # Wait for the admin page, which comes up just before the game port.
+    for _ in $(seq 50); do
+        kill -0 $server 2>/dev/null || { echo "server exited" >&2; exit 1; }
+        curl -sf -o /dev/null http://127.0.0.1:7780/ && break
+        sleep 0.1
+    done
+    echo "admin: http://127.0.0.1:7780/"
+    clients=()
+    for i in $(seq 1 {{clients}}); do
+        # Tile 960x540 windows two to a row.
+        x=$(( (i - 1) % 2 * 960 )); y=$(( (i - 1) / 2 * 560 ))
+        godot --path client --windowed --resolution 960x540 --position $x,$y \
+            -- --connect 127.0.0.1:7777 --name dev$i & clients+=($!)
+        pids+=($!)
+    done
+    if (( ${#clients[@]} )); then
+        wait "${clients[@]}" || true
+    else
+        wait $server
+    fi
+
 # Server unit + integration tests, then Godot bots against a live server
 test:
     cargo test --manifest-path server/Cargo.toml

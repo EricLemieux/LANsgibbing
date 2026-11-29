@@ -9,6 +9,7 @@ LAN-only multiplayer FPS: a Godot 4 client (`client/`) talks to an authoritative
 ```
 just server [args]          # cargo run the server; `just server --help` lists options
 just client ADDR NAME       # Godot window that connects straight to a server
+just dev [N] [server args]  # local playtest: server on 127.0.0.1:7777 + N client windows (default 2)
 just test                   # cargo test, then `just e2e`
 just e2e                    # Godot bots against throwaway servers on ports 7795-7799 (admin on 8796)
 just export-map NAME        # client/maps_src/NAME.tscn -> maps/NAME.map

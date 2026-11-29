@@ -10,6 +10,8 @@ and the simulation rules both sides follow.
 just server                      # 0.0.0.0:7777, maps/arena.map, data/lan-fps.db,
                                  # admin at http://127.0.0.1:7780/
 just client 192.168.1.20:7777 ada
+just dev                         # local playtest: server + 2 tiled client windows
+just dev 4 --map maps/duel.map   # 4 clients; extra args go to the server
 just test                        # Rust tests, then Godot bots against live servers
 ```
 
