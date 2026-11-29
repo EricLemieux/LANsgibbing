@@ -8,11 +8,31 @@ use lan_fps_server::protocol::{
     ClientMsg, Input, RejectReason, ServerMsg, CHANNEL_COUNT, CH_RELIABLE, CH_UNRELIABLE, MOVE_SPEED,
     PROTOCOL_VERSION,
 };
+use lan_fps_server::game::Game;
+use lan_fps_server::map::{fnv1a, Map};
+use lan_fps_server::mode::Deathmatch;
 use lan_fps_server::server::Server;
 use rusty_enet::{Event, Host, HostSettings, Packet, PeerID};
 
+/// Open floor, spawns on a 12 m cross.
+const OPEN_MAP: &str = "\
+lan-fps-map 1
+name open
+bounds -20 -20 20 20
+spawn 12 0 0 1.5708
+spawn -12 0 0 -1.5708
+spawn 0 0 12 0
+spawn 0 0 -12 3.1416
+";
+
 fn start_server() -> SocketAddr {
-    let server = Server::bind("127.0.0.1:0").unwrap();
+    start_server_with(OPEN_MAP)
+}
+
+fn start_server_with(map: &str) -> SocketAddr {
+    let map = std::sync::Arc::new(Map::parse(map).unwrap());
+    let game = Game::new(map, Box::new(Deathmatch { score_limit: 20, time_limit_ticks: 18_000 }), 300);
+    let server = Server::bind("127.0.0.1:0", game).unwrap();
     let addr = server.local_addr().unwrap();
     std::thread::spawn(move || server.run());
     addr
@@ -95,6 +115,18 @@ fn join_move_and_snapshot() {
     let id = c.hello("ada");
     let msgs = c.take();
     assert!(msgs.contains(&ServerMsg::PlayerJoined { player_id: id, name: "ada".into() }), "{msgs:?}");
+    assert!(
+        msgs.contains(&ServerMsg::MapData {
+            name: "open".into(),
+            mode: "deathmatch".into(),
+            hash: fnv1a(OPEN_MAP),
+            source: OPEN_MAP.into()
+        }),
+        "{msgs:?}"
+    );
+    assert!(msgs.iter().any(|m| matches!(m, ServerMsg::MatchState { phase: 1, score_limit: 20, winner: None, .. })));
+    c.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Spawned { player_id, .. } if *player_id == id)));
+    c.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Scoreboard(rows) if rows.len() == 1)));
 
     c.wait_until(|c| c.latest_snapshot().is_some());
     let (_, ack, entities) = c.latest_snapshot().unwrap();
@@ -208,4 +240,25 @@ fn shoot_until_killed() {
 
     b.wait_until(|c| c.inbox.contains(&killed));
     b.wait_until(|c| c.latest_snapshot().is_some_and(|(_, _, e)| e.iter().any(|e| e.player_id == b_id && !e.alive && e.health == 0)));
+}
+
+#[test]
+fn large_map_arrives_intact() {
+    // ~2000 boxes is about 50 KB, so ENet has to fragment the MapData packet.
+    let mut src = String::from("lan-fps-map 1\nname big\nbounds -100 -100 100 100\nspawn 0 0 0 0\n");
+    for i in 0..2000 {
+        let x = 2 + (i % 40) * 2;
+        let z = 2 + (i / 40) * 2;
+        src.push_str(&format!("box {x} 0 {z} {}.5 1.25 {}.5\n", x, z));
+    }
+    assert!(src.len() > 40_000, "only {} bytes", src.len());
+    let addr = start_server_with(&src);
+    let mut c = Client::connect(addr);
+    c.hello("ada");
+    c.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::MapData { .. })));
+    let got = c.inbox.iter().find_map(|m| match m {
+        ServerMsg::MapData { hash, source, .. } => Some((*hash, source.clone())),
+        _ => None,
+    });
+    assert_eq!(got, Some((fnv1a(&src), src)));
 }

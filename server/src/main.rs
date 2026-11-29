@@ -1,14 +1,58 @@
+use std::process::exit;
+use std::sync::Arc;
+
+use lan_fps_server::game::Game;
+use lan_fps_server::map::Map;
+use lan_fps_server::mode::Deathmatch;
+use lan_fps_server::protocol::TICK_RATE;
 use lan_fps_server::server::Server;
 
+const USAGE: &str = "\
+usage: lan-fps-server [options]
+  --bind ADDR          UDP address to listen on (default 0.0.0.0:7777)
+  --map PATH           map file (default maps/arena.map)
+  --score-limit N      kills to win a round, 0 for none (default 20)
+  --time-limit SECS    round length (default 600)
+  --intermission SECS  pause between rounds (default 10)";
+
 fn main() {
-    let addr = std::env::args().nth(1).unwrap_or_else(|| "0.0.0.0:7777".into());
-    let server = match Server::bind(&addr) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("failed to bind {addr}: {e}");
-            std::process::exit(1);
+    let mut bind = "0.0.0.0:7777".to_string();
+    let mut map_path = "maps/arena.map".to_string();
+    let mut score_limit: i16 = 20;
+    let mut time_limit: u32 = 600;
+    let mut intermission: u32 = 10;
+
+    let mut args = std::env::args().skip(1);
+    while let Some(flag) = args.next() {
+        let mut value = || args.next().unwrap_or_else(|| fail(&format!("{flag} needs a value")));
+        match flag.as_str() {
+            "--bind" => bind = value(),
+            "--map" => map_path = value(),
+            "--score-limit" => score_limit = parse(&flag, &value()),
+            "--time-limit" => time_limit = parse(&flag, &value()),
+            "--intermission" => intermission = parse(&flag, &value()),
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return;
+            }
+            other => fail(&format!("unknown option {other}")),
         }
-    };
-    eprintln!("lan-fps server listening on {}", server.local_addr().map_or(addr, |a| a.to_string()));
+    }
+
+    let map = Map::load(map_path.as_ref()).unwrap_or_else(|e| fail(&format!("can't load map {map_path}: {e}")));
+    eprintln!("map {:?}: {} boxes, {} spawns", map.name, map.boxes.len(), map.spawns.len());
+    let mode = Deathmatch { score_limit, time_limit_ticks: time_limit * TICK_RATE as u32 };
+    let game = Game::new(Arc::new(map), Box::new(mode), intermission * TICK_RATE as u32);
+    let server = Server::bind(&bind, game).unwrap_or_else(|e| fail(&format!("failed to bind {bind}: {e}")));
+    eprintln!("lan-fps server listening on {}", server.local_addr().map_or(bind, |a| a.to_string()));
     server.run();
+}
+
+fn parse<T: std::str::FromStr>(flag: &str, value: &str) -> T {
+    value.parse().unwrap_or_else(|_| fail(&format!("bad value for {flag}: {value}")))
+}
+
+fn fail(message: &str) -> ! {
+    eprintln!("{message}\n{USAGE}");
+    exit(2);
 }

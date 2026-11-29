@@ -1,13 +1,16 @@
 # Headless end-to-end check of the client net code against a running server.
 #   godot --headless --path client --script res://tests/bot.gd -- [options]
-# Every bot first walks forward for one second, jumping partway, and checks
-# that client prediction matched the server for every input.
+# Every bot first walks from its spawn toward where it faces for three
+# seconds, jumping twice, and checks that client prediction matched the
+# server for every input, collisions included.
 # Options:
 #   --server HOST:PORT   default 127.0.0.1:7777
 #   --name NAME          default "bot"
 #   --players N          then wait until a snapshot shows N players
 #   --hold SECONDS       stay connected this long after passing
 #   --shoot              then shoot another player until they die
+#   --round-end          with --shoot: also expect that kill to end the round,
+#                        and wait for the next round to start
 #   --victim             then stand still until killed and respawned
 #   --bad-version        send the wrong protocol version, expect a Reject
 # Prints PASS or FAIL and exits 0 or 1.
@@ -16,17 +19,19 @@ extends SceneTree
 const P := preload("res://net/protocol.gd")
 const NetScript := preload("res://net/net.gd")
 const Prediction := preload("res://game/prediction.gd")
-const WALK_INPUTS := P.TICK_RATE  # one second
-const JUMP_AT_SEQ := 5
+const WALK_INPUTS := P.TICK_RATE * 3
+const JUMP_AT_SEQS := [40, 60]
+## With walls in the way the walk can stop early; it must cover at least this.
+const MIN_WALK_METRES := 2.0
 
 var net: Node
 var prediction := Prediction.new()
 var opts := {
 	"server": "127.0.0.1:%d" % P.DEFAULT_PORT, "name": "bot", "players": 0, "hold": 0.0,
-	"shoot": false, "victim": false, "bad_version": false,
+	"shoot": false, "round_end": false, "victim": false, "bad_version": false,
 }
 var phase := "connecting"
-var deadline := 15.0
+var deadline := 20.0
 var clock := 0.0
 var next_send := 0.0
 var sent := 0
@@ -37,6 +42,9 @@ var saw_self_join := false
 var reject_reason := 0
 var hits := 0
 var died := false
+var spawn_yaw = null
+var phase_seen := []  # MatchState phases received, in order
+var won_round := false
 
 
 func _initialize() -> void:
@@ -52,6 +60,14 @@ func _initialize() -> void:
 		if shooter == net.player_id and hit >= 0:
 			hits += 1)
 	net.killed.connect(_on_killed)
+	net.spawned.connect(func(id: int, _pos: Vector3, yaw: float) -> void:
+		if id == net.player_id:
+			spawn_yaw = yaw)
+	net.map_loaded.connect(func(m, _mode: String) -> void: prediction.map = m)
+	net.match_state.connect(func(phase: int, _ends: int, _limit: int, winner: int) -> void:
+		phase_seen.append(phase)
+		if phase == P.PHASE_INTERMISSION and winner == net.player_id:
+			won_round = true)
 	net.disconnected.connect(_on_disconnected)
 	if opts.bad_version:
 		net.hello_version = P.PROTOCOL_VERSION + 1
@@ -67,14 +83,14 @@ func _process(delta: float) -> bool:
 		_finish("timeout in phase %s (ack %d, players %d)" % [phase, latest_ack, latest.size()])
 	match phase:
 		"connecting":
-			if start_pos != null:
+			if start_pos != null and spawn_yaw != null and prediction.map != null:
 				phase = "walking"
 				next_send = clock
 		"walking":
 			if _tick_due():
-				var buttons := P.BTN_JUMP if sent + 1 == JUMP_AT_SEQ else 0
-				sent = net.send_input(Vector2(0, 1), 0.0, 0.0, buttons)
-				prediction.apply(sent, Vector2(0, 1), 0.0, buttons)
+				var buttons := P.BTN_JUMP if JUMP_AT_SEQS.has(sent + 1) else 0
+				sent = net.send_input(Vector2(0, 1), spawn_yaw, 0.0, buttons)
+				prediction.apply(sent, Vector2(0, 1), spawn_yaw, buttons)
 				if sent == WALK_INPUTS:
 					phase = "acking"
 		"acking":
@@ -88,10 +104,18 @@ func _process(delta: float) -> bool:
 				var target := _target()
 				if target.is_empty():
 					return false
-				var me: Vector3 = latest[net.player_id].pos
-				var d: Vector3 = target.pos - me
-				var seq: int = net.send_input(Vector2.ZERO, atan2(-d.x, -d.z), 0.0, P.BTN_FIRE)
-				prediction.apply(seq, Vector2.ZERO, atan2(-d.x, -d.z), P.BTN_FIRE)
+				# Aim from our eye at their chest, so a height difference is fine.
+				var eye: Vector3 = latest[net.player_id].pos + Vector3.UP * P.EYE_HEIGHT
+				var d: Vector3 = target.pos + Vector3.UP * 1.2 - eye
+				var yaw := atan2(-d.x, -d.z)
+				var pitch := atan2(d.y, Vector2(d.x, d.z).length())
+				var seq: int = net.send_input(Vector2.ZERO, yaw, pitch, P.BTN_FIRE)
+				prediction.apply(seq, Vector2.ZERO, yaw, P.BTN_FIRE)
+		"round_end":
+			# Intermission, then the next round.
+			if won_round and phase_seen.back() == P.PHASE_PLAYING:
+				print("won the round; next round started")
+				_pass()
 		"victim":
 			var me: Dictionary = latest.get(net.player_id, {})
 			if died and not me.is_empty() and me.alive and me.health == P.MAX_HEALTH:
@@ -133,7 +157,10 @@ func _on_killed(killer: int, victim: int) -> void:
 			_finish("killed after %d hits, expected %d" % [hits, needed])
 			return
 		print("killed player %d with %d hits" % [victim, hits])
-		_pass()
+		if opts.round_end:
+			phase = "round_end"
+		else:
+			_pass()
 	if victim == net.player_id:
 		died = true
 
@@ -151,14 +178,14 @@ func _check_walk() -> void:
 		_finish("no PlayerJoined for ourselves")
 		return
 	var end: Vector3 = latest[net.player_id].pos
-	var moved: Vector3 = end - start_pos
-	if absf(-moved.z - P.MOVE_SPEED) > 0.01 or absf(moved.x) > 0.001 or end.y != 0.0:
-		_finish("unexpected movement %s" % moved)
+	var walked := Vector2(end.x - start_pos.x, end.z - start_pos.z).length()
+	if walked < MIN_WALK_METRES:
+		_finish("only walked %.2f m from %s to %s" % [walked, start_pos, end])
 		return
 	if prediction.mispredictions > 0 or prediction.max_error > 0.001:
 		_finish("prediction drifted: %d misses, max error %.4f m" % [prediction.mispredictions, prediction.max_error])
 		return
-	print("walked %.2f m with a jump; prediction max error %.5f m" % [-moved.z, prediction.max_error])
+	print("walked %.2f m to %s; prediction max error %.5f m" % [walked, end, prediction.max_error])
 	if opts.shoot:
 		phase = "shooting"
 	elif opts.victim:
@@ -218,6 +245,8 @@ func _parse_args() -> void:
 				opts.hold = float(args[i])
 			"--shoot":
 				opts.shoot = true
+			"--round-end":
+				opts.round_end = true
 			"--victim":
 				opts.victim = true
 			"--bad-version":

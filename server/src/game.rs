@@ -1,0 +1,245 @@
+//! Rounds and scoring on top of the World. Owns the World and the active
+//! GameMode.
+
+use std::sync::Arc;
+
+use crate::map::Map;
+use crate::mode::{GameMode, RoundEnd, ScoreRow, Scores};
+use crate::protocol::Input;
+use crate::sim::{GameEvent, World};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Playing,
+    /// Between rounds. Players can move and shoot, but shots do no damage.
+    Intermission { winner: Option<u8> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MatchEvent {
+    World(GameEvent),
+    /// `Game::scores` changed.
+    Scores,
+    /// `Game::phase` changed.
+    Phase,
+}
+
+pub struct Game {
+    pub world: World,
+    pub scores: Scores,
+    mode: Box<dyn GameMode>,
+    phase: Phase,
+    phase_started: u32,
+    intermission_ticks: u32,
+    events: Vec<MatchEvent>,
+}
+
+impl Game {
+    pub fn new(map: Arc<Map>, mode: Box<dyn GameMode>, intermission_ticks: u32) -> Self {
+        Self {
+            world: World::new(map),
+            scores: Scores::new(),
+            mode,
+            phase: Phase::Playing,
+            phase_started: 0,
+            intermission_ticks,
+            events: Vec::new(),
+        }
+    }
+
+    pub fn mode_name(&self) -> &'static str {
+        self.mode.name()
+    }
+
+    pub fn score_limit(&self) -> i16 {
+        self.mode.score_limit()
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// Server tick when the current round or intermission ends.
+    pub fn phase_ends_at(&self) -> u32 {
+        let length = match self.phase {
+            Phase::Playing => self.mode.time_limit_ticks(),
+            Phase::Intermission { .. } => self.intermission_ticks,
+        };
+        self.phase_started.wrapping_add(length)
+    }
+
+    pub fn add_player(&mut self, id: u8, name: String) {
+        self.world.add_player(id, name);
+        self.scores.insert(id, ScoreRow::default());
+        self.forward_world_events();
+        self.events.push(MatchEvent::Scores);
+    }
+
+    pub fn remove_player(&mut self, id: u8) {
+        self.world.remove_player(id);
+        self.scores.remove(&id);
+        self.events.push(MatchEvent::Scores);
+    }
+
+    pub fn push_input(&mut self, id: u8, input: Input) {
+        self.world.push_input(id, input);
+    }
+
+    pub fn drain_events(&mut self) -> Vec<MatchEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    pub fn step(&mut self) {
+        self.world.step();
+        self.forward_world_events();
+
+        let elapsed = self.world.tick.wrapping_sub(self.phase_started);
+        match self.phase {
+            Phase::Playing => {
+                if let Some(end) = self.mode.round_end(&self.scores, elapsed) {
+                    let winner = match end {
+                        RoundEnd::Winner(id) => Some(id),
+                        RoundEnd::Draw => None,
+                    };
+                    self.set_phase(Phase::Intermission { winner });
+                    self.world.damage_enabled = false;
+                }
+            }
+            Phase::Intermission { .. } => {
+                if elapsed >= self.intermission_ticks {
+                    self.scores.values_mut().for_each(|row| *row = ScoreRow::default());
+                    self.events.push(MatchEvent::Scores);
+                    self.world.respawn_all();
+                    self.forward_world_events();
+                    self.world.damage_enabled = true;
+                    self.set_phase(Phase::Playing);
+                }
+            }
+        }
+    }
+
+    fn set_phase(&mut self, phase: Phase) {
+        self.phase = phase;
+        self.phase_started = self.world.tick;
+        self.events.push(MatchEvent::Phase);
+    }
+
+    /// Moves World events into ours, counting kills on the way.
+    fn forward_world_events(&mut self) {
+        for event in self.world.drain_events() {
+            if let GameEvent::Killed { killer, victim } = event {
+                if let Some(row) = self.scores.get_mut(&victim) {
+                    row.deaths = row.deaths.saturating_add(1);
+                }
+                if killer != victim {
+                    if let Some(row) = self.scores.get_mut(&killer) {
+                        row.kills = row.kills.saturating_add(1);
+                    }
+                }
+                self.mode.on_kill(&mut self.scores, killer, victim);
+                self.events.push(MatchEvent::Scores);
+            }
+            self.events.push(MatchEvent::World(event));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mode::Deathmatch;
+    use crate::protocol::{Input, BTN_FIRE, FIRE_INTERVAL_TICKS, MAX_HEALTH, RESPAWN_TICKS, WEAPON_DAMAGE};
+
+    /// Two spawns 10 m apart on the Z axis, facing each other.
+    const DUEL_MAP: &str = "\
+lan-fps-map 1
+name duel
+bounds -20 -20 20 20
+spawn 0 0 5 0
+spawn 0 0 -5 3.14159265
+";
+
+    /// Intermission outlasts RESPAWN_TICKS so tests can respawn inside it.
+    fn game(score_limit: i16, time_limit_ticks: u32) -> Game {
+        let map = Arc::new(Map::parse(DUEL_MAP).unwrap());
+        let mut g = Game::new(map, Box::new(Deathmatch { score_limit, time_limit_ticks }), RESPAWN_TICKS * 2);
+        g.add_player(0, "a".into());
+        g.add_player(1, "b".into());
+        g.drain_events();
+        g
+    }
+
+    /// Player 0 shoots player 1 until they die.
+    fn kill(g: &mut Game, seq: &mut u32) {
+        let shots = (MAX_HEALTH as u32).div_ceil(WEAPON_DAMAGE as u32);
+        for _ in 0..(shots + 1) * FIRE_INTERVAL_TICKS as u32 {
+            *seq += 1;
+            g.push_input(0, Input { seq: *seq, buttons: BTN_FIRE, ..Default::default() });
+            g.step();
+            if !g.world.player(1).unwrap().alive {
+                return;
+            }
+        }
+        panic!("player 1 survived");
+    }
+
+    fn wait_for_respawn(g: &mut Game) {
+        while !g.world.player(1).unwrap().alive {
+            g.step();
+        }
+    }
+
+    #[test]
+    fn kills_score_and_end_the_round() {
+        let mut g = game(2, 10_000);
+        let mut seq = 0;
+        kill(&mut g, &mut seq);
+        assert_eq!(g.scores[&0], ScoreRow { kills: 1, deaths: 0, score: 1 });
+        assert_eq!(g.scores[&1], ScoreRow { kills: 0, deaths: 1, score: 0 });
+        assert_eq!(g.phase(), Phase::Playing);
+
+        wait_for_respawn(&mut g);
+        kill(&mut g, &mut seq);
+        assert_eq!(g.phase(), Phase::Intermission { winner: Some(0) });
+        assert!(g.drain_events().contains(&MatchEvent::Phase));
+
+        // No damage during intermission.
+        wait_for_respawn(&mut g);
+        assert_eq!(g.phase(), Phase::Intermission { winner: Some(0) }, "intermission ended before the respawn");
+        for _ in 0..FIRE_INTERVAL_TICKS {
+            seq += 1;
+            g.push_input(0, Input { seq, buttons: BTN_FIRE, ..Default::default() });
+            g.step();
+        }
+        assert_eq!(g.world.player(1).unwrap().health, MAX_HEALTH);
+    }
+
+    #[test]
+    fn intermission_resets_scores_and_respawns() {
+        let mut g = game(1, 10_000);
+        let mut seq = 0;
+        kill(&mut g, &mut seq);
+        let ends = g.phase_ends_at();
+        while g.world.tick + 1 < ends {
+            g.step();
+        }
+        assert!(matches!(g.phase(), Phase::Intermission { .. }));
+        g.drain_events();
+        g.step();
+        assert_eq!(g.phase(), Phase::Playing);
+        assert!(g.scores.values().all(|r| *r == ScoreRow::default()));
+        let events = g.drain_events();
+        let spawned = events.iter().filter(|e| matches!(e, MatchEvent::World(GameEvent::Spawned { .. }))).count();
+        assert_eq!(spawned, 2);
+        assert!(g.world.damage_enabled);
+    }
+
+    #[test]
+    fn time_limit_draw() {
+        let mut g = game(10, 5);
+        for _ in 0..5 {
+            g.step();
+        }
+        assert_eq!(g.phase(), Phase::Intermission { winner: None });
+    }
+}

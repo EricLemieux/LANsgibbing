@@ -19,6 +19,8 @@ var prev_state := Movement.State.new()
 var last_error := 0.0
 var max_error := 0.0
 var mispredictions := 0
+## The current map (net/map.gd). Set before the first apply().
+var map
 
 var _pending: Array[Dictionary] = []
 
@@ -33,7 +35,7 @@ func reset(pos: Vector3, alive: bool) -> void:
 
 func apply(seq: int, move: Vector2, yaw: float, buttons: int) -> void:
 	prev_state = state.copy()
-	Movement.step(state, move, yaw, buttons)
+	Movement.step(state, move, yaw, buttons, map)
 	_pending.append({"seq": seq, "move": move, "yaw": yaw, "buttons": buttons, "pos": state.pos})
 	if _pending.size() > MAX_PENDING:
 		_pending.pop_front()
@@ -53,7 +55,7 @@ func reconcile(server_pos: Vector3, server_vel_y: float, alive: bool, ack: int) 
 	s.vel_y = server_vel_y
 	s.alive = alive
 	for input in _pending:
-		Movement.step(s, input.move, input.yaw, input.buttons)
+		Movement.step(s, input.move, input.yaw, input.buttons, map)
 		input.pos = s.pos
 	# Shift the previous frame by the same correction so the render lerp
 	# doesn't stretch across it.

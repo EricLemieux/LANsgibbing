@@ -1,5 +1,5 @@
 extends Node3D
-## Game client: a connect screen, then a flat arena. Your own player is
+## Game client: a connect screen, then the server's map. Your own player is
 ## predicted locally and reconciled against snapshots. Remote players render
 ## DELAY_TICKS in the past, interpolated between snapshots. The server decides
 ## all hits; the local tracer is only a visual.
@@ -31,6 +31,12 @@ var _last_tick := 0
 var _last_ack := 0
 var _reject_reason := 0
 var _has_snapshot := false
+var _map_node: Node3D
+var _scores: Array = []  # rows from the latest Scoreboard
+var _phase := P.PHASE_PLAYING
+var _phase_ends_at := 0
+var _score_limit := 0
+var _winner := -1
 
 var _camera: Camera3D
 var _menu: Control
@@ -44,6 +50,10 @@ var _hit_marker: Label
 var _damage_flash: ColorRect
 var _death_label: Label
 var _kill_feed: VBoxContainer
+var _match_label: Label
+var _banner: Label
+var _scoreboard_panel: PanelContainer
+var _scoreboard_grid: GridContainer
 
 
 func _ready() -> void:
@@ -57,6 +67,10 @@ func _ready() -> void:
     Net.snapshot_received.connect(_on_snapshot)
     Net.shot_fired.connect(_on_shot_fired)
     Net.killed.connect(_on_killed)
+    Net.map_loaded.connect(_on_map_loaded)
+    Net.spawned.connect(_on_spawned)
+    Net.scoreboard.connect(_on_scoreboard)
+    Net.match_state.connect(_on_match_state)
     Net.disconnected.connect(_on_disconnected)
     _apply_cmdline()
 
@@ -76,7 +90,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _physics_process(_delta: float) -> void:
-    if Net.state != Net.State.JOINED or not _has_snapshot:
+    if Net.state != Net.State.JOINED or Net.map == null or not _has_snapshot:
         return
     var move := Vector2.ZERO
     var buttons := 0
@@ -113,6 +127,7 @@ func _process(delta: float) -> void:
         c.rotation = Vector3(0.0, s.yaw, 0.0 if s.alive else PI / 2)
 
     if Net.state == Net.State.JOINED:
+        _update_match_hud()
         _hud_stats.text = "player %d  tick %d  ack %d  rtt %d ms  players %d\npred error %.1f cm (max %.1f, %d misses)" % [
             Net.player_id, _last_tick, _last_ack, Net.rtt_ms(), _capsules.size(),
             _prediction.last_error * 100, _prediction.max_error * 100, _prediction.mispredictions]
@@ -205,11 +220,17 @@ func _on_disconnected() -> void:
     _interp.clear()
     _prediction.reset(Vector3.ZERO, true)
     _has_snapshot = false
+    _scores.clear()
+    if _map_node != null:
+        _map_node.queue_free()
+        _map_node = null
     Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
     _hud.hide()
     _menu.show()
     if _reject_reason != 0:
         _status.text = "rejected: %s" % P.reject_text(_reject_reason)
+    elif not Net.error.is_empty():
+        _status.text = Net.error
     else:
         _status.text = "disconnected"
 
@@ -218,9 +239,7 @@ func _local_tracer() -> void:
     # The newest predicted position is where the server will fire from.
     var eye := _prediction.state.pos + Vector3.UP * P.EYE_HEIGHT
     var dir := Movement.aim_dir(_yaw, _pitch)
-    var dist := P.WEAPON_RANGE
-    if dir.y < 0.0:
-        dist = minf(dist, -eye.y / dir.y)
+    var dist: float = Net.map.raycast(eye, dir, P.WEAPON_RANGE)
     var aim := Basis.from_euler(Vector3(_pitch, _yaw, 0.0))
     _spawn_tracer(eye + aim * MUZZLE_OFFSET, eye + dir * dist, Color(1.0, 1.0, 0.7))
 
@@ -242,6 +261,111 @@ func _spawn_tracer(from: Vector3, to: Vector3, color: Color) -> void:
     var tween := create_tween()
     tween.tween_property(mat, "albedo_color:a", 0.0, TRACER_SECONDS)
     tween.tween_callback(line.queue_free)
+
+
+func _on_map_loaded(map, mode: String) -> void:
+    _prediction.map = map
+    if _map_node != null:
+        _map_node.queue_free()
+    _map_node = Node3D.new()
+    _map_node.name = "Map"
+    add_child(_map_node)
+
+    var b: Vector4 = map.bounds
+    var plane := PlaneMesh.new()
+    plane.size = Vector2(b.z - b.x, b.w - b.y)
+    var floor_mesh := MeshInstance3D.new()
+    floor_mesh.mesh = plane
+    floor_mesh.position = Vector3((b.x + b.z) / 2, 0, (b.y + b.w) / 2)
+    floor_mesh.material_override = _checker_material(Color(0.35, 0.37, 0.4), Color(0.5, 0.52, 0.55))
+    _map_node.add_child(floor_mesh)
+
+    var box_mat := _checker_material(Color(0.55, 0.45, 0.35), Color(0.65, 0.55, 0.42))
+    for i in map.box_count():
+        var size: Vector3 = map.box_max[i] - map.box_min[i]
+        var mesh := BoxMesh.new()
+        mesh.size = size
+        var box := MeshInstance3D.new()
+        box.mesh = mesh
+        box.position = map.box_min[i] + size / 2
+        box.material_override = box_mat
+        _map_node.add_child(box)
+    print("map %s (%s): %d boxes" % [map.name, mode, map.box_count()])
+
+
+func _on_spawned(id: int, _pos: Vector3, yaw: float) -> void:
+    if id == Net.player_id:
+        _yaw = yaw
+        _pitch = 0.0
+
+
+func _on_scoreboard(rows: Array) -> void:
+    _scores = rows.duplicate()
+    _scores.sort_custom(func(a, b): return a.score > b.score or (a.score == b.score and a.kills > b.kills))
+    for child in _scoreboard_grid.get_children():
+        child.queue_free()
+    for header in ["player", "score", "kills", "deaths"]:
+        _scoreboard_grid.add_child(_cell(header, true))
+    for row in _scores:
+        var me: bool = row.player_id == Net.player_id
+        _scoreboard_grid.add_child(_cell(_names.get(row.player_id, "player %d" % row.player_id), me))
+        _scoreboard_grid.add_child(_cell(str(row.score), me))
+        _scoreboard_grid.add_child(_cell(str(row.kills), me))
+        _scoreboard_grid.add_child(_cell(str(row.deaths), me))
+
+
+func _on_match_state(phase: int, ends_at_tick: int, score_limit: int, winner: int) -> void:
+    _phase = phase
+    _phase_ends_at = ends_at_tick
+    _score_limit = score_limit
+    _winner = winner
+    if phase == P.PHASE_INTERMISSION:
+        _banner.text = "draw" if winner < 0 else "%s wins the round" % _names.get(winner, "?")
+        _banner.show()
+    else:
+        _banner.hide()
+
+
+func _update_match_hud() -> void:
+    var seconds := maxi(_phase_ends_at - _last_tick, 0) / P.TICK_RATE
+    var clock := "%d:%02d" % [seconds / 60, seconds % 60]
+    var mine := 0
+    var best := 0
+    for row in _scores:
+        if row.player_id == Net.player_id:
+            mine = row.score
+        best = maxi(best, row.score)
+    if _phase == P.PHASE_INTERMISSION:
+        _match_label.text = "next round in %s" % clock
+    else:
+        var limit := " / %d" % _score_limit if _score_limit > 0 else ""
+        _match_label.text = "%s    you %d    best %d%s" % [clock, mine, best, limit]
+    _scoreboard_panel.visible = _phase == P.PHASE_INTERMISSION or Input.is_action_pressed("scoreboard")
+
+
+func _cell(text: String, highlight: bool) -> Label:
+    var label := Label.new()
+    label.text = text
+    label.custom_minimum_size.x = 90
+    if highlight:
+        label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.3))
+    return label
+
+
+## World-space triplanar checker with 1 m squares, so scale reads the same
+## on the floor and on every box.
+func _checker_material(dark: Color, light: Color) -> StandardMaterial3D:
+    var img := Image.create(2, 2, false, Image.FORMAT_RGB8)
+    img.fill(dark)
+    img.set_pixel(0, 0, light)
+    img.set_pixel(1, 1, light)
+    var mat := StandardMaterial3D.new()
+    mat.albedo_texture = ImageTexture.create_from_image(img)
+    mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+    mat.uv1_triplanar = true
+    mat.uv1_world_triplanar = true
+    mat.uv1_scale = Vector3.ONE * 0.5
+    return mat
 
 
 func _flash_damage() -> void:
@@ -287,6 +411,7 @@ func _capsule(id: int) -> Node3D:
 func _setup_input_map() -> void:
     var keys := {
         "move_forward": KEY_W, "move_back": KEY_S, "move_left": KEY_A, "move_right": KEY_D, "jump": KEY_SPACE,
+        "scoreboard": KEY_TAB,
     }
     for action in keys:
         if InputMap.has_action(action):
@@ -315,22 +440,6 @@ func _build_world() -> void:
     sun.rotation = Vector3(deg_to_rad(-50), deg_to_rad(30), 0)
     sun.shadow_enabled = true
     add_child(sun)
-
-    # 1 m checkerboard so movement is easy to see.
-    var img := Image.create(2, 2, false, Image.FORMAT_RGB8)
-    img.fill(Color(0.35, 0.37, 0.4))
-    img.set_pixel(0, 0, Color(0.5, 0.52, 0.55))
-    img.set_pixel(1, 1, Color(0.5, 0.52, 0.55))
-    var floor_mat := StandardMaterial3D.new()
-    floor_mat.albedo_texture = ImageTexture.create_from_image(img)
-    floor_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-    floor_mat.uv1_scale = Vector3(P.ARENA_HALF_SIZE, P.ARENA_HALF_SIZE, 1)
-    var plane := PlaneMesh.new()
-    plane.size = Vector2.ONE * P.ARENA_HALF_SIZE * 2
-    var floor_mesh := MeshInstance3D.new()
-    floor_mesh.mesh = plane
-    floor_mesh.material_override = floor_mat
-    add_child(floor_mesh)
 
     _camera = Camera3D.new()
     add_child(_camera)
@@ -375,6 +484,31 @@ func _build_ui() -> void:
     _health_label.position += Vector2(16, -48)
     _health_label.add_theme_font_size_override("font_size", 28)
     _hud.add_child(_health_label)
+
+    _match_label = Label.new()
+    _match_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+    _match_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
+    _match_label.position.y = 8
+    _match_label.add_theme_font_size_override("font_size", 22)
+    _hud.add_child(_match_label)
+
+    _banner = _centered_label("")
+    _banner.add_theme_font_size_override("font_size", 40)
+    _banner.add_theme_color_override("font_color", Color(1.0, 0.9, 0.3))
+    _banner.position.y -= 160
+    _banner.hide()
+    _hud.add_child(_banner)
+
+    var board_center := CenterContainer.new()
+    board_center.set_anchors_preset(Control.PRESET_FULL_RECT)
+    board_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    _hud.add_child(board_center)
+    _scoreboard_panel = PanelContainer.new()
+    _scoreboard_panel.hide()
+    board_center.add_child(_scoreboard_panel)
+    _scoreboard_grid = GridContainer.new()
+    _scoreboard_grid.columns = 4
+    _scoreboard_panel.add_child(_scoreboard_grid)
 
     _kill_feed = VBoxContainer.new()
     _kill_feed.set_anchors_preset(Control.PRESET_TOP_RIGHT)

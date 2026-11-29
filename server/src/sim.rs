@@ -1,19 +1,17 @@
 //! Authoritative simulation. Knows nothing about the network.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
+use crate::map::{Map, Spawn, Vec3};
 use crate::protocol::{
-    EntityState, Input, ARENA_HALF_SIZE, BTN_FIRE, BTN_JUMP, CAPSULE_HEIGHT, CAPSULE_RADIUS, EYE_HEIGHT,
-    FIRE_INTERVAL_TICKS, GRAVITY, JUMP_SPEED, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, RESPAWN_TICKS,
-    TICK_RATE, WEAPON_DAMAGE, WEAPON_RANGE,
+    EntityState, Input, BTN_FIRE, BTN_JUMP, CAPSULE_HEIGHT, CAPSULE_RADIUS, EYE_HEIGHT, FIRE_INTERVAL_TICKS, GRAVITY,
+    JUMP_SPEED, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, RESPAWN_TICKS, TICK_RATE, WEAPON_DAMAGE,
+    WEAPON_RANGE,
 };
 
 const MAX_QUEUED_INPUTS: usize = 4;
-const SPAWN_RING_RADIUS: f32 = 12.0;
-const SPAWN_POINTS: usize = 16;
 const DT: f32 = 1.0 / TICK_RATE as f32;
-
-type Vec3 = [f32; 3];
 
 pub struct Player {
     pub name: String,
@@ -33,12 +31,12 @@ pub struct Player {
 }
 
 impl Player {
-    fn new(name: String, pos: Vec3) -> Self {
+    fn new(name: String, spawn: Spawn) -> Self {
         Self {
             name,
-            pos,
+            pos: spawn.pos,
             vel_y: 0.0,
-            yaw: 0.0,
+            yaw: spawn.yaw,
             pitch: 0.0,
             health: MAX_HEALTH,
             alive: true,
@@ -59,16 +57,24 @@ impl Player {
 pub enum GameEvent {
     Shot { shooter: u8, origin: Vec3, end: Vec3, hit: Option<u8> },
     Killed { killer: u8, victim: u8 },
+    /// A player appeared at a spawn point, on joining or respawning.
+    Spawned { player: u8, pos: Vec3, yaw: f32 },
 }
 
-#[derive(Default)]
 pub struct World {
     pub tick: u32,
+    pub map: Arc<Map>,
+    /// Off during intermission: shots still fire but do no damage.
+    pub damage_enabled: bool,
     players: [Option<Player>; MAX_PLAYERS],
     events: Vec<GameEvent>,
 }
 
 impl World {
+    pub fn new(map: Arc<Map>) -> Self {
+        Self { tick: 0, map, damage_enabled: true, players: Default::default(), events: Vec::new() }
+    }
+
     pub fn player(&self, id: u8) -> Option<&Player> {
         self.players.get(id as usize)?.as_ref()
     }
@@ -78,8 +84,18 @@ impl World {
     }
 
     pub fn add_player(&mut self, id: u8, name: String) {
-        let pos = self.pick_spawn(id);
-        self.players[id as usize] = Some(Player::new(name, pos));
+        let spawn = self.pick_spawn(id);
+        self.players[id as usize] = Some(Player::new(name, spawn));
+        self.events.push(GameEvent::Spawned { player: id, pos: spawn.pos, yaw: spawn.yaw });
+    }
+
+    /// Respawns everyone at full health, as at the start of a round.
+    pub fn respawn_all(&mut self) {
+        for id in 0..MAX_PLAYERS as u8 {
+            if self.player(id).is_some() {
+                self.respawn(id);
+            }
+        }
     }
 
     pub fn remove_player(&mut self, id: u8) -> Option<Player> {
@@ -116,13 +132,7 @@ impl World {
 
         for id in 0..MAX_PLAYERS as u8 {
             if self.player(id).is_some_and(|p| !p.alive && self.tick >= p.respawn_tick) {
-                let pos = self.pick_spawn(id);
-                let p = self.players[id as usize].as_mut().unwrap();
-                p.pos = pos;
-                p.vel_y = 0.0;
-                p.health = MAX_HEALTH;
-                p.alive = true;
-                p.fire_cooldown = 0;
+                self.respawn(id);
             }
         }
 
@@ -131,7 +141,7 @@ impl World {
             let Some(p) = slot else { continue };
             let Some(input) = p.queue.pop_front() else { continue };
             p.last_input_seq = input.seq;
-            if step_player(p, &input) {
+            if step_player(p, &input, &self.map) {
                 shooters.push(id as u8);
             }
         }
@@ -141,7 +151,7 @@ impl World {
         let shots: Vec<_> = shooters.iter().map(|&id| (id, self.trace_shot(id))).collect();
         for (shooter, (origin, end, hit)) in shots {
             self.events.push(GameEvent::Shot { shooter, origin, end, hit });
-            if let Some(victim) = hit {
+            if let Some(victim) = hit.filter(|_| self.damage_enabled) {
                 self.damage(shooter, victim, WEAPON_DAMAGE);
             }
         }
@@ -162,15 +172,12 @@ impl World {
     }
 
     /// Returns (origin, end, victim). The ray stops at the first living
-    /// capsule, the floor, or WEAPON_RANGE.
+    /// capsule, map box, the floor, or WEAPON_RANGE.
     fn trace_shot(&self, shooter: u8) -> (Vec3, Vec3, Option<u8>) {
         let s = self.player(shooter).unwrap();
         let origin = s.eye();
         let dir = aim_dir(s.yaw, s.pitch);
-        let mut max_t = WEAPON_RANGE;
-        if dir[1] < 0.0 {
-            max_t = max_t.min(-origin[1] / dir[1]);
-        }
+        let mut max_t = self.map.raycast(origin, dir, WEAPON_RANGE);
         let mut hit = None;
         for (id, p) in self.players().filter(|&(id, p)| id != shooter && p.alive) {
             let a = add(p.pos, [0.0, CAPSULE_RADIUS, 0.0]);
@@ -198,18 +205,30 @@ impl World {
         }
     }
 
-    /// The spawn point farthest from every other living player. Ties go to
-    /// the lowest index, offset by `id` so an empty server spreads players out.
-    fn pick_spawn(&self, id: u8) -> Vec3 {
+    fn respawn(&mut self, id: u8) {
+        let spawn = self.pick_spawn(id);
+        let p = self.players[id as usize].as_mut().unwrap();
+        p.pos = spawn.pos;
+        p.yaw = spawn.yaw;
+        p.vel_y = 0.0;
+        p.health = MAX_HEALTH;
+        p.alive = true;
+        p.fire_cooldown = 0;
+        self.events.push(GameEvent::Spawned { player: id, pos: spawn.pos, yaw: spawn.yaw });
+    }
+
+    /// The map spawn farthest from every other living player. Ties go to
+    /// the first in order starting at index `id`, so players joining an empty
+    /// server spread across the list.
+    fn pick_spawn(&self, id: u8) -> Spawn {
+        let spawns = &self.map.spawns;
         let others: Vec<Vec3> = self.players().filter(|&(o, p)| o != id && p.alive).map(|(_, p)| p.pos).collect();
-        let mut best = (f32::MIN, [0.0; 3]);
-        for i in 0..SPAWN_POINTS {
-            let k = (i + id as usize) % SPAWN_POINTS;
-            let angle = k as f32 / SPAWN_POINTS as f32 * std::f32::consts::TAU;
-            let pos = [SPAWN_RING_RADIUS * angle.cos(), 0.0, SPAWN_RING_RADIUS * angle.sin()];
-            let clearance = others.iter().map(|&o| len(sub(pos, o))).fold(f32::MAX, f32::min);
+        let mut best = (f32::MIN, spawns[0]);
+        for i in 0..spawns.len() {
+            let spawn = spawns[(i + id as usize) % spawns.len()];
+            let clearance = others.iter().map(|&o| len(sub(spawn.pos, o))).fold(f32::MAX, f32::min);
             if clearance > best.0 {
-                best = (clearance, pos);
+                best = (clearance, spawn);
             }
         }
         best.1
@@ -218,7 +237,7 @@ impl World {
 
 /// Movement and weapon rules from PROTOCOL.md; the client mirrors this in
 /// net/movement.gd for prediction. Returns true if the player fires.
-fn step_player(p: &mut Player, input: &Input) -> bool {
+fn step_player(p: &mut Player, input: &Input, map: &Map) -> bool {
     p.yaw = input.yaw.rem_euclid(std::f32::consts::TAU);
     p.pitch = input.pitch.clamp(-MAX_PITCH, MAX_PITCH);
     p.fire_cooldown = p.fire_cooldown.saturating_sub(1);
@@ -237,14 +256,20 @@ fn step_player(p: &mut Player, input: &Input) -> bool {
     // right = (cos, 0, -sin), forward = (-sin, 0, -cos)
     let dx = (cos * mx - sin * my) * step;
     let dz = (-sin * mx - cos * my) * step;
-    p.pos[0] = (p.pos[0] + dx).clamp(-ARENA_HALF_SIZE, ARENA_HALF_SIZE);
-    p.pos[2] = (p.pos[2] + dz).clamp(-ARENA_HALF_SIZE, ARENA_HALF_SIZE);
+    p.pos = map.sweep_axis(p.pos, 0, dx).0;
+    p.pos = map.sweep_axis(p.pos, 2, dz).0;
+    p.pos = map.clamp_to_bounds(p.pos);
 
-    if p.pos[1] <= 0.0 && input.buttons & BTN_JUMP != 0 {
+    if input.buttons & BTN_JUMP != 0 && map.on_ground(p.pos) {
         p.vel_y = JUMP_SPEED;
     }
     p.vel_y -= GRAVITY * DT;
-    p.pos[1] += p.vel_y * DT;
+    let (pos, blocked) = map.sweep_axis(p.pos, 1, p.vel_y * DT);
+    p.pos = pos;
+    // Landing on a box, or bumping your head on one.
+    if blocked {
+        p.vel_y = 0.0;
+    }
     if p.pos[1] <= 0.0 {
         p.pos[1] = 0.0;
         p.vel_y = 0.0;
@@ -324,6 +349,25 @@ fn len(a: Vec3) -> f32 {
 mod tests {
     use super::*;
 
+    /// No boxes, spawns on a 12 m cross facing the centre.
+    const OPEN_MAP: &str = "\
+lan-fps-map 1
+name open
+bounds -20 -20 20 20
+spawn 12 0 0 1.5708
+spawn -12 0 0 -1.5708
+spawn 0 0 12 0
+spawn 0 0 -12 3.1416
+";
+
+    fn open_world() -> World {
+        World::new(Arc::new(Map::parse(OPEN_MAP).unwrap()))
+    }
+
+    fn map_world(src: &str) -> World {
+        World::new(Arc::new(Map::parse(src).unwrap()))
+    }
+
     fn input(seq: u32, move_x: f32, move_y: f32, yaw: f32) -> Input {
         Input { seq, move_x, move_y, yaw, ..Default::default() }
     }
@@ -338,11 +382,12 @@ mod tests {
 
     /// Player 0 at the origin facing -Z; player 1 `dist` metres in front.
     fn duel(dist: f32) -> World {
-        let mut w = World::default();
+        let mut w = open_world();
         w.add_player(0, "a".into());
         w.add_player(1, "b".into());
         place(&mut w, 0, [0.0; 3]);
         place(&mut w, 1, [0.0, 0.0, -dist]);
+        w.drain_events();
         w
     }
 
@@ -353,7 +398,7 @@ mod tests {
 
     #[test]
     fn forward_at_zero_yaw_is_minus_z() {
-        let mut w = World::default();
+        let mut w = open_world();
         w.add_player(0, "a".into());
         let start = pos(&w);
         for seq in 1..=30 {
@@ -369,7 +414,7 @@ mod tests {
     #[test]
     fn right_at_quarter_turn_is_minus_z() {
         // Turning left 90 degrees makes "right" point at -Z.
-        let mut w = World::default();
+        let mut w = open_world();
         w.add_player(0, "a".into());
         let start = pos(&w);
         w.push_input(0, input(1, 1.0, 0.0, std::f32::consts::FRAC_PI_2));
@@ -380,7 +425,7 @@ mod tests {
 
     #[test]
     fn diagonal_is_normalized() {
-        let mut w = World::default();
+        let mut w = open_world();
         w.add_player(0, "a".into());
         let start = pos(&w);
         w.push_input(0, input(1, 1.0, 1.0, 0.0));
@@ -392,7 +437,7 @@ mod tests {
 
     #[test]
     fn queue_applies_one_per_tick_and_drops_stale() {
-        let mut w = World::default();
+        let mut w = open_world();
         w.add_player(0, "a".into());
         w.push_input(0, input(2, 0.0, 1.0, 0.0));
         w.push_input(0, input(1, 0.0, 1.0, 0.0)); // stale
@@ -410,7 +455,7 @@ mod tests {
 
     #[test]
     fn queue_overflow_keeps_newest() {
-        let mut w = World::default();
+        let mut w = open_world();
         w.add_player(0, "a".into());
         for seq in 1..=10 {
             w.push_input(0, input(seq, 0.0, 0.0, 0.0));
@@ -421,18 +466,18 @@ mod tests {
 
     #[test]
     fn clamps_to_arena() {
-        let mut w = World::default();
+        let mut w = open_world();
         w.add_player(0, "a".into());
         for seq in 1..=1000 {
             w.push_input(0, input(seq, 0.0, 1.0, 0.0));
             w.step();
         }
-        assert_eq!(pos(&w)[2], -ARENA_HALF_SIZE);
+        assert_eq!(pos(&w)[2], -20.0 + CAPSULE_RADIUS);
     }
 
     #[test]
     fn jump_arc_lands() {
-        let mut w = World::default();
+        let mut w = open_world();
         w.add_player(0, "a".into());
         w.push_input(0, Input { seq: 1, buttons: BTN_JUMP, ..Default::default() });
         w.step();
@@ -450,7 +495,7 @@ mod tests {
 
     #[test]
     fn no_double_jump() {
-        let mut w = World::default();
+        let mut w = open_world();
         w.add_player(0, "a".into());
         for seq in 1..=5 {
             w.push_input(0, Input { seq, buttons: BTN_JUMP, ..Default::default() });
@@ -558,10 +603,71 @@ mod tests {
 
     #[test]
     fn spawns_spread_out() {
-        let mut w = World::default();
+        let mut w = open_world();
         w.add_player(0, "a".into());
         w.add_player(1, "b".into());
         let d = len(sub(w.player(0).unwrap().pos, w.player(1).unwrap().pos));
-        assert!((d - 2.0 * SPAWN_RING_RADIUS).abs() < 1e-3, "spawned {d} m apart");
+        assert!((d - 24.0).abs() < 1e-3, "spawned {d} m apart");
+        assert_eq!(w.player(0).unwrap().yaw, 1.5708);
+        let events = w.drain_events();
+        assert!(matches!(events[..], [GameEvent::Spawned { player: 0, .. }, GameEvent::Spawned { player: 1, .. }]), "{events:?}");
+    }
+
+    /// A 1 m step at z -7..-1 running up to a 3 m wall at z -8..-7, in
+    /// front of a player at the origin facing -Z.
+    const STEP_AND_WALL: &str = "\
+lan-fps-map 1
+name steps
+bounds -20 -20 20 20
+box -5 0 -7 5 1 -1
+box -5 0 -8 5 3 -7
+spawn 0 0 0 0
+";
+
+    fn walk(w: &mut World, seq: &mut u32, ticks: u32, buttons: u8) {
+        for _ in 0..ticks {
+            *seq += 1;
+            w.push_input(0, Input { seq: *seq, move_y: 1.0, buttons, ..Default::default() });
+            w.step();
+        }
+    }
+
+    #[test]
+    fn walls_block_and_steps_need_a_jump() {
+        let mut w = map_world(STEP_AND_WALL);
+        w.add_player(0, "a".into());
+        let mut seq = 0;
+        // Walking without jumping stops flush against the step.
+        walk(&mut w, &mut seq, 30, 0);
+        assert_eq!(pos(&w), [0.0, 0.0, -1.0 + CAPSULE_RADIUS]);
+        // Jumping climbs onto it, then the wall stops us on top.
+        walk(&mut w, &mut seq, 60, BTN_JUMP);
+        let p = pos(&w);
+        assert_eq!(p[2], -7.0 + CAPSULE_RADIUS);
+        assert!(p[1] >= 1.0, "fell off the step: {p:?}");
+    }
+
+    #[test]
+    fn walls_stop_shots() {
+        let mut w = map_world(STEP_AND_WALL);
+        w.add_player(0, "a".into());
+        w.add_player(1, "b".into());
+        place(&mut w, 1, [0.0, 0.0, -10.0]);
+        fire(&mut w, 1);
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH);
+        let events = w.drain_events();
+        let Some(GameEvent::Shot { end, hit: None, .. }) = events.iter().find(|e| matches!(e, GameEvent::Shot { .. })) else {
+            panic!("{events:?}")
+        };
+        // Eye height clears the 1 m step; the 3 m wall stops it.
+        assert!((end[2] + 7.0).abs() < 1e-4, "shot passed the wall's face at z -7: {end:?}");
+    }
+
+    #[test]
+    fn no_damage_when_disabled() {
+        let mut w = duel(10.0);
+        w.damage_enabled = false;
+        fire(&mut w, 1);
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH);
     }
 }

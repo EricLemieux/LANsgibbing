@@ -1,4 +1,4 @@
-//! ENet host plus the fixed-tick loop. Owns the World; nothing else touches it.
+//! ENet host plus the fixed-tick loop. Owns the Game; nothing else touches it.
 
 use std::collections::HashMap;
 use std::io;
@@ -8,11 +8,13 @@ use std::time::{Duration, Instant};
 use rusty_enet::consts::{PEER_PACKET_THROTTLE_INTERVAL, PEER_PACKET_THROTTLE_SCALE};
 use rusty_enet::{EventNoRef, Host, HostSettings, Packet, PeerID};
 
+use crate::game::{Game, MatchEvent, Phase};
+use crate::map::fnv1a;
 use crate::protocol::{
-    valid_name, ClientMsg, RejectReason, ServerMsg, CHANNEL_COUNT, CH_UNRELIABLE, HELLO_TIMEOUT_MS,
-    MAX_CLIENT_PACKET, MAX_PLAYERS, PROTOCOL_VERSION, TICK_RATE,
+    valid_name, ClientMsg, RejectReason, ScoreEntry, ServerMsg, CHANNEL_COUNT, CH_UNRELIABLE, HELLO_TIMEOUT_MS,
+    MAX_CLIENT_PACKET, MAX_PLAYERS, PHASE_INTERMISSION, PHASE_PLAYING, PROTOCOL_VERSION, TICK_RATE,
 };
-use crate::sim::{GameEvent, World};
+use crate::sim::GameEvent;
 
 /// Extra ENet slots beyond MAX_PLAYERS, so a client on a full server gets a
 /// `Reject(ServerFull)` instead of a silent connection timeout.
@@ -28,12 +30,14 @@ enum Conn {
 
 pub struct Server {
     host: Host<UdpSocket>,
-    world: World,
+    game: Game,
     conns: HashMap<PeerID, Conn>,
+    /// Encoded once; the map doesn't change while the server runs.
+    map_data: ServerMsg,
 }
 
 impl Server {
-    pub fn bind(addr: &str) -> io::Result<Self> {
+    pub fn bind(addr: &str, game: Game) -> io::Result<Self> {
         let socket = UdpSocket::bind(addr)?;
         let host = Host::new(
             socket,
@@ -44,7 +48,14 @@ impl Server {
             },
         )
         .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("enet host: {e:?}")))?;
-        Ok(Self { host, world: World::default(), conns: HashMap::new() })
+        let map = &game.world.map;
+        let map_data = ServerMsg::MapData {
+            name: map.name.clone(),
+            mode: game.mode_name().into(),
+            hash: fnv1a(&map.source),
+            source: map.source.clone(),
+        };
+        Ok(Self { host, game, conns: HashMap::new(), map_data })
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -110,7 +121,7 @@ impl Server {
         match (self.conns.get(&peer), msg) {
             (Some(Conn::Pending { .. }), ClientMsg::Hello { version, name }) => self.on_hello(peer, version, name),
             (Some(Conn::Pending { .. }), ClientMsg::Input(_)) => self.reject(peer, RejectReason::ProtocolError),
-            (Some(&Conn::Joined { player_id }), ClientMsg::Input(input)) => self.world.push_input(player_id, input),
+            (Some(&Conn::Joined { player_id }), ClientMsg::Input(input)) => self.game.push_input(player_id, input),
             _ => {}
         }
     }
@@ -122,16 +133,21 @@ impl Server {
         if !valid_name(&name) {
             return self.reject(peer, RejectReason::BadName);
         }
-        let Some(player_id) = (0..MAX_PLAYERS as u8).find(|&id| self.world.player(id).is_none()) else {
+        let Some(player_id) = (0..MAX_PLAYERS as u8).find(|&id| self.game.world.player(id).is_none()) else {
             return self.reject(peer, RejectReason::ServerFull);
         };
 
         eprintln!("peer {} joined as player {player_id} {name:?}", peer.0);
-        self.world.add_player(player_id, name.clone());
+        // add_player queues Spawned and Scoreboard events, which go out to
+        // everyone, including this peer, on the next tick.
+        self.game.add_player(player_id, name.clone());
         self.conns.insert(peer, Conn::Joined { player_id });
 
-        self.send(peer, &ServerMsg::Welcome { player_id, tick_rate: TICK_RATE, server_tick: self.world.tick });
+        self.send(peer, &ServerMsg::Welcome { player_id, tick_rate: TICK_RATE, server_tick: self.game.world.tick });
+        self.send(peer, &self.map_data.clone());
+        self.send(peer, &self.match_state());
         let roster: Vec<_> = self
+            .game
             .world
             .players()
             .map(|(id, p)| ServerMsg::PlayerJoined { player_id: id, name: p.name.clone() })
@@ -149,7 +165,7 @@ impl Server {
         let conn = self.conns.remove(&peer);
         eprintln!("peer {} disconnected", peer.0);
         if let Some(Conn::Joined { player_id }) = conn {
-            self.world.remove_player(player_id);
+            self.game.remove_player(player_id);
             let left = ServerMsg::PlayerLeft { player_id };
             for other in self.joined_peers().collect::<Vec<_>>() {
                 self.send(other, &left);
@@ -178,26 +194,67 @@ impl Server {
             self.reject(peer, RejectReason::ProtocolError);
         }
 
-        self.world.step();
+        self.game.step();
 
         let peers: Vec<_> = self.joined_peers().collect();
-        for event in self.world.drain_events() {
+        let mut scores_changed = false;
+        for event in self.game.drain_events() {
             let msg = match event {
-                GameEvent::Shot { shooter, origin, end, hit } => ServerMsg::ShotFired { shooter, origin, end, hit },
-                GameEvent::Killed { killer, victim } => ServerMsg::Killed { killer, victim },
+                MatchEvent::World(GameEvent::Shot { shooter, origin, end, hit }) => {
+                    ServerMsg::ShotFired { shooter, origin, end, hit }
+                }
+                MatchEvent::World(GameEvent::Killed { killer, victim }) => ServerMsg::Killed { killer, victim },
+                MatchEvent::World(GameEvent::Spawned { player, pos, yaw }) => {
+                    ServerMsg::Spawned { player_id: player, pos, yaw }
+                }
+                MatchEvent::Phase => self.match_state(),
+                // Several score changes in one tick go out as one Scoreboard.
+                MatchEvent::Scores => {
+                    scores_changed = true;
+                    continue;
+                }
             };
             for &peer in &peers {
                 self.send(peer, &msg);
             }
         }
+        if scores_changed {
+            let board = self.scoreboard();
+            for &peer in &peers {
+                self.send(peer, &board);
+            }
+        }
 
-        let entities = self.world.snapshot();
-        let tick = self.world.tick;
+        let entities = self.game.world.snapshot();
+        let tick = self.game.world.tick;
         for (peer, player_id) in self.joined().collect::<Vec<_>>() {
-            let last_input_seq = self.world.player(player_id).map_or(0, |p| p.last_input_seq);
+            let last_input_seq = self.game.world.player(player_id).map_or(0, |p| p.last_input_seq);
             self.send(peer, &ServerMsg::Snapshot { tick, last_input_seq, entities: entities.clone() });
         }
         self.host.flush();
+    }
+
+    fn match_state(&self) -> ServerMsg {
+        let (phase, winner) = match self.game.phase() {
+            Phase::Playing => (PHASE_PLAYING, None),
+            Phase::Intermission { winner } => (PHASE_INTERMISSION, winner),
+        };
+        ServerMsg::MatchState {
+            phase,
+            ends_at_tick: self.game.phase_ends_at(),
+            score_limit: self.game.score_limit(),
+            winner,
+        }
+    }
+
+    fn scoreboard(&self) -> ServerMsg {
+        ServerMsg::Scoreboard(
+            self.game
+                .scores
+                .iter()
+                .map(|(&player_id, r)| ScoreEntry { player_id, score: r.score, kills: r.kills, deaths: r.deaths })
+                .collect(),
+        )
     }
 
     fn joined(&self) -> impl Iterator<Item = (PeerID, u8)> + '_ {

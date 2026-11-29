@@ -19,7 +19,7 @@ class State:
 		return s
 
 
-static func step(s: State, move: Vector2, yaw: float, buttons: int) -> void:
+static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> void:
 	if not s.alive:
 		return
 	if move.length() > 1.0:
@@ -28,13 +28,18 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int) -> void:
 	var cs := cos(yaw)
 	var stride := P.MOVE_SPEED * DT
 	# right = (cos, 0, -sin), forward = (-sin, 0, -cos)
-	s.pos.x = clampf(s.pos.x + (cs * move.x - sn * move.y) * stride, -P.ARENA_HALF_SIZE, P.ARENA_HALF_SIZE)
-	s.pos.z = clampf(s.pos.z + (-sn * move.x - cs * move.y) * stride, -P.ARENA_HALF_SIZE, P.ARENA_HALF_SIZE)
+	s.pos = map.sweep_axis(s.pos, 0, (cs * move.x - sn * move.y) * stride)[0]
+	s.pos = map.sweep_axis(s.pos, 2, (-sn * move.x - cs * move.y) * stride)[0]
+	s.pos = map.clamp_to_bounds(s.pos)
 
-	if s.pos.y <= 0.0 and buttons & P.BTN_JUMP:
+	if buttons & P.BTN_JUMP and map.on_ground(s.pos):
 		s.vel_y = P.JUMP_SPEED
 	s.vel_y -= P.GRAVITY * DT
-	s.pos.y += s.vel_y * DT
+	var swept: Array = map.sweep_axis(s.pos, 1, s.vel_y * DT)
+	s.pos = swept[0]
+	# Landing on a box, or bumping your head on one.
+	if swept[1]:
+		s.vel_y = 0.0
 	if s.pos.y <= 0.0:
 		s.pos.y = 0.0
 		s.vel_y = 0.0

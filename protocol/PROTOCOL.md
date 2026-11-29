@@ -1,6 +1,6 @@
 # lan-fps wire protocol
 
-Version **2**. This file is the source of truth. `server/src/protocol.rs` and
+Version **3**. This file is the source of truth. `server/src/protocol.rs` and
 `client/net/protocol.gd` mirror it by hand, so change all three together and
 bump `PROTOCOL_VERSION` when the wire format changes.
 
@@ -33,17 +33,16 @@ packet it can't decode.
 
 | Name | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 2 | |
+| `PROTOCOL_VERSION` | 3 | |
 | `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
 | `MOVE_SPEED` | 5.0 | m/s on the ground plane |
-| `ARENA_HALF_SIZE` | 20.0 | Positions clamp to ±this on X and Z |
 | `GRAVITY` | 20.0 | m/s² |
 | `JUMP_SPEED` | 7.0 | m/s, about 1.2 m high |
 | `EYE_HEIGHT` | 1.6 | Shots start here above the player's position |
-| `CAPSULE_RADIUS` | 0.4 | Hitbox |
-| `CAPSULE_HEIGHT` | 1.8 | Hitbox, including both caps |
+| `CAPSULE_RADIUS` | 0.4 | Hitbox radius, and half the width of the collision box |
+| `CAPSULE_HEIGHT` | 1.8 | Hitbox and collision box height, including both caps |
 | `MAX_HEALTH` | 100 | |
 | `WEAPON_DAMAGE` | 25 | Per hit, so 4 hits kill |
 | `WEAPON_RANGE` | 100.0 | m |
@@ -57,6 +56,44 @@ Godot conventions: Y up, -Z forward, metres. `yaw` is radians around +Y, 0
 facing -Z. `pitch` is radians, positive looks up, clamped to ±1.55. A player's
 position is the bottom of their capsule.
 
+## Maps
+
+A map is UTF-8 text, one statement per line. `#` starts a comment; blank
+lines are ignored. Numbers are decimal floats.
+
+```
+lan-fps-map 1                       first non-blank line, exactly
+name arena                          1-32 of [A-Za-z0-9_-]
+bounds MIN_X MIN_Z MAX_X MAX_Z      play area; the floor is y = 0
+box MIN_X MIN_Y MIN_Z MAX_X MAX_Y MAX_Z    solid, axis-aligned, up to 2048
+spawn X Y Z YAW                     up to 64; at least one
+```
+
+The server rejects maps over 64 KiB, boxes with min not below max, and
+spawns outside the bounds or overlapping a box. It loads one map at
+startup (`--map`) and sends its text to each client in `MapData`, so
+clients never need their own copy. `client/tools/export_map.gd` writes this
+format from a Godot scene (`just export-map NAME`): `CSGBox3D` nodes, or
+`MeshInstance3D` nodes with a `BoxMesh`, become boxes, and `Marker3D` nodes
+named `Spawn*` become spawns that face along their Y rotation.
+
+## Collision
+
+Movement collides the player's collision box with map boxes. The collision
+box is the capsule's bounding box: `pos ± CAPSULE_RADIUS` on X and Z, and
+`pos.y .. pos.y + CAPSULE_HEIGHT` on Y. Players don't collide with each
+other. `EPS = 1e-4`.
+
+`sweep(axis, delta)` moves along one axis and stops at the nearest box in
+the way. A box is in the way if the player overlaps it on the other two
+axes (each by more than `EPS`) and sits on the near side of it on this axis
+(within `EPS`). Stopping sets the position so the player's face lies exactly
+on the box's face. Sweeping one axis at a time can't tunnel through thin
+boxes.
+
+`on_ground` is true when `pos.y <= EPS`, or when the player's bottom is
+within `EPS` of a box's top and they overlap it on X and Z.
+
 ## Per-input simulation
 
 The server runs this once for each input it simulates. The client runs the
@@ -69,11 +106,12 @@ has X right and Y forward, normalized if its length is over 1.
 yaw, pitch = input (pitch clamped to ±MAX_PITCH)
 fire_cooldown = max(fire_cooldown - 1, 0)
 if dead: stop
-pos += (right * move_x + forward * move_y) * MOVE_SPEED * dt
-pos.x, pos.z = clamp(±ARENA_HALF_SIZE)
-if pos.y <= 0 and jump held: vel_y = JUMP_SPEED
+step = (right * move_x + forward * move_y) * MOVE_SPEED * dt
+sweep(X, step.x), then sweep(Z, step.z)
+clamp pos.x, pos.z so the collision box stays inside bounds
+if jump held and on_ground: vel_y = JUMP_SPEED
 vel_y -= GRAVITY * dt
-pos.y += vel_y * dt
+sweep(Y, vel_y * dt); if a box stopped it: vel_y = 0
 if pos.y <= 0: pos.y = 0, vel_y = 0
 if fire held and fire_cooldown == 0: fire, fire_cooldown = FIRE_INTERVAL_TICKS
 ```
@@ -81,7 +119,7 @@ if fire held and fire_cooldown == 0: fire, fire_cooldown = FIRE_INTERVAL_TICKS
 ## Server tick
 
 1. Respawn players whose `RESPAWN_TICKS` are up, at full health, at the
-   point on a 12 m ring farthest from other living players.
+   map spawn farthest from other living players, facing the spawn's yaw.
 2. Each player with a queued input pops one and runs the per-input
    simulation. A player with no queued input isn't simulated at all that
    tick, so their state depends only on which inputs arrived. Prediction
@@ -90,10 +128,28 @@ if fire held and fire_cooldown == 0: fire, fire_cooldown = FIRE_INTERVAL_TICKS
    fire on the same tick can kill each other. A shot is a ray from
    `pos + (0, EYE_HEIGHT, 0)` along
    `(-sin yaw cos pitch, sin pitch, -cos yaw cos pitch)`. It stops at the
-   nearest living capsule other than the shooter, at the floor (y = 0), or
-   at `WEAPON_RANGE`. Targets are where they are after this tick's movement.
-   There is no lag compensation yet.
-4. Send `ShotFired` and `Killed` events, then a `Snapshot` to each client.
+   nearest living capsule other than the shooter, the nearest map box, the
+   floor (y = 0), or `WEAPON_RANGE`. Targets are where they are after this
+   tick's movement. There is no lag compensation yet. During intermission
+   shots fire but do no damage.
+4. Count kills and deaths, let the game mode score them, and check whether
+   the round is over (see Rounds).
+5. Send `ShotFired`, `Killed`, `Spawned` and `MatchState` events, one
+   `Scoreboard` if any score changed, then a `Snapshot` to each client.
+
+## Rounds
+
+The server runs one game mode (`server/src/mode.rs`, `trait GameMode`). The
+mode scores kills and decides when a round ends. Version 3 has one mode:
+
+- `deathmatch`: each kill scores 1. The round ends when a player reaches
+  the score limit (`--score-limit`, default 20, 0 for none), or at the time
+  limit (`--time-limit`, default 600 s) with the leader winning, or a draw
+  on a tie.
+
+After a round comes an intermission (`--intermission`, default 10 s).
+Players can move and shoot, but nothing does damage. Then scores reset to
+zero, everyone respawns, and the next round starts on the same map.
 
 ## Client → server
 
@@ -122,6 +178,10 @@ this tick".
 | 0x05 | `PlayerLeft` | 1 | `u8 player_id` |
 | 0x06 | `ShotFired` | 1 | `u8 shooter`, `f32×3 origin`, `f32×3 end`, `u8 hit` (0xff = miss) |
 | 0x07 | `Killed` | 1 | `u8 killer`, `u8 victim` |
+| 0x08 | `MapData` | 1 | `str map_name`, `str mode`, `u32 hash`, `u32 length`, then `length` bytes of map text |
+| 0x09 | `Spawned` | 1 | `u8 player_id`, `f32×3 pos`, `f32 yaw` |
+| 0x0A | `Scoreboard` | 1 | `u8 count`, then `count` × (`u8 player_id`, `i16 score`, `u16 kills`, `u16 deaths`) |
+| 0x0B | `MatchState` | 1 | `u8 phase` (1 playing, 2 intermission), `u32 ends_at_tick`, `i16 score_limit`, `u8 winner` (0xff = none or draw) |
 | 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`) |
 
 Snapshot `flags`: bit 0 alive.
@@ -129,10 +189,19 @@ Snapshot `flags`: bit 0 alive.
 `Reject` reasons: 1 version mismatch, 2 server full, 3 bad name, 4 protocol
 error. The server disconnects the peer right after sending it.
 
-After `Welcome`, the server sends `PlayerJoined` for every player already in
-the game, including the new player, and broadcasts the new player's
-`PlayerJoined` to the others. `PlayerLeft` goes to everyone when a player
-disconnects.
+After `Welcome`, the server sends `MapData`, `MatchState`, then
+`PlayerJoined` for every player already in the game, including the new
+player. It broadcasts the new player's `PlayerJoined` to the others. On the
+next tick everyone gets the new player's `Spawned` and a `Scoreboard`.
+`PlayerLeft` goes to everyone when a player disconnects.
+
+`MapData.hash` is 32-bit FNV-1a over the map text with `\r` bytes removed.
+The client checks it and its own parse of the text, and disconnects if
+either fails. A large map spans several ENet fragments; the e2e tests send
+a ~50 KB one. Clients ignore snapshots until `MapData` has arrived.
+
+`Spawned` goes to everyone when a player joins, respawns, or a round
+starts. The client uses its own `Spawned` to face the spawn's yaw.
 
 The server sends a `Snapshot` to each joined client every tick.
 `last_input_seq` is the newest `Input.seq` from that client that the server

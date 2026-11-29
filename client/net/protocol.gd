@@ -1,12 +1,11 @@
 ## Wire format. Mirrors protocol/PROTOCOL.md and server/src/protocol.rs; keep
 ## all three in sync.
 
-const PROTOCOL_VERSION := 2
+const PROTOCOL_VERSION := 3
 const TICK_RATE := 30
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
 const MOVE_SPEED := 5.0
-const ARENA_HALF_SIZE := 20.0
 const MAX_PITCH := 1.55
 const GRAVITY := 20.0
 const JUMP_SPEED := 7.0
@@ -23,6 +22,8 @@ const BTN_JUMP := 1 << 0
 const BTN_FIRE := 1 << 1
 const FLAG_ALIVE := 1 << 0
 const NO_PLAYER := 0xff
+const PHASE_PLAYING := 1
+const PHASE_INTERMISSION := 2
 const DEFAULT_PORT := 7777
 
 const CH_UNRELIABLE := 0
@@ -36,6 +37,10 @@ const ID_PLAYER_JOINED := 0x04
 const ID_PLAYER_LEFT := 0x05
 const ID_SHOT_FIRED := 0x06
 const ID_KILLED := 0x07
+const ID_MAP_DATA := 0x08
+const ID_SPAWNED := 0x09
+const ID_SCOREBOARD := 0x0a
+const ID_MATCH_STATE := 0x0b
 const ID_INPUT := 0x10
 const ID_SNAPSHOT := 0x20
 
@@ -123,6 +128,46 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				return {}
 			msg.killer = b.get_u8()
 			msg.victim = b.get_u8()
+		ID_MAP_DATA:
+			var map_name = _get_str(b)
+			var mode = _get_str(b)
+			if map_name == null or mode == null or b.get_available_bytes() < 8:
+				return {}
+			msg.name = map_name
+			msg.mode = mode
+			msg.hash = b.get_u32()
+			var text_len := b.get_u32()
+			if b.get_available_bytes() != text_len:
+				return {}
+			msg.source = b.get_data(text_len)[1].get_string_from_utf8()
+		ID_SPAWNED:
+			if n != 18:
+				return {}
+			msg.player_id = b.get_u8()
+			msg.pos = _get_vec3(b)
+			msg.yaw = b.get_float()
+		ID_SCOREBOARD:
+			if n < 2:
+				return {}
+			var rows := b.get_u8()
+			if n != 2 + rows * 7:
+				return {}
+			msg.rows = []
+			for i in rows:
+				var row := {}
+				row.player_id = b.get_u8()
+				row.score = b.get_16()
+				row.kills = b.get_u16()
+				row.deaths = b.get_u16()
+				msg.rows.append(row)
+		ID_MATCH_STATE:
+			if n != 9:
+				return {}
+			msg.phase = b.get_u8()
+			msg.ends_at_tick = b.get_u32()
+			msg.score_limit = b.get_16()
+			var winner := b.get_u8()
+			msg.winner = -1 if winner == NO_PLAYER else winner
 		ID_SNAPSHOT:
 			if n < SNAPSHOT_HEADER_BYTES:
 				return {}
@@ -153,6 +198,16 @@ static func _get_vec3(b: StreamPeerBuffer) -> Vector3:
 	var y := b.get_float()
 	var z := b.get_float()
 	return Vector3(x, y, z)
+
+
+## Reads a u8-length string, or returns null if the packet is too short.
+static func _get_str(b: StreamPeerBuffer):
+	if b.get_available_bytes() < 1:
+		return null
+	var str_len := b.get_u8()
+	if b.get_available_bytes() < str_len:
+		return null
+	return b.get_data(str_len)[1].get_string_from_utf8()
 
 
 static func _put_str(b: StreamPeerBuffer, s: String) -> void:

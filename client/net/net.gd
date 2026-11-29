@@ -3,6 +3,7 @@ extends Node
 ## server messages into signals.
 
 const P := preload("res://net/protocol.gd")
+const GameMap := preload("res://net/map.gd")
 
 signal welcomed(player_id: int)
 signal rejected(reason: int)
@@ -12,6 +13,13 @@ signal snapshot_received(tick: int, last_input_seq: int, entities: Array)
 ## `hit` is the victim's player ID, or -1 for a miss.
 signal shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int)
 signal killed(killer: int, victim: int)
+## `map` is a net/map.gd instance, already parsed and hash-checked.
+signal map_loaded(map, mode: String)
+signal spawned(player_id: int, pos: Vector3, yaw: float)
+## rows: [{player_id, score, kills, deaths}]
+signal scoreboard(rows: Array)
+## `winner` is -1 for none or a draw.
+signal match_state(phase: int, ends_at_tick: int, score_limit: int, winner: int)
 signal disconnected
 
 enum State { DISCONNECTED, CONNECTING, JOINED }
@@ -20,6 +28,10 @@ var state := State.DISCONNECTED
 var player_id := -1
 ## Sent in Hello. Tests override it to exercise the server's version check.
 var hello_version := P.PROTOCOL_VERSION
+## Set when MapData arrives, before `map_loaded` fires.
+var map = null
+## Why the last connection ended, if the client ended it.
+var error := ""
 
 var _conn: ENetConnection
 var _peer: ENetPacketPeer
@@ -39,6 +51,7 @@ func connect_to_server(address: String, port: int, player_name: String) -> Error
 		close()
 		return ERR_CANT_CONNECT
 	_name = player_name
+	error = ""
 	state = State.CONNECTING
 	return OK
 
@@ -107,8 +120,36 @@ func _on_packet(data: PackedByteArray) -> void:
 			shot_fired.emit(msg.shooter, msg.origin, msg.end, msg.hit)
 		P.ID_KILLED:
 			killed.emit(msg.killer, msg.victim)
+		P.ID_MAP_DATA:
+			_on_map_data(msg)
+		P.ID_SPAWNED:
+			spawned.emit(msg.player_id, msg.pos, msg.yaw)
+		P.ID_SCOREBOARD:
+			scoreboard.emit(msg.rows)
+		P.ID_MATCH_STATE:
+			match_state.emit(msg.phase, msg.ends_at_tick, msg.score_limit, msg.winner)
 		P.ID_SNAPSHOT:
-			snapshot_received.emit(msg.tick, msg.last_input_seq, msg.entities)
+			if map != null:
+				snapshot_received.emit(msg.tick, msg.last_input_seq, msg.entities)
+
+
+func _on_map_data(msg: Dictionary) -> void:
+	var m = GameMap.parse(msg.source)
+	if GameMap.fnv1a(msg.source) != msg.hash:
+		m.error = "hash mismatch"
+	if not m.error.is_empty():
+		_drop("server sent a bad map %s: %s" % [msg.name, m.error])
+		return
+	map = m
+	map_loaded.emit(m, msg.mode)
+
+
+## Ends the connection from our side and reports it like a disconnect.
+func _drop(reason: String) -> void:
+	push_warning(reason)
+	close()
+	error = reason
+	disconnected.emit()
 
 
 func _reset() -> void:
@@ -117,6 +158,7 @@ func _reset() -> void:
 	state = State.DISCONNECTED
 	player_id = -1
 	_input_seq = 0
+	map = null
 
 
 func _exit_tree() -> void:

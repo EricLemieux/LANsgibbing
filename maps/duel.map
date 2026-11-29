@@ -1,0 +1,7 @@
+lan-fps-map 1
+# Small open room for the shooter/victim bot test: nothing blocks the line of
+# sight between the two spawns.
+name duel
+bounds -10 -10 10 10
+spawn 0 0 8 0
+spawn 0 0 -8 3.1416
