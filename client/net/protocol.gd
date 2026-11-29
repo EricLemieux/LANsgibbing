@@ -1,13 +1,28 @@
 ## Wire format. Mirrors protocol/PROTOCOL.md and server/src/protocol.rs; keep
 ## all three in sync.
 
-const PROTOCOL_VERSION := 1
+const PROTOCOL_VERSION := 2
 const TICK_RATE := 30
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
 const MOVE_SPEED := 5.0
 const ARENA_HALF_SIZE := 20.0
 const MAX_PITCH := 1.55
+const GRAVITY := 20.0
+const JUMP_SPEED := 7.0
+const EYE_HEIGHT := 1.6
+const CAPSULE_RADIUS := 0.4
+const CAPSULE_HEIGHT := 1.8
+const MAX_HEALTH := 100
+const WEAPON_DAMAGE := 25
+const WEAPON_RANGE := 100.0
+const FIRE_INTERVAL_TICKS := 8
+const RESPAWN_TICKS := 90
+
+const BTN_JUMP := 1 << 0
+const BTN_FIRE := 1 << 1
+const FLAG_ALIVE := 1 << 0
+const NO_PLAYER := 0xff
 const DEFAULT_PORT := 7777
 
 const CH_UNRELIABLE := 0
@@ -19,6 +34,8 @@ const ID_WELCOME := 0x02
 const ID_REJECT := 0x03
 const ID_PLAYER_JOINED := 0x04
 const ID_PLAYER_LEFT := 0x05
+const ID_SHOT_FIRED := 0x06
+const ID_KILLED := 0x07
 const ID_INPUT := 0x10
 const ID_SNAPSHOT := 0x20
 
@@ -28,7 +45,7 @@ const REJECT_BAD_NAME := 3
 const REJECT_PROTOCOL_ERROR := 4
 
 const SNAPSHOT_HEADER_BYTES := 10
-const SNAPSHOT_ENTITY_BYTES := 21
+const SNAPSHOT_ENTITY_BYTES := 27
 
 
 static func reject_text(reason: int) -> String:
@@ -93,6 +110,19 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			if n != 2:
 				return {}
 			msg.player_id = b.get_u8()
+		ID_SHOT_FIRED:
+			if n != 27:
+				return {}
+			msg.shooter = b.get_u8()
+			msg.origin = _get_vec3(b)
+			msg.end = _get_vec3(b)
+			var hit := b.get_u8()
+			msg.hit = -1 if hit == NO_PLAYER else hit
+		ID_KILLED:
+			if n != 3:
+				return {}
+			msg.killer = b.get_u8()
+			msg.victim = b.get_u8()
 		ID_SNAPSHOT:
 			if n < SNAPSHOT_HEADER_BYTES:
 				return {}
@@ -105,17 +135,24 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			for i in count:
 				var e := {}
 				e.player_id = b.get_u8()
-				var x := b.get_float()
-				var y := b.get_float()
-				var z := b.get_float()
-				e.pos = Vector3(x, y, z)
+				e.pos = _get_vec3(b)
+				e.vel_y = b.get_float()
 				e.yaw = b.get_float()
 				e.pitch = b.get_float()
+				e.health = b.get_u8()
+				e.alive = b.get_u8() & FLAG_ALIVE != 0
 				entities.append(e)
 			msg.entities = entities
 		_:
 			return {}
 	return msg
+
+
+static func _get_vec3(b: StreamPeerBuffer) -> Vector3:
+	var x := b.get_float()
+	var y := b.get_float()
+	var z := b.get_float()
+	return Vector3(x, y, z)
 
 
 static func _put_str(b: StreamPeerBuffer, s: String) -> void:

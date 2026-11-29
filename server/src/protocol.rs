@@ -1,6 +1,6 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -8,6 +8,22 @@ pub const MOVE_SPEED: f32 = 5.0;
 pub const ARENA_HALF_SIZE: f32 = 20.0;
 pub const HELLO_TIMEOUT_MS: u64 = 5000;
 pub const MAX_PITCH: f32 = 1.55;
+pub const GRAVITY: f32 = 20.0;
+pub const JUMP_SPEED: f32 = 7.0;
+pub const EYE_HEIGHT: f32 = 1.6;
+pub const CAPSULE_RADIUS: f32 = 0.4;
+pub const CAPSULE_HEIGHT: f32 = 1.8;
+pub const MAX_HEALTH: u8 = 100;
+pub const WEAPON_DAMAGE: u8 = 25;
+pub const WEAPON_RANGE: f32 = 100.0;
+pub const FIRE_INTERVAL_TICKS: u8 = 8;
+pub const RESPAWN_TICKS: u32 = 90;
+
+pub const BTN_JUMP: u8 = 1 << 0;
+pub const BTN_FIRE: u8 = 1 << 1;
+
+pub const FLAG_ALIVE: u8 = 1 << 0;
+const NO_PLAYER: u8 = 0xff;
 pub const MAX_CLIENT_PACKET: usize = 256;
 
 pub const CH_UNRELIABLE: u8 = 0;
@@ -19,6 +35,8 @@ const ID_WELCOME: u8 = 0x02;
 const ID_REJECT: u8 = 0x03;
 const ID_PLAYER_JOINED: u8 = 0x04;
 const ID_PLAYER_LEFT: u8 = 0x05;
+const ID_SHOT_FIRED: u8 = 0x06;
+const ID_KILLED: u8 = 0x07;
 const ID_INPUT: u8 = 0x10;
 const ID_SNAPSHOT: u8 = 0x20;
 
@@ -63,8 +81,11 @@ pub enum ClientMsg {
 pub struct EntityState {
     pub player_id: u8,
     pub pos: [f32; 3],
+    pub vel_y: f32,
     pub yaw: f32,
     pub pitch: f32,
+    pub health: u8,
+    pub alive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +94,8 @@ pub enum ServerMsg {
     Reject(RejectReason),
     PlayerJoined { player_id: u8, name: String },
     PlayerLeft { player_id: u8 },
+    ShotFired { shooter: u8, origin: [f32; 3], end: [f32; 3], hit: Option<u8> },
+    Killed { killer: u8, victim: u8 },
     Snapshot { tick: u32, last_input_seq: u32, entities: Vec<EntityState> },
 }
 
@@ -111,6 +134,10 @@ impl<'a> Reader<'a> {
         if v.is_finite() { Ok(v) } else { Err(DecodeError) }
     }
 
+    fn vec3(&mut self) -> Result<[f32; 3], DecodeError> {
+        Ok([self.f32()?, self.f32()?, self.f32()?])
+    }
+
     fn str(&mut self) -> Result<String, DecodeError> {
         let len = self.u8()? as usize;
         let bytes = self.take(len)?;
@@ -143,6 +170,10 @@ impl Writer {
 
     fn f32(&mut self, v: f32) {
         self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn vec3(&mut self, v: [f32; 3]) {
+        v.iter().for_each(|&c| self.f32(c));
     }
 
     /// Panics on strings over 255 bytes; callers validate lengths first.
@@ -212,6 +243,13 @@ impl ServerMsg {
             ID_REJECT => ServerMsg::Reject(RejectReason::from_u8(r.u8()?).ok_or(DecodeError)?),
             ID_PLAYER_JOINED => ServerMsg::PlayerJoined { player_id: r.u8()?, name: r.str()? },
             ID_PLAYER_LEFT => ServerMsg::PlayerLeft { player_id: r.u8()? },
+            ID_SHOT_FIRED => ServerMsg::ShotFired {
+                shooter: r.u8()?,
+                origin: r.vec3()?,
+                end: r.vec3()?,
+                hit: Some(r.u8()?).filter(|&h| h != NO_PLAYER),
+            },
+            ID_KILLED => ServerMsg::Killed { killer: r.u8()?, victim: r.u8()? },
             ID_SNAPSHOT => {
                 let tick = r.u32()?;
                 let last_input_seq = r.u32()?;
@@ -220,9 +258,12 @@ impl ServerMsg {
                 for _ in 0..count {
                     entities.push(EntityState {
                         player_id: r.u8()?,
-                        pos: [r.f32()?, r.f32()?, r.f32()?],
+                        pos: r.vec3()?,
+                        vel_y: r.f32()?,
                         yaw: r.f32()?,
                         pitch: r.f32()?,
+                        health: r.u8()?,
+                        alive: r.u8()? & FLAG_ALIVE != 0,
                     });
                 }
                 ServerMsg::Snapshot { tick, last_input_seq, entities }
@@ -255,6 +296,18 @@ impl ServerMsg {
                 w.u8(ID_PLAYER_LEFT);
                 w.u8(*player_id);
             }
+            ServerMsg::ShotFired { shooter, origin, end, hit } => {
+                w.u8(ID_SHOT_FIRED);
+                w.u8(*shooter);
+                w.vec3(*origin);
+                w.vec3(*end);
+                w.u8(hit.unwrap_or(NO_PLAYER));
+            }
+            ServerMsg::Killed { killer, victim } => {
+                w.u8(ID_KILLED);
+                w.u8(*killer);
+                w.u8(*victim);
+            }
             ServerMsg::Snapshot { tick, last_input_seq, entities } => {
                 w.u8(ID_SNAPSHOT);
                 w.u32(*tick);
@@ -262,11 +315,12 @@ impl ServerMsg {
                 w.u8(u8::try_from(entities.len()).expect("over 255 entities"));
                 for e in entities {
                     w.u8(e.player_id);
-                    w.f32(e.pos[0]);
-                    w.f32(e.pos[1]);
-                    w.f32(e.pos[2]);
+                    w.vec3(e.pos);
+                    w.f32(e.vel_y);
                     w.f32(e.yaw);
                     w.f32(e.pitch);
+                    w.u8(e.health);
+                    w.u8(if e.alive { FLAG_ALIVE } else { 0 });
                 }
             }
         }
@@ -306,10 +360,24 @@ mod tests {
             ServerMsg::Reject(RejectReason::ServerFull),
             ServerMsg::PlayerJoined { player_id: 1, name: "bob".into() },
             ServerMsg::PlayerLeft { player_id: 1 },
+            ServerMsg::ShotFired { shooter: 1, origin: [0.0, 1.6, 0.0], end: [0.0, 1.6, -100.0], hit: None },
+            ServerMsg::ShotFired { shooter: 1, origin: [0.0, 1.6, 0.0], end: [0.0, 1.6, -3.0], hit: Some(2) },
+            ServerMsg::Killed { killer: 1, victim: 2 },
             ServerMsg::Snapshot {
                 tick: 5,
                 last_input_seq: 4,
-                entities: vec![EntityState { player_id: 0, pos: [1.0, 0.0, -2.0], yaw: 0.1, pitch: 0.2 }],
+                entities: vec![
+                    EntityState {
+                        player_id: 0,
+                        pos: [1.0, 0.5, -2.0],
+                        vel_y: -3.0,
+                        yaw: 0.1,
+                        pitch: 0.2,
+                        health: 75,
+                        alive: true,
+                    },
+                    EntityState { player_id: 1, pos: [0.0; 3], vel_y: 0.0, yaw: 0.0, pitch: 0.0, health: 0, alive: false },
+                ],
             },
         ];
         for m in msgs {

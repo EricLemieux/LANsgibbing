@@ -2,42 +2,70 @@
 
 use std::collections::VecDeque;
 
-use crate::protocol::{EntityState, Input, ARENA_HALF_SIZE, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, TICK_RATE};
+use crate::protocol::{
+    EntityState, Input, ARENA_HALF_SIZE, BTN_FIRE, BTN_JUMP, CAPSULE_HEIGHT, CAPSULE_RADIUS, EYE_HEIGHT,
+    FIRE_INTERVAL_TICKS, GRAVITY, JUMP_SPEED, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, RESPAWN_TICKS,
+    TICK_RATE, WEAPON_DAMAGE, WEAPON_RANGE,
+};
 
 const MAX_QUEUED_INPUTS: usize = 4;
+const SPAWN_RING_RADIUS: f32 = 12.0;
+const SPAWN_POINTS: usize = 16;
+const DT: f32 = 1.0 / TICK_RATE as f32;
+
+type Vec3 = [f32; 3];
 
 pub struct Player {
     pub name: String,
-    pub pos: [f32; 3],
+    pub pos: Vec3,
+    pub vel_y: f32,
     pub yaw: f32,
     pub pitch: f32,
+    pub health: u8,
+    pub alive: bool,
+    respawn_tick: u32,
+    /// Ticks until the weapon can fire again. Counts down once per tick.
+    fire_cooldown: u8,
     queue: VecDeque<Input>,
     last_queued_seq: u32,
-    /// Repeated on ticks where the queue is empty.
-    current: Input,
     /// Newest input seq that has been simulated; 0 before the first.
     pub last_input_seq: u32,
 }
 
 impl Player {
-    fn new(name: String, pos: [f32; 3]) -> Self {
+    fn new(name: String, pos: Vec3) -> Self {
         Self {
             name,
             pos,
+            vel_y: 0.0,
             yaw: 0.0,
             pitch: 0.0,
+            health: MAX_HEALTH,
+            alive: true,
+            respawn_tick: 0,
+            fire_cooldown: 0,
             queue: VecDeque::new(),
             last_queued_seq: 0,
-            current: Input::default(),
             last_input_seq: 0,
         }
     }
+
+    fn eye(&self) -> Vec3 {
+        add(self.pos, [0.0, EYE_HEIGHT, 0.0])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum GameEvent {
+    Shot { shooter: u8, origin: Vec3, end: Vec3, hit: Option<u8> },
+    Killed { killer: u8, victim: u8 },
 }
 
 #[derive(Default)]
 pub struct World {
     pub tick: u32,
     players: [Option<Player>; MAX_PLAYERS],
+    events: Vec<GameEvent>,
 }
 
 impl World {
@@ -50,7 +78,7 @@ impl World {
     }
 
     pub fn add_player(&mut self, id: u8, name: String) {
-        let pos = spawn_point(id);
+        let pos = self.pick_spawn(id);
         self.players[id as usize] = Some(Player::new(name, pos));
     }
 
@@ -72,49 +100,224 @@ impl World {
         }
     }
 
+    pub fn drain_events(&mut self) -> Vec<GameEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// One tick: respawns, then every player's movement, then every shot.
+    /// Shots resolve against positions after this tick's movement, with no
+    /// lag compensation.
+    ///
+    /// A player with no queued input isn't simulated at all that tick, not
+    /// even gravity. Their state then depends only on the inputs received,
+    /// so client prediction can match it exactly.
     pub fn step(&mut self) {
         self.tick = self.tick.wrapping_add(1);
-        for p in self.players.iter_mut().flatten() {
-            if let Some(next) = p.queue.pop_front() {
-                p.current = next;
-                p.last_input_seq = next.seq;
+
+        for id in 0..MAX_PLAYERS as u8 {
+            if self.player(id).is_some_and(|p| !p.alive && self.tick >= p.respawn_tick) {
+                let pos = self.pick_spawn(id);
+                let p = self.players[id as usize].as_mut().unwrap();
+                p.pos = pos;
+                p.vel_y = 0.0;
+                p.health = MAX_HEALTH;
+                p.alive = true;
+                p.fire_cooldown = 0;
             }
-            let input = p.current;
-            apply_input(p, &input);
+        }
+
+        let mut shooters = Vec::new();
+        for (id, slot) in self.players.iter_mut().enumerate() {
+            let Some(p) = slot else { continue };
+            let Some(input) = p.queue.pop_front() else { continue };
+            p.last_input_seq = input.seq;
+            if step_player(p, &input) {
+                shooters.push(id as u8);
+            }
+        }
+
+        // Trace every shot before applying damage, so two players who fire
+        // on the same tick can trade kills.
+        let shots: Vec<_> = shooters.iter().map(|&id| (id, self.trace_shot(id))).collect();
+        for (shooter, (origin, end, hit)) in shots {
+            self.events.push(GameEvent::Shot { shooter, origin, end, hit });
+            if let Some(victim) = hit {
+                self.damage(shooter, victim, WEAPON_DAMAGE);
+            }
         }
     }
 
     pub fn snapshot(&self) -> Vec<EntityState> {
         self.players()
-            .map(|(id, p)| EntityState { player_id: id, pos: p.pos, yaw: p.yaw, pitch: p.pitch })
+            .map(|(id, p)| EntityState {
+                player_id: id,
+                pos: p.pos,
+                vel_y: p.vel_y,
+                yaw: p.yaw,
+                pitch: p.pitch,
+                health: p.health,
+                alive: p.alive,
+            })
             .collect()
+    }
+
+    /// Returns (origin, end, victim). The ray stops at the first living
+    /// capsule, the floor, or WEAPON_RANGE.
+    fn trace_shot(&self, shooter: u8) -> (Vec3, Vec3, Option<u8>) {
+        let s = self.player(shooter).unwrap();
+        let origin = s.eye();
+        let dir = aim_dir(s.yaw, s.pitch);
+        let mut max_t = WEAPON_RANGE;
+        if dir[1] < 0.0 {
+            max_t = max_t.min(-origin[1] / dir[1]);
+        }
+        let mut hit = None;
+        for (id, p) in self.players().filter(|&(id, p)| id != shooter && p.alive) {
+            let a = add(p.pos, [0.0, CAPSULE_RADIUS, 0.0]);
+            let b = add(p.pos, [0.0, CAPSULE_HEIGHT - CAPSULE_RADIUS, 0.0]);
+            if let Some(t) = ray_capsule(origin, dir, max_t, a, b, CAPSULE_RADIUS) {
+                max_t = t;
+                hit = Some(id);
+            }
+        }
+        (origin, add(origin, scale(dir, max_t)), hit)
+    }
+
+    fn damage(&mut self, attacker: u8, victim: u8, amount: u8) {
+        let tick = self.tick;
+        let Some(Some(v)) = self.players.get_mut(victim as usize) else { return };
+        if !v.alive {
+            return;
+        }
+        v.health = v.health.saturating_sub(amount);
+        if v.health == 0 {
+            v.alive = false;
+            v.vel_y = 0.0;
+            v.respawn_tick = tick + RESPAWN_TICKS;
+            self.events.push(GameEvent::Killed { killer: attacker, victim });
+        }
+    }
+
+    /// The spawn point farthest from every other living player. Ties go to
+    /// the lowest index, offset by `id` so an empty server spreads players out.
+    fn pick_spawn(&self, id: u8) -> Vec3 {
+        let others: Vec<Vec3> = self.players().filter(|&(o, p)| o != id && p.alive).map(|(_, p)| p.pos).collect();
+        let mut best = (f32::MIN, [0.0; 3]);
+        for i in 0..SPAWN_POINTS {
+            let k = (i + id as usize) % SPAWN_POINTS;
+            let angle = k as f32 / SPAWN_POINTS as f32 * std::f32::consts::TAU;
+            let pos = [SPAWN_RING_RADIUS * angle.cos(), 0.0, SPAWN_RING_RADIUS * angle.sin()];
+            let clearance = others.iter().map(|&o| len(sub(pos, o))).fold(f32::MAX, f32::min);
+            if clearance > best.0 {
+                best = (clearance, pos);
+            }
+        }
+        best.1
     }
 }
 
-/// Movement rule from PROTOCOL.md. The client mirrors this for prediction.
-fn apply_input(p: &mut Player, input: &Input) {
+/// Movement and weapon rules from PROTOCOL.md; the client mirrors this in
+/// net/movement.gd for prediction. Returns true if the player fires.
+fn step_player(p: &mut Player, input: &Input) -> bool {
     p.yaw = input.yaw.rem_euclid(std::f32::consts::TAU);
     p.pitch = input.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+    p.fire_cooldown = p.fire_cooldown.saturating_sub(1);
+    if !p.alive {
+        return false;
+    }
 
     let (mut mx, mut my) = (input.move_x, input.move_y);
-    let len = (mx * mx + my * my).sqrt();
-    if len > 1.0 {
-        mx /= len;
-        my /= len;
+    let l = (mx * mx + my * my).sqrt();
+    if l > 1.0 {
+        mx /= l;
+        my /= l;
     }
     let (sin, cos) = p.yaw.sin_cos();
-    let step = MOVE_SPEED / TICK_RATE as f32;
+    let step = MOVE_SPEED * DT;
     // right = (cos, 0, -sin), forward = (-sin, 0, -cos)
     let dx = (cos * mx - sin * my) * step;
     let dz = (-sin * mx - cos * my) * step;
     p.pos[0] = (p.pos[0] + dx).clamp(-ARENA_HALF_SIZE, ARENA_HALF_SIZE);
     p.pos[2] = (p.pos[2] + dz).clamp(-ARENA_HALF_SIZE, ARENA_HALF_SIZE);
+
+    if p.pos[1] <= 0.0 && input.buttons & BTN_JUMP != 0 {
+        p.vel_y = JUMP_SPEED;
+    }
+    p.vel_y -= GRAVITY * DT;
+    p.pos[1] += p.vel_y * DT;
+    if p.pos[1] <= 0.0 {
+        p.pos[1] = 0.0;
+        p.vel_y = 0.0;
+    }
+
+    if input.buttons & BTN_FIRE != 0 && p.fire_cooldown == 0 {
+        p.fire_cooldown = FIRE_INTERVAL_TICKS;
+        return true;
+    }
+    false
 }
 
-/// Players start on a 5 m radius circle so they don't overlap.
-fn spawn_point(id: u8) -> [f32; 3] {
-    let angle = id as f32 / MAX_PLAYERS as f32 * std::f32::consts::TAU;
-    [5.0 * angle.cos(), 0.0, 5.0 * angle.sin()]
+/// Unit view vector. yaw 0 / pitch 0 looks down -Z; positive pitch looks up.
+pub fn aim_dir(yaw: f32, pitch: f32) -> Vec3 {
+    let (sy, cy) = yaw.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    [-sy * cp, sp, -cy * cp]
+}
+
+/// Distance along the ray (origin + dir * t, 0 <= t <= max_t, dir unit) to
+/// a capsule with axis a..b, or None on a miss. The entry distance is exact
+/// for hits on the cylinder side seen head-on and a close estimate otherwise.
+fn ray_capsule(origin: Vec3, dir: Vec3, max_t: f32, a: Vec3, b: Vec3, r: f32) -> Option<f32> {
+    let (t, d2) = closest_ray_segment(origin, dir, max_t, a, b);
+    if d2 > r * r {
+        return None;
+    }
+    Some((t - (r * r - d2).sqrt()).max(0.0))
+}
+
+/// Closest approach between the ray segment origin..origin+dir*max_t and
+/// the segment a..b. Returns (t along the ray, squared distance). Adapted
+/// from Ericson, Real-Time Collision Detection, 5.1.9.
+fn closest_ray_segment(origin: Vec3, dir: Vec3, max_t: f32, a: Vec3, b: Vec3) -> (f32, f32) {
+    let d1 = scale(dir, max_t);
+    let d2 = sub(b, a);
+    let r = sub(origin, a);
+    let (e1, e2) = (dot(d1, d1), dot(d2, d2));
+    let (f, c, bb) = (dot(d2, r), dot(d1, r), dot(d1, d2));
+    let denom = e1 * e2 - bb * bb;
+    let mut s = if denom > 1e-9 { ((bb * f - c * e2) / denom).clamp(0.0, 1.0) } else { 0.0 };
+    let mut u = (bb * s + f) / e2;
+    if u < 0.0 {
+        u = 0.0;
+        s = (-c / e1).clamp(0.0, 1.0);
+    } else if u > 1.0 {
+        u = 1.0;
+        s = ((bb - c) / e1).clamp(0.0, 1.0);
+    }
+    let p1 = add(origin, scale(d1, s));
+    let p2 = add(a, scale(d2, u));
+    let diff = sub(p1, p2);
+    (s * max_t, dot(diff, diff))
+}
+
+fn add(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn scale(a: Vec3, k: f32) -> Vec3 {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+
+fn dot(a: Vec3, b: Vec3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn len(a: Vec3) -> f32 {
+    dot(a, a).sqrt()
 }
 
 #[cfg(test)]
@@ -125,8 +328,27 @@ mod tests {
         Input { seq, move_x, move_y, yaw, ..Default::default() }
     }
 
-    fn pos(w: &World) -> [f32; 3] {
+    fn pos(w: &World) -> Vec3 {
         w.player(0).unwrap().pos
+    }
+
+    fn place(w: &mut World, id: u8, at: Vec3) {
+        w.players[id as usize].as_mut().unwrap().pos = at;
+    }
+
+    /// Player 0 at the origin facing -Z; player 1 `dist` metres in front.
+    fn duel(dist: f32) -> World {
+        let mut w = World::default();
+        w.add_player(0, "a".into());
+        w.add_player(1, "b".into());
+        place(&mut w, 0, [0.0; 3]);
+        place(&mut w, 1, [0.0, 0.0, -dist]);
+        w
+    }
+
+    fn fire(w: &mut World, seq: u32) {
+        w.push_input(0, Input { seq, buttons: BTN_FIRE, ..Default::default() });
+        w.step();
     }
 
     #[test]
@@ -153,7 +375,7 @@ mod tests {
         w.push_input(0, input(1, 1.0, 0.0, std::f32::consts::FRAC_PI_2));
         w.step();
         let end = pos(&w);
-        assert!((end[2] - start[2] + MOVE_SPEED / TICK_RATE as f32).abs() < 1e-4);
+        assert!((end[2] - start[2] + MOVE_SPEED * DT).abs() < 1e-4);
     }
 
     #[test]
@@ -165,7 +387,7 @@ mod tests {
         w.step();
         let end = pos(&w);
         let d = ((end[0] - start[0]).powi(2) + (end[2] - start[2]).powi(2)).sqrt();
-        assert!((d - MOVE_SPEED / TICK_RATE as f32).abs() < 1e-4);
+        assert!((d - MOVE_SPEED * DT).abs() < 1e-4);
     }
 
     #[test]
@@ -179,11 +401,11 @@ mod tests {
         assert_eq!(w.player(0).unwrap().last_input_seq, 2);
         w.step();
         assert_eq!(w.player(0).unwrap().last_input_seq, 3);
-        // Empty queue repeats the last input without advancing the ack.
+        // An empty queue leaves the player where they are.
         let before = pos(&w);
         w.step();
         assert_eq!(w.player(0).unwrap().last_input_seq, 3);
-        assert!(pos(&w)[2] < before[2]);
+        assert_eq!(pos(&w), before);
     }
 
     #[test]
@@ -206,5 +428,140 @@ mod tests {
             w.step();
         }
         assert_eq!(pos(&w)[2], -ARENA_HALF_SIZE);
+    }
+
+    #[test]
+    fn jump_arc_lands() {
+        let mut w = World::default();
+        w.add_player(0, "a".into());
+        w.push_input(0, Input { seq: 1, buttons: BTN_JUMP, ..Default::default() });
+        w.step();
+        let mut peak = 0.0f32;
+        for seq in 2..=60 {
+            w.push_input(0, Input { seq, ..Default::default() });
+            w.step();
+            peak = peak.max(pos(&w)[1]);
+        }
+        // v^2 / 2g = 1.225 m, less a little for the discrete step.
+        assert!((1.0..1.3).contains(&peak), "peak {peak}");
+        assert_eq!(pos(&w)[1], 0.0);
+        assert_eq!(w.player(0).unwrap().vel_y, 0.0);
+    }
+
+    #[test]
+    fn no_double_jump() {
+        let mut w = World::default();
+        w.add_player(0, "a".into());
+        for seq in 1..=5 {
+            w.push_input(0, Input { seq, buttons: BTN_JUMP, ..Default::default() });
+            w.step();
+        }
+        // Holding jump for 5 ticks is one jump: velocity only ever falls.
+        assert!(w.player(0).unwrap().vel_y < JUMP_SPEED - 4.0 * GRAVITY * DT);
+    }
+
+    #[test]
+    fn hitscan_hits_and_respects_cooldown() {
+        let mut w = duel(10.0);
+        fire(&mut w, 1);
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - WEAPON_DAMAGE);
+        let events = w.drain_events();
+        let GameEvent::Shot { hit, end, .. } = &events[0] else { panic!("{events:?}") };
+        assert_eq!(*hit, Some(1));
+        // Eye height is above the capsule's axis, so the ray enters the top cap.
+        let cap_entry = (CAPSULE_RADIUS.powi(2) - (EYE_HEIGHT - (CAPSULE_HEIGHT - CAPSULE_RADIUS)).powi(2)).sqrt();
+        assert!((end[2] + 10.0 - cap_entry).abs() < 1e-3, "end {end:?}");
+        // Holding fire for the next 7 ticks does nothing; the 8th fires.
+        for seq in 2..=8 {
+            fire(&mut w, seq);
+        }
+        assert!(w.drain_events().is_empty());
+        fire(&mut w, 9);
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - 2 * WEAPON_DAMAGE);
+    }
+
+    #[test]
+    fn hitscan_misses_to_the_side_and_stops_at_floor() {
+        let mut w = duel(10.0);
+        place(&mut w, 1, [1.0, 0.0, -10.0]);
+        fire(&mut w, 1);
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH);
+        // Wait out the cooldown. It only counts down on ticks with an input.
+        for seq in 2..2 + FIRE_INTERVAL_TICKS as u32 {
+            w.push_input(0, Input { seq, ..Default::default() });
+            w.step();
+        }
+        w.drain_events();
+        // Looking down 45 degrees from 1.6 m hits the floor 1.6 m ahead.
+        w.push_input(0, Input { seq: 10, pitch: -std::f32::consts::FRAC_PI_4, buttons: BTN_FIRE, ..Default::default() });
+        w.step();
+        let events = w.drain_events();
+        let GameEvent::Shot { end, hit: None, .. } = events[0] else { panic!("{events:?}") };
+        assert!(end[1].abs() < 1e-4 && (end[2] + EYE_HEIGHT).abs() < 1e-3, "end {end:?}");
+    }
+
+    #[test]
+    fn nearest_target_takes_the_hit() {
+        let mut w = duel(10.0);
+        w.add_player(2, "c".into());
+        place(&mut w, 2, [0.0, 0.0, -5.0]);
+        fire(&mut w, 1);
+        assert_eq!(w.player(2).unwrap().health, MAX_HEALTH - WEAPON_DAMAGE);
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH);
+    }
+
+    #[test]
+    fn kill_then_respawn() {
+        let mut w = duel(10.0);
+        let mut seq = 0;
+        for _ in 0..4 {
+            seq += 1;
+            fire(&mut w, seq);
+            for _ in 1..FIRE_INTERVAL_TICKS {
+                seq += 1;
+                w.push_input(0, Input { seq, ..Default::default() });
+                w.step();
+            }
+        }
+        let b = w.player(1).unwrap();
+        assert!(!b.alive);
+        assert_eq!(b.health, 0);
+        assert!(w.drain_events().contains(&GameEvent::Killed { killer: 0, victim: 1 }));
+
+        // Dead players can't move or shoot.
+        w.push_input(1, Input { seq: 1, move_y: 1.0, buttons: BTN_FIRE, ..Default::default() });
+        w.step();
+        assert_eq!(w.player(1).unwrap().pos, [0.0, 0.0, -10.0]);
+        assert!(!w.drain_events().iter().any(|e| matches!(e, GameEvent::Shot { shooter: 1, .. })));
+
+        for _ in 0..RESPAWN_TICKS {
+            w.step();
+        }
+        let b = w.player(1).unwrap();
+        assert!(b.alive);
+        assert_eq!(b.health, MAX_HEALTH);
+        assert!(len(sub(b.pos, pos(&w))) > 10.0, "respawned near the killer at {:?}", b.pos);
+    }
+
+    #[test]
+    fn simultaneous_shots_trade() {
+        let mut w = duel(10.0);
+        w.players[1].as_mut().unwrap().health = WEAPON_DAMAGE;
+        w.players[0].as_mut().unwrap().health = WEAPON_DAMAGE;
+        w.push_input(0, Input { seq: 1, buttons: BTN_FIRE, ..Default::default() });
+        // Player 1 faces +Z, back toward player 0.
+        w.push_input(1, Input { seq: 1, yaw: std::f32::consts::PI, buttons: BTN_FIRE, ..Default::default() });
+        w.step();
+        assert!(!w.player(0).unwrap().alive);
+        assert!(!w.player(1).unwrap().alive);
+    }
+
+    #[test]
+    fn spawns_spread_out() {
+        let mut w = World::default();
+        w.add_player(0, "a".into());
+        w.add_player(1, "b".into());
+        let d = len(sub(w.player(0).unwrap().pos, w.player(1).unwrap().pos));
+        assert!((d - 2.0 * SPAWN_RING_RADIUS).abs() < 1e-3, "spawned {d} m apart");
     }
 }

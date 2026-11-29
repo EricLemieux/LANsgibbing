@@ -9,6 +9,9 @@ signal rejected(reason: int)
 signal player_joined(player_id: int, player_name: String)
 signal player_left(player_id: int)
 signal snapshot_received(tick: int, last_input_seq: int, entities: Array)
+## `hit` is the victim's player ID, or -1 for a miss.
+signal shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int)
+signal killed(killer: int, victim: int)
 signal disconnected
 
 enum State { DISCONNECTED, CONNECTING, JOINED }
@@ -100,6 +103,10 @@ func _on_packet(data: PackedByteArray) -> void:
 			player_joined.emit(msg.player_id, msg.name)
 		P.ID_PLAYER_LEFT:
 			player_left.emit(msg.player_id)
+		P.ID_SHOT_FIRED:
+			shot_fired.emit(msg.shooter, msg.origin, msg.end, msg.hit)
+		P.ID_KILLED:
+			killed.emit(msg.killer, msg.victim)
 		P.ID_SNAPSHOT:
 			snapshot_received.emit(msg.tick, msg.last_input_seq, msg.entities)
 

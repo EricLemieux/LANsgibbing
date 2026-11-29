@@ -31,3 +31,8 @@ e2e:
     sleep 0.3
     {{bot}} --server 127.0.0.1:7799 --name two --players 2
     wait $first
+    {{bot}} --server 127.0.0.1:7799 --name target --victim &
+    victim=$!
+    sleep 1.5
+    {{bot}} --server 127.0.0.1:7799 --name shooter --shoot
+    wait $victim

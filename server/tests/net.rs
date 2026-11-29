@@ -110,10 +110,8 @@ fn join_move_and_snapshot() {
     c.wait_until(|c| c.latest_snapshot().is_some_and(|(_, ack, _)| ack == 30));
     let (_, _, entities) = c.latest_snapshot().unwrap();
     let end = entities.iter().find(|e| e.player_id == id).unwrap().pos;
-    // Once the queue drains the server repeats the last input, so the player
-    // keeps moving after seq 30; it should have covered at least 1 s worth.
     let moved = start[2] - end[2];
-    assert!(moved >= MOVE_SPEED * 0.99, "moved {moved} m toward -Z");
+    assert!((moved - MOVE_SPEED).abs() < 1e-3, "moved {moved} m toward -Z");
     assert!((end[0] - start[0]).abs() < 1e-3);
 }
 
@@ -178,4 +176,36 @@ fn rejects_when_full() {
     extra.wait_until(|c| c.disconnected);
     assert_eq!(extra.inbox, vec![ServerMsg::Reject(RejectReason::ServerFull)]);
     clients.iter_mut().for_each(Client::pump);
+}
+
+#[test]
+fn shoot_until_killed() {
+    use lan_fps_server::protocol::{BTN_FIRE, MAX_HEALTH, WEAPON_DAMAGE};
+    let addr = start_server();
+    let mut a = Client::connect(addr);
+    let a_id = a.hello("a");
+    let mut b = Client::connect(addr);
+    let b_id = b.hello("b");
+
+    a.wait_until(|c| c.latest_snapshot().is_some_and(|(_, _, e)| e.len() == 2));
+    let (_, _, entities) = a.latest_snapshot().unwrap();
+    let pos = |id| entities.iter().find(|e| e.player_id == id).unwrap().pos;
+    let (pa, pb) = (pos(a_id), pos(b_id));
+    // forward = (-sin yaw, 0, -cos yaw), so yaw = atan2(-dx, -dz).
+    let yaw = (-(pb[0] - pa[0])).atan2(-(pb[2] - pa[2]));
+
+    let shots_to_kill = MAX_HEALTH.div_ceil(WEAPON_DAMAGE) as u32;
+    let killed = ServerMsg::Killed { killer: a_id, victim: b_id };
+    let mut seq = 0;
+    a.wait_until(|c| {
+        seq += 1;
+        c.send(&ClientMsg::Input(Input { seq, yaw, buttons: BTN_FIRE, ..Default::default() }));
+        std::thread::sleep(Duration::from_secs_f64(1.0 / 30.0));
+        c.inbox.contains(&killed)
+    });
+    let hits = a.inbox.iter().filter(|m| matches!(m, ServerMsg::ShotFired { shooter, hit: Some(h), .. } if *shooter == a_id && *h == b_id)).count();
+    assert_eq!(hits as u32, shots_to_kill);
+
+    b.wait_until(|c| c.inbox.contains(&killed));
+    b.wait_until(|c| c.latest_snapshot().is_some_and(|(_, _, e)| e.iter().any(|e| e.player_id == b_id && !e.alive && e.health == 0)));
 }

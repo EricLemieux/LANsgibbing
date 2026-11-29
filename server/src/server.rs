@@ -5,13 +5,14 @@ use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
+use rusty_enet::consts::{PEER_PACKET_THROTTLE_INTERVAL, PEER_PACKET_THROTTLE_SCALE};
 use rusty_enet::{EventNoRef, Host, HostSettings, Packet, PeerID};
 
 use crate::protocol::{
     valid_name, ClientMsg, RejectReason, ServerMsg, CHANNEL_COUNT, CH_UNRELIABLE, HELLO_TIMEOUT_MS,
     MAX_CLIENT_PACKET, MAX_PLAYERS, PROTOCOL_VERSION, TICK_RATE,
 };
-use crate::sim::World;
+use crate::sim::{GameEvent, World};
 
 /// Extra ENet slots beyond MAX_PLAYERS, so a client on a full server gets a
 /// `Reject(ServerFull)` instead of a silent connection timeout.
@@ -83,6 +84,11 @@ impl Server {
             match event {
                 EventNoRef::Connect { peer, .. } => {
                     eprintln!("peer {} connected from {:?}", peer.0, self.host.peer(peer).address());
+                    // ENet's throttle drops unreliable packets when RTT jitters,
+                    // which loses inputs even on loopback. Pin it at 100% with
+                    // zero deceleration. ENet forwards this to the client too, so
+                    // it covers both directions.
+                    self.host.peer_mut(peer).set_throttle(PEER_PACKET_THROTTLE_INTERVAL, PEER_PACKET_THROTTLE_SCALE, 0);
                     self.conns.insert(peer, Conn::Pending { since: Instant::now() });
                 }
                 EventNoRef::Disconnect { peer, .. } => self.on_disconnect(peer),
@@ -173,6 +179,17 @@ impl Server {
         }
 
         self.world.step();
+
+        let peers: Vec<_> = self.joined_peers().collect();
+        for event in self.world.drain_events() {
+            let msg = match event {
+                GameEvent::Shot { shooter, origin, end, hit } => ServerMsg::ShotFired { shooter, origin, end, hit },
+                GameEvent::Killed { killer, victim } => ServerMsg::Killed { killer, victim },
+            };
+            for &peer in &peers {
+                self.send(peer, &msg);
+            }
+        }
 
         let entities = self.world.snapshot();
         let tick = self.world.tick;
