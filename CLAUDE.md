@@ -1,0 +1,60 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+LAN-only multiplayer FPS: a Godot 4 client (`client/`) talks to an authoritative Rust server (`server/`) over ENet. There are no accounts, auth or anti-cheat by design; a player's name (ignoring ASCII case) is their identity.
+
+## Commands
+
+```
+just server [args]          # cargo run the server; `just server --help` lists options
+just client ADDR NAME       # Godot window that connects straight to a server
+just test                   # cargo test, then `just e2e`
+just e2e                    # Godot bots against throwaway servers on ports 7795-7799 (admin on 8796)
+just export-map NAME        # client/maps_src/NAME.tscn -> maps/NAME.map
+```
+
+Rust only, from `server/`:
+
+```
+cargo test                              # unit + integration
+cargo test --lib sim                    # one module's unit tests
+cargo test --test net bans              # integration tests matching "bans"
+cargo test --lib -- rating persist      # several filters go after --
+cargo clippy --all-targets              # kept warning-free
+```
+
+A single Godot bot (needs a running server): `godot --headless --path client --script res://tests/bot.gd -- --server 127.0.0.1:7777 --name ada`. Its options are documented at the top of `client/tests/bot.gd`. Bots print PASS/FAIL and exit 0/1.
+
+## Toolchain constraints
+
+The installed Rust/Cargo is 1.77, which can't parse crates that use edition 2024.
+- `rusqlite` is pinned to 0.31 in `Cargo.toml`.
+- `Cargo.lock` holds axum 0.8.4, axum-core 0.5.2, tokio 1.53.3 and hyper-util 0.1.20. Don't run a bare `cargo update`; it breaks the build. When adding a dependency, pin anything that fails with "feature `edition2024` is required" via `cargo update -p NAME@VER --precise OLDER`.
+
+## Architecture
+
+**The protocol is mirrored by hand in three places.** `protocol/PROTOCOL.md` is the source of truth (wire format, constants, movement, collision, rounds, lag compensation). `server/src/protocol.rs` and `client/net/protocol.gd` mirror it. Change all three together and bump `PROTOCOL_VERSION` on any wire change.
+
+**Simulation is also mirrored for client prediction.** `server/src/sim.rs` (`step_player`) ↔ `client/net/movement.gd`, and `server/src/map.rs` (parse, `sweep_axis`, `on_ground`, `raycast`, `fnv1a`) ↔ `client/net/map.gd`. Both use f32 and `COLLISION_EPS = 1e-4`. Prediction error is currently exactly 0 and the bots fail if it exceeds 1 mm, so any movement or collision change must land identically on both sides. The server skips players with no queued input entirely (not even gravity) so prediction stays exact.
+
+**Server layers** (each owns the next, nothing else touches them):
+- `server.rs`: ENet host and the fixed 30 Hz tick loop. Owns `Game`, connections, rate limits, bans, and the links to the persist and admin threads. Single-threaded and synchronous.
+- `game.rs` + `mode.rs`: rounds, intermission, scores; `GameMode` trait (only `Deathmatch` so far).
+- `sim.rs`: `World`: players, input queues, movement, hitscan with lag compensation (pose history of `MAX_REWIND_TICKS`), respawns. Knows nothing about the network.
+- `persist.rs`: SQLite on its own thread. The tick loop sends `Job`s and polls `Reply`s, never blocking. Migrations are an append-only `MIGRATIONS` array tracked by `user_version`.
+- `admin.rs`: axum + vendored htmx (`server/admin/htmx.min.js`) on its own thread and tokio runtime. The tick loop publishes a `Status` through a watch channel and applies `Command`s at the start of a tick, replying via oneshot after republishing status. Database pages open their own read-only connections (WAL). HTML is built with `format!` and the `esc`/`url_part` helpers; POSTs require the `HX-Request` header.
+- `rating.rs`: free-for-all Elo (start 1000, K = 32).
+
+**Client:** `net/net.gd` is the `Net` autoload (connection, decode, signals). `game/main.gd` builds the scene, HUD and scoreboard and drives `game/prediction.gd` (replays unacked inputs on each snapshot) and `game/interpolation.gd` (remote players 2 ticks behind; its `render_tick` is sent with each input for lag compensation).
+
+**Maps** are a text format (`lan-fps-map 1`; see PROTOCOL.md) in `maps/`. The server sends the full text in `MapData` with an FNV-1a hash; the client parses and builds geometry from it.
+
+## Gotchas
+
+- rusty_enet 0.4.1's `Packet::kind()` reports every received packet as reliable. Choose reliability by channel: 0 unreliable (Input, Snapshot), 1 reliable (everything else).
+- The server disables ENet's packet throttle deceleration on connect; the default throttle drops unreliable inputs on RTT jitter, even on loopback.
+- `client/game/main.gd` is indented with spaces; the other `.gd` files use tabs.
+- In GDScript, don't use `:=` on the result of an untyped function (e.g. `_get_str`); Godot can't infer the type.
+- Integration tests (`server/tests/net.rs`) start real servers on `127.0.0.1:0` and drive them with rusty_enet clients and a raw HTTP helper. Bans never record loopback IPs, so tests only exercise name bans.
+- The default server run creates `data/lan-fps.db` (gitignored); use `--no-db` for throwaway runs.
