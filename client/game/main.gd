@@ -158,13 +158,13 @@ func _process(delta: float) -> void:
             continue
         var c: Node3D = _models[id]
         var s := _interp.sample(id)
-        # Players in vehicles are out of sight inside.
-        c.visible = not s.is_empty() and s.vehicle < 0
+        # Players in vehicles are out of sight inside, and the dead leave no body.
+        c.visible = not s.is_empty() and s.vehicle < 0 and s.alive
         if not c.visible:
             continue
         Models.swing_legs(c, s.pos - c.position, delta)
         c.position = s.pos
-        c.rotation = Vector3(0.0, s.yaw, 0.0 if s.alive else PI / 2)
+        c.rotation = Vector3(0.0, s.yaw, 0.0)
         Models.show_gun(c.get_node("Gun"), s.weapon)
     _update_vehicles()
     _rockets.update(_interp.render_tick)
