@@ -46,6 +46,8 @@ const CHASE_DISTANCE := 7.0
 const CHASE_LOOK_HEIGHT := 1.0
 const CHASE_ELEVATION := 0.35
 const TYRE_WIDTH := 0.3
+## Space between a tyre's inner face and the side of the car's body.
+const TYRE_GAP := 0.03
 
 var _yaw := 0.0
 var _pitch := 0.0
@@ -765,8 +767,8 @@ func _vehicle_model(id: int, kind: int) -> Node3D:
         var wheel := MeshInstance3D.new()
         wheel.mesh = tyre
         wheel.material_override = rubber
-        # Flush with the body's side.
-        wheel.position = Vector3(signf(w.x) * (body[1].x - TYRE_WIDTH / 2), w.y, w.z)
+        # Just outside the body's side, so the two don't cut through each other.
+        wheel.position = Vector3(signf(w.x) * (body[1].x + TYRE_GAP + TYRE_WIDTH / 2), w.y, w.z)
         wheel.rotation.z = PI / 2
         root.add_child(wheel)
     var label := Label3D.new()
