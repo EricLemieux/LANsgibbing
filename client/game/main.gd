@@ -113,7 +113,6 @@ var _vehicle_label: Label
 var _crosshair: Label
 var _weapon_label: Label
 var _pickup_label: Label
-var _hit_marker: Label
 var _damage_flash: ColorRect
 var _death_label: Label
 var _kill_feed: VBoxContainer
@@ -341,28 +340,17 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
             _death_label.hide()
 
 
-func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int, vehicle: int) -> void:
+func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int, _vehicle: int) -> void:
     if hit >= 0:
         _last_hit[hit] = {"headshot": headshot, "weapon": weapon}
         # Our own model isn't drawn, so neither is our blood.
         if hit != Net.player_id:
             _bleed(end, (end - origin).normalized())
+    # Our own tracer was drawn when we fired.
     if shooter == Net.player_id:
-        # Our own tracer was drawn when we fired; only confirm hits. A
-        # headshot gets a bigger, yellow marker, and a vehicle a grey one.
-        if hit >= 0 or vehicle >= 0:
-            var colour := Color(0.85, 0.85, 0.85) if vehicle >= 0 else Color(1.0, 0.85, 0.2) if headshot else Color(1.0, 0.3, 0.3)
-            _mark_hit(colour, headshot)
         return
     var look: Dictionary = WEAPON_LOOKS[weapon]
     _spawn_tracer(origin, end, look.tracer, look.tracer_seconds)
-
-
-func _mark_hit(colour: Color, big: bool) -> void:
-    _hit_marker.add_theme_color_override("font_color", colour)
-    _hit_marker.add_theme_font_size_override("font_size", 40 if big else 28)
-    _hit_marker.modulate.a = 1.0
-    create_tween().tween_property(_hit_marker, "modulate:a", 0.0, 0.25)
 
 
 func _on_killed(killer: int, victim: int, cause: int) -> void:
@@ -936,14 +924,12 @@ func _on_rocket_fired(id: int, shooter: int, tick: int, origin: Vector3, dir: Ve
     _rockets[id] = {"node": node, "shooter": shooter, "tick": tick, "origin": origin, "dir": dir, "end": null}
 
 
-func _on_rocket_exploded(id: int, pos: Vector3, hit: bool) -> void:
+func _on_rocket_exploded(id: int, pos: Vector3, _hit: bool) -> void:
     if not _rockets.has(id):
         _explode(pos, ROCKET_BLAST_SIZE)
         return
     # It goes off once it's drawn getting there; see _update_rockets.
     _rockets[id].end = pos
-    if hit and _rockets[id].shooter == Net.player_id:
-        _mark_hit(Color(1.0, 0.3, 0.3), false)
 
 
 ## Puts each rocket where it is at the tick other players are drawn at.
@@ -1279,11 +1265,6 @@ func _build_ui() -> void:
 
     _crosshair = _centered_label("+")
     _hud.add_child(_crosshair)
-    _hit_marker = _centered_label("x")
-    _hit_marker.add_theme_color_override("font_color", Color(1.0, 0.3, 0.3))
-    _hit_marker.add_theme_font_size_override("font_size", 28)
-    _hit_marker.modulate.a = 0.0
-    _hud.add_child(_hit_marker)
 
     _death_label = _centered_label("")
     _death_label.add_theme_font_size_override("font_size", 32)
