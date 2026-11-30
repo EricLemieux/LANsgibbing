@@ -1,7 +1,7 @@
 ## Wire format. Mirrors protocol/PROTOCOL.md and server/src/protocol.rs; keep
 ## all three in sync.
 
-const PROTOCOL_VERSION := 13
+const PROTOCOL_VERSION := 14
 const TICK_RATE := 30
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
@@ -38,6 +38,8 @@ const VEHICLE_COLOUR := 0x808080
 const ROCKET_SPEED := 25.0
 const ROCKET_LIFETIME_TICKS := 150
 const SPLASH_RADIUS := 3.5
+## Every bot's name ends with this, and no one else's may.
+const BOT_SUFFIX := "(bot)"
 
 const BTN_JUMP := 1 << 0
 const BTN_FIRE := 1 << 1
@@ -74,6 +76,8 @@ const ID_VEHICLE_DESTROYED := 0x0e
 const ID_ROCKET_FIRED := 0x0f
 const ID_INPUT := 0x10
 const ID_ROCKET_EXPLODED := 0x11
+## Only bots get it; see protocol.rs.
+const ID_BOT_SKILL := 0x12
 const ID_SNAPSHOT := 0x20
 
 ## Weapon IDs as on the wire. WEAPON_NONE is an empty slot or spawner.
@@ -116,6 +120,8 @@ const KILL_ROCKET := 3
 ## Colours are 0xRRGGBB ints. NO_COLOUR in Hello means "no choice": the
 ## server uses the colour saved for the name, or a default.
 const NO_COLOUR := 0xffffffff
+## Hello flags.
+const HELLO_BOT := 1 << 0
 
 const REJECT_VERSION_MISMATCH := 1
 const REJECT_SERVER_FULL := 2
@@ -134,7 +140,7 @@ static func reject_text(reason: int) -> String:
 	match reason:
 		REJECT_VERSION_MISMATCH: return "client and server versions differ"
 		REJECT_SERVER_FULL: return "server is full"
-		REJECT_BAD_NAME: return "name must be 1-%d bytes with no leading or trailing spaces" % MAX_NAME_BYTES
+		REJECT_BAD_NAME: return "name must be 1-%d bytes, not start or end with a space, and not end in %s" % [MAX_NAME_BYTES, BOT_SUFFIX]
 		REJECT_PROTOCOL_ERROR: return "protocol error"
 		REJECT_NAME_TAKEN: return "someone in the game already has that name"
 		REJECT_KICKED: return "an admin kicked you"
@@ -170,12 +176,14 @@ static func vehicle_distance(kind: int, pos: Vector3, rot: Quaternion, p: Vector
 	return best
 
 
+## The game is never a bot, so its Hello flags are always 0.
 static func encode_hello(version: int, player_name: String, colour: int = NO_COLOUR) -> PackedByteArray:
 	var b := StreamPeerBuffer.new()
 	b.put_u8(ID_HELLO)
 	b.put_u16(version)
 	_put_str(b, player_name)
 	b.put_u32(colour)
+	b.put_u8(0)
 	return b.data_array
 
 
@@ -279,6 +287,10 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			msg.rocket = b.get_u16()
 			msg.pos = _get_vec3(b)
 			msg.hit = b.get_u8() != 0
+		ID_BOT_SKILL:
+			if n != 2:
+				return {}
+			msg.skill = b.get_u8()
 		ID_MAP_DATA:
 			var map_name = _get_str(b)
 			var mode = _get_str(b)

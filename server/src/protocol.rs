@@ -1,6 +1,6 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
-pub const PROTOCOL_VERSION: u16 = 13;
+pub const PROTOCOL_VERSION: u16 = 14;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -51,6 +51,10 @@ pub const ROCKET_SPEED: f32 = 25.0;
 pub const ROCKET_LIFETIME_TICKS: u32 = 150;
 /// A rocket's blast hurts what's this close (m), less the further away.
 pub const SPLASH_RADIUS: f32 = 3.5;
+/// Every bot's name ends with this, and no one else's may.
+pub const BOT_SUFFIX: &str = "(bot)";
+/// Bot skill runs from 0 (stands still) to this (about as good as a person).
+pub const MAX_BOT_SKILL: u8 = 10;
 
 pub const BTN_JUMP: u8 = 1 << 0;
 pub const BTN_FIRE: u8 = 1 << 1;
@@ -209,6 +213,9 @@ impl KillCause {
     }
 }
 
+/// `Hello` flags.
+const HELLO_BOT: u8 = 1 << 0;
+
 /// Colours are 0x00RRGGBB. In `Hello`, NO_COLOUR means "no choice": use the
 /// colour saved for this name, or a default.
 pub const NO_COLOUR: u32 = 0xffff_ffff;
@@ -243,6 +250,7 @@ const ID_VEHICLE_DESTROYED: u8 = 0x0e;
 const ID_ROCKET_FIRED: u8 = 0x0f;
 const ID_INPUT: u8 = 0x10;
 const ID_ROCKET_EXPLODED: u8 = 0x11;
+const ID_BOT_SKILL: u8 = 0x12;
 const ID_SNAPSHOT: u8 = 0x20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,8 +305,9 @@ impl Input {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientMsg {
-    /// `colour` is None for "no choice" (NO_COLOUR on the wire).
-    Hello { version: u16, name: String, colour: Option<u32> },
+    /// `colour` is None for "no choice" (NO_COLOUR on the wire). `bot` is
+    /// set by bots, whose names must end with BOT_SUFFIX.
+    Hello { version: u16, name: String, colour: Option<u32>, bot: bool },
     Input(Input),
 }
 
@@ -383,6 +392,9 @@ pub enum ServerMsg {
     /// player other than whoever fired it. Every rocket ends with one.
     RocketExploded { rocket: u16, pos: [f32; 3], hit: bool },
     Snapshot { tick: u32, last_input_seq: u32, entities: Vec<EntityState>, vehicles: Vec<VehicleState> },
+    /// Only to bots: how well to play, 0..=MAX_BOT_SKILL. Comes after
+    /// `Welcome` and again at the start of every round.
+    BotSkill { skill: u8 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -517,10 +529,13 @@ impl ClientMsg {
         let msg = match r.u8()? {
             ID_HELLO => {
                 let (version, name) = (r.u16()?, r.str()?);
-                // Absent in Hellos from before version 7, so those still get
-                // a VersionMismatch rather than a ProtocolError.
+                // Colour is absent in Hellos from before version 7, and flags
+                // before 14, so those still get a VersionMismatch rather than
+                // a ProtocolError.
                 let colour = if r.is_empty() { NO_COLOUR } else { r.u32()? };
-                ClientMsg::Hello { version, name, colour: (colour <= 0xff_ffff).then_some(colour) }
+                let flags = if r.is_empty() { 0 } else { r.u8()? };
+                let (colour, bot) = ((colour <= 0xff_ffff).then_some(colour), flags & HELLO_BOT != 0);
+                ClientMsg::Hello { version, name, colour, bot }
             }
             ID_INPUT => ClientMsg::Input(Input {
                 seq: r.u32()?,
@@ -541,11 +556,12 @@ impl ClientMsg {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::default();
         match self {
-            ClientMsg::Hello { version, name, colour } => {
+            ClientMsg::Hello { version, name, colour, bot } => {
                 w.u8(ID_HELLO);
                 w.u16(*version);
                 w.str(name);
                 w.u32(colour.unwrap_or(NO_COLOUR));
+                w.u8(if *bot { HELLO_BOT } else { 0 });
             }
             ClientMsg::Input(i) => {
                 w.u8(ID_INPUT);
@@ -606,6 +622,7 @@ impl ServerMsg {
                 dir: r.vec3()?,
             },
             ID_ROCKET_EXPLODED => ServerMsg::RocketExploded { rocket: r.u16()?, pos: r.vec3()?, hit: r.u8()? != 0 },
+            ID_BOT_SKILL => ServerMsg::BotSkill { skill: r.u8()? },
             ID_MAP_DATA => ServerMsg::MapData { name: r.str()?, mode: r.str()?, hash: r.u32()?, source: r.long_str()? },
             ID_SPAWNED => ServerMsg::Spawned { player_id: r.u8()?, pos: r.vec3()?, yaw: r.f32()? },
             ID_SCOREBOARD => {
@@ -738,6 +755,10 @@ impl ServerMsg {
                 w.vec3(*pos);
                 w.u8(*hit as u8);
             }
+            ServerMsg::BotSkill { skill } => {
+                w.u8(ID_BOT_SKILL);
+                w.u8(*skill);
+            }
             ServerMsg::MapData { name, mode, hash, source } => {
                 w.u8(ID_MAP_DATA);
                 w.str(name);
@@ -818,6 +839,13 @@ pub fn valid_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
+/// True if the name ends with BOT_SUFFIX, ignoring ASCII case. Bots' names
+/// must, and nobody else's may.
+pub fn is_bot_name(name: &str) -> bool {
+    name.len() >= BOT_SUFFIX.len()
+        && name.as_bytes()[name.len() - BOT_SUFFIX.len()..].eq_ignore_ascii_case(BOT_SUFFIX.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,8 +853,9 @@ mod tests {
     #[test]
     fn client_msgs_round_trip() {
         let msgs = [
-            ClientMsg::Hello { version: 1, name: "ada".into(), colour: None },
-            ClientMsg::Hello { version: 1, name: "bob".into(), colour: Some(0x12ab34) },
+            ClientMsg::Hello { version: 1, name: "ada".into(), colour: None, bot: false },
+            ClientMsg::Hello { version: 1, name: "bob".into(), colour: Some(0x12ab34), bot: false },
+            ClientMsg::Hello { version: 1, name: "Pip (bot)".into(), colour: Some(0x336699), bot: true },
             ClientMsg::Input(Input {
                 seq: 7,
                 move_x: -1.0,
@@ -847,6 +876,7 @@ mod tests {
     fn server_msgs_round_trip() {
         let msgs = [
             ServerMsg::Welcome { player_id: 3, tick_rate: 30, server_tick: 99 },
+            ServerMsg::BotSkill { skill: 7 },
             ServerMsg::Reject(RejectReason::ServerFull),
             ServerMsg::PlayerJoined { player_id: 1, name: "bob".into(), colour: 0x4363d8 },
             ServerMsg::PlayerColour { player_id: 1, colour: 0x123456 },
@@ -937,7 +967,7 @@ mod tests {
     fn rejects_malformed() {
         assert!(ClientMsg::decode(&[]).is_err());
         assert!(ClientMsg::decode(&[0xff]).is_err());
-        let mut hello = ClientMsg::Hello { version: 1, name: "a".into(), colour: None }.encode();
+        let mut hello = ClientMsg::Hello { version: 1, name: "a".into(), colour: None, bot: false }.encode();
         hello.push(0);
         assert!(ClientMsg::decode(&hello).is_err(), "trailing byte");
         let mut input = ClientMsg::Input(Input::default()).encode();
@@ -972,8 +1002,15 @@ mod tests {
     fn hello_without_colour_is_no_choice() {
         // Version 6 and earlier Hellos end after the name.
         let old = [ID_HELLO, 6, 0, 1, b'a'];
-        assert_eq!(ClientMsg::decode(&old), Ok(ClientMsg::Hello { version: 6, name: "a".into(), colour: None }));
+        let hello = ClientMsg::Hello { version: 6, name: "a".into(), colour: None, bot: false };
+        assert_eq!(ClientMsg::decode(&old), Ok(hello));
         assert!(ClientMsg::decode(&[ID_HELLO, 7, 0, 1, b'a', 1, 2]).is_err(), "partial colour");
+        // Version 13 and earlier end after the colour.
+        let v13 = [ID_HELLO, 13, 0, 1, b'a', 0x56, 0x34, 0x12, 0];
+        assert_eq!(
+            ClientMsg::decode(&v13),
+            Ok(ClientMsg::Hello { version: 13, name: "a".into(), colour: Some(0x123456), bot: false })
+        );
     }
 
     #[test]
@@ -983,5 +1020,7 @@ mod tests {
         assert!(!valid_name(" ada"));
         assert!(!valid_name("a\nb"));
         assert!(!valid_name("seventeen_bytes__"));
+        assert!(is_bot_name("Pip (bot)") && is_bot_name("pip (BOT)") && is_bot_name("(bot)"));
+        assert!(!is_bot_name("ada") && !is_bot_name("bot") && !is_bot_name("(bot) ada"));
     }
 }

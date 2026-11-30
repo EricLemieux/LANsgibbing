@@ -6,12 +6,17 @@ bot := "godot --headless --path client --script res://tests/bot.gd --"
 server *args:
     cargo run --manifest-path server/Cargo.toml -- {{args}}
 
+# Run bots on their own against a server, e.g. `just bots --count 3 192.168.1.20:7777`
+bots *args:
+    cargo run -q --manifest-path server/Cargo.toml --bin lansgibbing-bot -- {{args}}
+
 # Open a client window that connects straight to a server
 client addr="127.0.0.1:7777" name=env_var("USER"):
     godot --path client -- --connect {{addr}} --name {{name}}
 
 # Clients are named dev1, dev2, ... Extra args go to the server, e.g.
-# `just dev 3 --map maps/duel.map`. Closing every window or Ctrl-C stops it all.
+# `just dev 3 --map maps/duel.map`; bots fill the rest of the server's
+# 8-player lobby (`--lobby 0` for none). Closing every window or Ctrl-C stops it all.
 # Local playtest: build and start a server, then open CLIENTS windows that join it
 dev clients="2" *args:
     #!/usr/bin/env bash
@@ -47,7 +52,7 @@ test:
     cargo test --manifest-path server/Cargo.toml
     just e2e
 
-# Godot bots against throwaway servers on ports 7792-7799
+# Godot bots against throwaway servers on ports 7791-7799
 e2e:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -67,14 +72,16 @@ e2e:
             echo "box $x 0 $z $x.5 1.25 $z.5"
         done
     } > "$big"
-    $srv --bind 127.0.0.1:7799 --no-db --no-admin 2>/dev/null & pids+=($!)
-    $srv --bind 127.0.0.1:7798 --map maps/duel.map --score-limit 1 --intermission 2 --db "$db" --no-admin 2>/dev/null & pids+=($!)
-    $srv --bind 127.0.0.1:7797 --map "$big" --no-db --no-admin 2>/dev/null & pids+=($!)
-    $srv --bind 127.0.0.1:7796 --no-db --admin 127.0.0.1:8796 2>/dev/null & pids+=($!)
-    $srv --bind 127.0.0.1:7795 --map maps/duel.map --no-db --no-admin 2>/dev/null & pids+=($!)
-    $srv --bind 127.0.0.1:7794 --map maps/ramps.map --no-db --no-admin 2>/dev/null & pids+=($!)
-    $srv --bind 127.0.0.1:7793 --map maps/garage.map --no-db --no-admin 2>/dev/null & pids+=($!)
-    $srv --bind 127.0.0.1:7792 --map maps/garage.map --no-db --no-admin 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7799 --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7798 --map maps/duel.map --score-limit 1 --intermission 2 --lobby 0 --db "$db" --no-admin 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7797 --map "$big" --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7796 --lobby 0 --no-db --admin 127.0.0.1:8796 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7795 --map maps/duel.map --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7794 --map maps/ramps.map --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7793 --map maps/garage.map --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7792 --map maps/garage.map --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
+    # The only server that adds bots of its own: one, which walks about.
+    $srv --bind 127.0.0.1:7791 --map maps/duel.map --lobby 2 --bot-skill 1 --no-db --no-admin 2>/dev/null & pids+=($!)
     sleep 0.3
 
     {{bot}} --server 127.0.0.1:7799 --name ada
@@ -96,6 +103,9 @@ e2e:
     {{bot}} --server 127.0.0.1:7798 --name Painter --expect-colour 336699
 
     {{bot}} --server 127.0.0.1:7797 --name big
+
+    # The server's bot joins once someone's playing, and the game sees it.
+    {{bot}} --server 127.0.0.1:7791 --name lonely --players 2
 
     # Up a ramp (a rotated box) onto a 2 m platform, jumping on the way, and
     # partway down the far side, with prediction exact all the way.
@@ -176,7 +186,7 @@ demo out="dist/demo.mp4":
     out=$(realpath -m '{{out}}')
     work=$(mktemp -d)
     server/target/debug/lansgibbing-server --bind 127.0.0.1:7788 --map maps/demo.map --weapons sniper,rocket \
-        --no-db --no-admin 2>/dev/null & server=$!
+        --lobby 0 --no-db --no-admin 2>/dev/null & server=$!
     trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
     sleep 0.3
     xvfb-run -a -s "-screen 0 1280x720x24" godot --path client --rendering-driver vulkan --resolution 1280x720 \
@@ -247,9 +257,9 @@ release version=env_var_or_default("VERSION", ""):
         name="lansgibbing-$version-$platform-x86_64"
         mkdir -p "$work/$name"
         if [[ $platform == linux ]]; then
-            preset=Linux; client=lansgibbing; server=server/target/x86_64-unknown-linux-gnu/release/lansgibbing-server
+            preset=Linux; client=lansgibbing; bin=server/target/x86_64-unknown-linux-gnu/release; exe=
         else
-            preset=Windows; client=lansgibbing.exe; server=server/target/x86_64-pc-windows-gnu/release/lansgibbing-server.exe
+            preset=Windows; client=lansgibbing.exe; bin=server/target/x86_64-pc-windows-gnu/release; exe=.exe
         fi
         log="$work/export-$platform.log"
         if ! godot --headless --path "$work/client" --export-release "$preset" "$work/$name/$client" >"$log" 2>&1 \
@@ -258,7 +268,7 @@ release version=env_var_or_default("VERSION", ""):
             echo "Godot export for $preset failed" >&2
             exit 1
         fi
-        cp "$server" "$work/$name/"
+        cp "$bin/lansgibbing-server$exe" "$bin/lansgibbing-bot$exe" "$work/$name/"
         cp -r maps README.md "$work/$name/"
         if [[ $platform == linux ]]; then
             tar -C "$work" -czf "$out/$name.tar.gz" "$name"

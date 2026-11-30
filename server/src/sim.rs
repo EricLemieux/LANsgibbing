@@ -2,7 +2,6 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::map::{add, dot, len, ray_aabb, scale, sub, Aabb, Map, Spawn, Vec3};
 use crate::protocol::{
@@ -12,6 +11,7 @@ use crate::protocol::{
     RESPAWN_TICKS, ROADKILL_SPEED, ROCKET_LIFETIME_TICKS, ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_COLOUR,
     VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RANGE, WEAPON_RESPAWN_TICKS,
 };
+use crate::rng::Rng;
 use crate::vehicle::{self, rotate, slerp, Controls, Quat, Vehicle};
 
 const MAX_QUEUED_INPUTS: usize = 4;
@@ -220,13 +220,12 @@ pub struct World {
     vehicles: Vec<VehicleSlot>,
     rockets: Vec<Rocket>,
     next_rocket: u16,
-    /// splitmix64 state, for random weapon spawners.
-    rng: u64,
+    /// For random weapon spawners.
+    rng: Rng,
 }
 
 impl World {
     pub fn new(map: Arc<Map>, rules: WeaponRules) -> Self {
-        let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
         let pickups = vec![Pickup { weapon: None, refill_tick: None }; map.weapons.len()];
         let mut w = Self {
             tick: 0,
@@ -240,7 +239,7 @@ impl World {
             vehicles: Vec::new(),
             rockets: Vec::new(),
             next_rocket: 0,
-            rng: seed,
+            rng: Rng::from_time(),
         };
         (0..w.pickups.len()).for_each(|i| w.fill(i));
         w.vehicles = new_vehicles(&w.map);
@@ -845,7 +844,7 @@ impl World {
             Some(w) => Some(w).filter(|w| self.rules.available.contains(w)),
             None if self.rules.available.is_empty() => None,
             None => {
-                let n = self.random() % self.rules.available.len() as u64;
+                let n = self.rng.next_u64() % self.rules.available.len() as u64;
                 Some(self.rules.available[n as usize])
             }
         };
@@ -987,15 +986,6 @@ impl World {
         self.events.push(GameEvent::Pickups);
     }
 
-    /// splitmix64.
-    fn random(&mut self) -> u64 {
-        self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.rng;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
     /// The map spawn farthest from every other living player. Ties go to
     /// the first in order starting at index `id`, so players joining an empty
     /// server spread across the list.
@@ -1031,44 +1021,8 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
         return Action { fired: None, interact: pressed & BTN_INTERACT != 0 };
     }
 
-    // Standing on something, or just bumped a ceiling, after the last input.
-    let resting = p.vel_y == 0.0;
-    let (mut mx, mut my) = (input.move_x, input.move_y);
-    let l = (mx * mx + my * my).sqrt();
-    if l > 1.0 {
-        mx /= l;
-        my /= l;
-    }
-    let (sin, cos) = p.yaw.sin_cos();
-    let step = MOVE_SPEED * DT;
-    // right = (cos, 0, -sin), forward = (-sin, 0, -cos)
-    let dx = (cos * mx - sin * my) * step;
-    let dz = (-sin * mx - cos * my) * step;
-    p.pos = map.walk_axis(p.pos, 0, dx, resting);
-    p.pos = map.walk_axis(p.pos, 2, dz, resting);
-    p.pos = map.clamp_to_bounds(p.pos);
-
-    let jumped = input.buttons & BTN_JUMP != 0 && map.on_ground(p.pos);
-    if jumped {
-        p.vel_y = JUMP_SPEED;
-    }
-    p.vel_y -= GRAVITY * DT;
-    let (pos, blocked) = map.sweep_axis(p.pos, 1, p.vel_y * DT);
-    p.pos = pos;
-    // Landing on a box, or bumping your head on one.
-    if blocked {
-        p.vel_y = 0.0;
-    }
-    if p.pos[1] <= 0.0 {
-        p.pos[1] = 0.0;
-        p.vel_y = 0.0;
-    } else if resting && !jumped && !blocked {
-        // Walked down a slope or off a step: stay on the ground.
-        if let Some(pos) = map.snap_down(p.pos) {
-            p.pos = pos;
-            p.vel_y = 0.0;
-        }
-    }
+    (p.pos, p.vel_y) =
+        move_on_foot(map, p.pos, p.vel_y, p.yaw, input.move_x, input.move_y, input.buttons & BTN_JUMP != 0);
 
     let other = 1 - p.active_slot;
     if pressed & BTN_SWAP != 0 && p.weapons[other].is_some() {
@@ -1084,6 +1038,53 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
         }
     }
     Action { fired, interact: pressed & BTN_INTERACT != 0 }
+}
+
+/// The walking, jumping and falling part of `step_player`: where one input
+/// takes a player on foot at `pos`, moving up at `vel_y`, and their new
+/// `vel_y`. `yaw` must already be in 0..TAU, as `step_player` leaves it.
+/// Bots use this to tell where an input will take them.
+pub fn move_on_foot(map: &Map, pos: Vec3, vel_y: f32, yaw: f32, move_x: f32, move_y: f32, jump: bool) -> (Vec3, f32) {
+    // Standing on something, or just bumped a ceiling, after the last input.
+    let resting = vel_y == 0.0;
+    let (mut mx, mut my) = (move_x, move_y);
+    let l = (mx * mx + my * my).sqrt();
+    if l > 1.0 {
+        mx /= l;
+        my /= l;
+    }
+    let (sin, cos) = yaw.sin_cos();
+    let step = MOVE_SPEED * DT;
+    // right = (cos, 0, -sin), forward = (-sin, 0, -cos)
+    let dx = (cos * mx - sin * my) * step;
+    let dz = (-sin * mx - cos * my) * step;
+    let mut pos = map.walk_axis(pos, 0, dx, resting);
+    pos = map.walk_axis(pos, 2, dz, resting);
+    pos = map.clamp_to_bounds(pos);
+
+    let mut vel_y = vel_y;
+    let jumped = jump && map.on_ground(pos);
+    if jumped {
+        vel_y = JUMP_SPEED;
+    }
+    vel_y -= GRAVITY * DT;
+    let blocked;
+    (pos, blocked) = map.sweep_axis(pos, 1, vel_y * DT);
+    // Landing on a box, or bumping your head on one.
+    if blocked {
+        vel_y = 0.0;
+    }
+    if pos[1] <= 0.0 {
+        pos[1] = 0.0;
+        vel_y = 0.0;
+    } else if resting && !jumped && !blocked {
+        // Walked down a slope or off a step: stay on the ground.
+        if let Some(p) = map.snap_down(pos) {
+            pos = p;
+            vel_y = 0.0;
+        }
+    }
+    (pos, vel_y)
 }
 
 fn new_vehicles(map: &Map) -> Vec<VehicleSlot> {

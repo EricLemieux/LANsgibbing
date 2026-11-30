@@ -66,6 +66,8 @@ pub struct PlayerStatus {
     pub addr: String,
     pub alive: bool,
     pub health: u8,
+    /// Set for bots: the skill they're playing at.
+    pub bot_skill: Option<u8>,
 }
 
 #[derive(Debug)]
@@ -214,6 +216,10 @@ fn live_html(s: &AppState) -> String {
         let name = format!("{}{name}", swatch(p.colour));
         let state = if p.alive { format!("{} hp", p.health) } else { "dead".into() };
         let rating = p.rating.map_or("-".into(), |r| format!("{r:.0}"));
+        let addr = match p.bot_skill {
+            Some(skill) => format!("bot, skill {skill}"),
+            None => p.addr.clone(),
+        };
         let _ = write!(
             h,
             r##"<tr><td>{}</td><td>{name}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{rating}</td><td class=n>{} ms</td><td>{}</td><td>{state}</td><td class="actions"><button class="danger" hx-post="/kick/{}" hx-target="#flash" hx-confirm="Kick {}?">Kick</button> <button class="danger" hx-post="/ban/{}" hx-target="#flash" hx-prompt="Ban {}? Reason (optional):">Ban</button></td></tr>"##,
@@ -222,7 +228,7 @@ fn live_html(s: &AppState) -> String {
             p.kills,
             p.deaths,
             p.ping_ms,
-            esc(&p.addr),
+            esc(&addr),
             p.id,
             esc(&p.name),
             p.id,

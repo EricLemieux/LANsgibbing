@@ -14,15 +14,18 @@ follow.
 just server                      # 0.0.0.0:7777, maps/arena.map, data/lansgibbing.db,
                                  # admin at http://127.0.0.1:7780/
 just client 192.168.1.20:7777 ada
-just dev                         # local playtest: server + 2 tiled client windows
+just dev                         # local playtest: server + 2 tiled client windows,
+                                 # and 6 bots to make 8 players
 just dev 4 --map maps/duel.map   # 4 clients; extra args go to the server
+just bots --count 3 192.168.1.20:7777   # 3 bots that join a server from here
 just test                        # Rust tests, then Godot bots against live servers
 just demo                        # record the scripted demo video to dist/demo.mp4
 ```
 
 `just server --help` lists the server options: map, score and time limits,
-intermission length, weapons, the database path, the admin address and the
-folder of maps the admin can switch to.
+intermission length, weapons, the database path, the admin address, the
+folder of maps the admin can switch to, and how many bots to play with and
+how good they are.
 
 `just demo` runs `client/demo/demo.gd` on `maps/demo.map` in an off-screen
 X server and records about 20 seconds of it with ffmpeg. One player gets into
@@ -41,7 +44,8 @@ just release 1.2.3               # or VERSION=1.2.3 just release
 ```
 
 This builds `dist/1.2.3/` with a Linux `.tar.gz`, a Windows `.zip` and
-`SHA256SUMS`. Each archive has the client, the server, `maps/` and this README.
+`SHA256SUMS`. Each archive has the client, the server, `lansgibbing-bot`,
+`maps/` and this README.
 The version goes into the server (`lansgibbing-server --version`, the admin page,
 match records), the client's menu title, and the Windows exe's file version.
 Building needs `mingw-w64-gcc` and the Rust `x86_64-pc-windows-gnu` target for
@@ -56,7 +60,7 @@ archives to a GitHub release for the tag.
 | Path | What's there |
 |---|---|
 | `protocol/PROTOCOL.md` | Wire format, shared constants, movement, collision and round rules |
-| `server/` | Rust server: `sim` (world), `vehicle` (vehicle physics), `game` + `mode` (rounds), `map`, `server` (ENet + tick loop), `persist` + `rating` (SQLite), `admin` (web admin) |
+| `server/` | Rust server: `sim` (world), `vehicle` (vehicle physics), `game` + `mode` (rounds), `map`, `server` (ENet + tick loop), `persist` + `rating` (SQLite), `admin` (web admin), `bot` (bots, and `lansgibbing-bot` to run them on their own) |
 | `client/` | Godot project: `net/` (connection, codec, map, movement), `game/` (scene, prediction, interpolation), `tests/bot.gd`, `demo/` (the scripted demo) |
 | `client/maps_src/` | Map scenes for the Godot editor; `just export-map NAME` writes `maps/NAME.map` |
 | `maps/` | Map files the server loads |
@@ -168,13 +172,66 @@ ground under the car's centre. In a map scene, add one with Add Node >
 VehicleSpawner and turn it about Y to aim it; the editor draws the car's
 outline.
 
+## Bots
+
+Bots make up the numbers when there aren't enough people. While at least
+one person is playing, the server adds bots until there are 8 players
+(`--lobby`), and
+drops one each time a person joins. A person who joins a full game takes a
+bot's place. When the last person leaves, the bots leave too. `--lobby 0`
+turns them off.
+
+```
+just server --lobby 4 --bot-skill 6-10   # up to 4 players, bots of skill 6 to 10
+just bots --count 2 192.168.1.20:7777     # 2 more bots, from another machine
+```
+
+Each bot picks a name ending in "(bot)" and a random colour. Nobody else
+may use a name that ends that way. Bots have no rating and aren't saved:
+a round's record and the rating changes leave them out, so a game against
+bots doesn't move anyone's rating.
+
+Skill runs from 0 to 10. The server picks each bot's skill at random from
+`--bot-skill` (default 3-8) when it joins, and again at the start of every
+round, so a game mixes good bots and bad ones. One number, like
+`--bot-skill 10`, makes them all the same.
+
+| Skill | Plays like this |
+|---|---|
+| 0 | Stands still: target practice |
+| 1 | Walks about and never shoots |
+| 2 | Stands and shoots once it notices you, nearly a second later, and mostly misses |
+| 3 | Also hears shots, picks up better weapons and swaps between them |
+| 4 to 6 | Strafes, keeps its distance, hunts people it's heard or lost sight of, and won't blow itself up with a rocket. From 5 it leads rockets |
+| 7 to 9 | Hops about in fights and swaps off a sniper while it waits to fire again |
+| 10 | About as good as a person: reacts in a quarter of a second, and aims for the head |
+
+Aim gets better and faster all the way up, and so does how often a bot
+goes for the head. A bot turns toward its target as fast as its skill
+allows, and its aim wobbles by an amount it doesn't know about. It fires
+once it thinks it's on target, so the wobble decides whether it hits.
+
+Bots don't cheat. Each is a client like the game: it connects over ENet,
+gets the same messages, and sends one input per tick. It only sees people
+in front of it with nothing in the way. It finds its way around with a
+grid of standing spots worked out from the map, joined wherever the game's
+own movement rules can walk, step, drop or jump from one spot to the next,
+so it climbs ramps and stairs and jumps onto boxes. Bots don't drive cars.
+
+The server runs its bots on threads of their own: 7 bots cost about 4% of
+one core in a release build. `lansgibbing-bot` runs bots on their own,
+against any server; they play at the skill that server picks, and count
+toward its lobby like people do, so the server drops one of its own bots
+for each.
+
 ## Web admin
 
 The server runs a small web admin (axum, with htmx bundled into the binary) at
 `--admin`, default `127.0.0.1:7780`. `--no-admin` turns it off.
 
 - **Live** refreshes every second. It shows the map, round phase, time left and
-  every connected player with score, rating, ping and address. Its buttons kick
+  every connected player with score, rating, ping and address (or, for a
+  bot, its skill). Its buttons kick
   a player (their client shows "an admin kicked you") or end the round now,
   scored as if the time limit had run out, so it counts for ratings. **Ban**
   bans the player's name and IP address (the IP only if it isn't loopback,

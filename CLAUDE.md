@@ -9,12 +9,13 @@ LANsgibbing is a LAN-only multiplayer FPS: a Godot 4 client (`client/`) talks to
 ```
 just server [args]          # cargo run the server; `just server --help` lists options
 just client ADDR NAME       # Godot window that connects straight to a server
-just dev [N] [server args]  # local playtest: server on 127.0.0.1:7777 + N client windows (default 2)
+just dev [N] [server args]  # local playtest: server on 127.0.0.1:7777 + N client windows (default 2), bots fill to 8
+just bots [args]            # lansgibbing-bot: AI bots that join a server on their own; `just bots --help`
 just test                   # cargo test, then `just e2e`
-just e2e                    # Godot bots against throwaway servers on ports 7792-7799 (admin on 8796)
+just e2e                    # Godot bots against throwaway servers on ports 7791-7799 (admin on 8796)
 just export-map NAME        # client/maps_src/NAME.tscn -> maps/NAME.map
 just demo [OUT]             # off-screen recording of client/demo/demo.gd on maps/demo.map (default dist/demo.mp4)
-just release 1.2.3          # dist/1.2.3/: Linux tar.gz + Windows zip (client, server, maps)
+just release 1.2.3          # dist/1.2.3/: Linux tar.gz + Windows zip (client, server, lansgibbing-bot, maps)
 just export-templates       # once: verified Godot export templates for `just release`
 ```
 
@@ -28,9 +29,10 @@ cargo test --lib sim                    # one module's unit tests
 cargo test --test net bans              # integration tests matching "bans"
 cargo test --lib -- rating persist      # several filters go after --
 cargo clippy --all-targets              # kept warning-free
+cargo test --release --lib bot::tests::ladder -- --ignored --nocapture   # skill-vs-skill table for tuning bots
 ```
 
-A single Godot bot (needs a running server): `godot --headless --path client --script res://tests/bot.gd -- --server 127.0.0.1:7777 --name ada`. Its options are documented at the top of `client/tests/bot.gd`. Bots print PASS/FAIL and exit 0/1.
+"Bot" means two things. The Godot test bots (`client/tests/bot.gd`) are scripted e2e checks that join as people. The AI bots (`server/src/bot/`) play the game. A single Godot test bot (needs a running server): `godot --headless --path client --script res://tests/bot.gd -- --server 127.0.0.1:7777 --name ada`. Its options are documented at the top of `client/tests/bot.gd`. Bots print PASS/FAIL and exit 0/1.
 
 ## Toolchain constraints
 
@@ -42,7 +44,7 @@ The project tracks the latest stable Rust, locally (rustup `stable`) and in `rel
 
 **The protocol is mirrored by hand in three places.** `protocol/PROTOCOL.md` is the source of truth (wire format, constants, movement, collision, rounds, lag compensation). `server/src/protocol.rs` and `client/net/protocol.gd` mirror it. Change all three together and bump `PROTOCOL_VERSION` on any wire change.
 
-**Simulation is also mirrored for client prediction.** `server/src/sim.rs` (`step_player`, movement plus weapon swaps, cooldowns and firing) ↔ `client/net/movement.gd`, and `server/src/map.rs` (parse, `sweep_axis`, `walk_axis`, `snap_down`, `on_ground`, `raycast`, `fnv1a`) ↔ `client/net/map.gd`. Both use f32 and `COLLISION_EPS = 1e-4`. Prediction error is currently exactly 0 and the bots fail if it exceeds 1 mm, so any movement or collision change must land identically on both sides. The server skips players with no queued input entirely (not even gravity) so prediction stays exact.
+**Simulation is also mirrored for client prediction.** `server/src/sim.rs` (`step_player`, movement (`move_on_foot`, which AI bots also use) plus weapon swaps, cooldowns and firing) ↔ `client/net/movement.gd`, and `server/src/map.rs` (parse, `sweep_axis`, `walk_axis`, `snap_down`, `on_ground`, `raycast`, `fnv1a`) ↔ `client/net/map.gd`. Both use f32 and `COLLISION_EPS = 1e-4`. Prediction error is currently exactly 0 and the bots fail if it exceeds 1 mm, so any movement or collision change must land identically on both sides. The server skips players with no queued input entirely (not even gravity) so prediction stays exact.
 
 **Vehicles are not mirrored.** `server/src/vehicle.rs` (the `Vehicle` trait, `Car` physics) runs only on the server; clients interpolate vehicles from snapshots and don't predict a player inside one. Only the shapes (`VehicleStats` in protocol.rs ↔ `VEHICLES` in protocol.gd) and `vehicle::distance` ↔ `P.vehicle_distance` are shared. Prediction skips its error check for any input where either side had the player in a vehicle, so getting in and out (decided by the server, like pickups) doesn't count as a misprediction. Rockets aren't mirrored or in snapshots either: `RocketFired` carries the launch tick, origin and direction, and `main.gd` `_update_rockets` draws each one along that straight line until it reaches where `RocketExploded` put it.
 
@@ -53,6 +55,8 @@ The project tracks the latest stable Rust, locally (rustup `stable`) and in `rel
 - `persist.rs`: SQLite on its own thread. The tick loop sends `Job`s and polls `Reply`s, never blocking. Migrations are an append-only `MIGRATIONS` array tracked by `user_version`.
 - `admin.rs`: axum + vendored htmx (`server/admin/htmx.min.js`) on its own thread and tokio runtime. The tick loop publishes a `Status` through a watch channel and applies `Command`s at the start of a tick, replying via oneshot after republishing status. Database pages open their own read-only connections (WAL). HTML is built with `format!` and the `esc`/`url_part` helpers; POSTs require the `HX-Request` header. The new-round form lists `--maps`; the admin thread loads and parses the chosen file, so `Action::NewRound` carries a ready `Map`.
 - `rating.rs`: free-for-all Elo (start 1000, K = 32).
+
+**AI bots** (`server/src/bot/`) are ENet clients, not part of the sim: they say Hello with the bot flag, get the same messages as the game, and send one input per snapshot. `server.rs` starts its own on threads (`bot::spawn`, one UDP socket each, recognised by that socket's address) to keep `--lobby` players while any person is in, drops them for people, and sends every bot (its own or `lansgibbing-bot`'s) a `BotSkill` on joining and each round. Bots are left out of `persist` (no Join, no rows in round records). `nav.rs` builds a grid of standing spots per map and finds edges by running `sim::move_on_foot` between them, so it follows any movement or collision change; `NavCache` builds each map's once on its own thread. `brain.rs` turns messages into inputs; `Skill::new` holds every per-level number. `bot/tests.rs` plays bots against each other in a `Game` with no network, using `server::event_msg` to build the same messages.
 
 **Client:** `net/net.gd` is the `Net` autoload (connection, decode, signals). `game/main.gd` builds the scene, HUD and scoreboard and drives `game/prediction.gd` (replays unacked inputs on each snapshot) and `game/interpolation.gd` (remote players 2 ticks behind; its `render_tick` is sent with each input for lag compensation).
 
@@ -66,4 +70,6 @@ The project tracks the latest stable Rust, locally (rustup `stable`) and in `rel
 - In GDScript, don't use `:=` on the result of an untyped function (e.g. `_get_str`); Godot can't infer the type.
 - Integration tests (`server/tests/net.rs`) start real servers on `127.0.0.1:0` and drive them with rusty_enet clients and a raw HTTP helper. Bans never record loopback IPs, so tests only exercise name bans.
 - The default server run creates `data/lansgibbing.db` (gitignored); use `--no-db` for throwaway runs.
+- The server binary defaults to `--lobby 8`, so anything that runs it with Godot test bots as players (every e2e server, `just demo`) passes `--lobby 0`, or AI bots join and shoot them. `Server::bind` starts with no bots, so integration tests opt in with `set_bots`.
+- Names ending in `(bot)` (ASCII case-insensitive) are for AI bots only; the server rejects a person's Hello with one, and a bot's without.
 - `client/demo/demo.gd` extends `game/main.gd` and sets its `_yaw`, `_pitch`, `_fov` and `_camera` directly, so renaming main.gd's members can break `just demo`, which no test runs.

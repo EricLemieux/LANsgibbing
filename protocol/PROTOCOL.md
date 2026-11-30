@@ -1,6 +1,6 @@
 # LANsgibbing wire protocol
 
-Version **13**. This file is the source of truth. `server/src/protocol.rs` and
+Version **14**. This file is the source of truth. `server/src/protocol.rs` and
 `client/net/protocol.gd` mirror it by hand, so change all three together and
 bump `PROTOCOL_VERSION` when the wire format changes.
 
@@ -33,7 +33,7 @@ packet it can't decode.
 
 | Name | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 13 | |
+| `PROTOCOL_VERSION` | 14 | |
 | `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
@@ -63,6 +63,8 @@ packet it can't decode.
 | `ROCKET_LIFETIME_TICKS` | 150 | Server ticks a rocket flies before blowing up on its own (5 s) |
 | `SPLASH_RADIUS` | 3.5 | m; a rocket's blast hurts what's this close |
 | `HELLO_TIMEOUT_MS` | 5000 | Server drops connections that don't say `Hello` in time |
+| `BOT_SUFFIX` | `(bot)` | Every bot's name ends with this, and nobody else's may (see Bots) |
+| `MAX_BOT_SKILL` | 10 | Bot skill runs from 0 to this |
 
 ## Weapons
 
@@ -476,11 +478,34 @@ everyone `MapData`, even for the same map, and then on that tick `Spawned`
 for every player, `MatchState`, `Scoreboard` and `Pickups`. Clients rebuild
 the world from the new `MapData` as they do on joining.
 
+## Bots
+
+Bots are clients like any other: they connect over ENet, get the same
+messages, and send one `Input` per tick. They set the bot flag in `Hello`,
+and their names end with `BOT_SUFFIX`, ignoring ASCII case, as nobody
+else's may. The server rejects a `Hello` that breaks that rule with
+`Reject(BadName)`.
+
+The server picks each bot's skill, from 0 to `MAX_BOT_SKILL`, at random
+in its range (`--bot-skill`, default 3 to 8). It tells the bot in
+`BotSkill` straight after `Welcome`, and picks again for every bot at the
+start of every round, with a `BotSkill` on the tick the round starts.
+Skill 0 stands still, 1 walks about without shooting, and 10 is about as
+good as a person.
+
+The server also starts bots of its own (`--lobby`, default 8): while at
+least one player who isn't a bot is in the game, it adds bots until there
+are that many players, counting bots that joined by themselves, and
+drops one of its own whenever someone else joins. A player joining a full
+game takes a bot's place. When the last player who isn't a bot leaves, the
+server's bots leave too. Bots have no rating and aren't saved: a round's
+record leaves them out, and has no winner if a bot won.
+
 ## Client → server
 
 | ID | Name | Ch | Fields |
 |---|---|---|---|
-| 0x01 | `Hello` | 1 | `u16 version`, `str name`, `u32 colour` |
+| 0x01 | `Hello` | 1 | `u16 version`, `str name`, `u32 colour`, `u8 flags` (bit 0: bot) |
 | 0x10 | `Input` | 0 | `u32 seq`, `f32 move_x`, `f32 move_y`, `f32 yaw`, `f32 pitch`, `u8 buttons`, `u32 view_tick`, `u8 view_frac` |
 
 `Hello` must be the first message. The server answers with `Welcome` or
@@ -492,7 +517,9 @@ name. With no choice it starts the player on a default (a fixed palette
 indexed by player ID), then switches to the saved colour, if there is one,
 with `PlayerColour` once the database answers. The server reads a `Hello`
 that ends after the name (as from clients before version 7) as "no
-choice", so those clients get `Reject(VersionMismatch)`.
+choice", and one that ends after the colour (before version 14) as flags
+0, so those clients get `Reject(VersionMismatch)`. `flags` bit 0 says the
+client is a bot (see Bots).
 
 The client sends one `Input` per client tick, with `seq` starting at 1 and
 going up by 1 each time. The server queues them per player and simulates one
@@ -530,6 +557,7 @@ after a frame hitch, stays well inside the allowance.
 | 0x0E | `VehicleDestroyed` | 1 | `u8 vehicle`, `f32×3 pos` |
 | 0x0F | `RocketFired` | 1 | `u16 rocket`, `u8 shooter`, `u32 tick`, `f32×3 origin`, `f32×3 dir` |
 | 0x11 | `RocketExploded` | 1 | `u16 rocket`, `f32×3 pos`, `u8 hit` (1 if the blast reached a player other than the shooter) |
+| 0x12 | `BotSkill` | 1 | `u8 skill` (only to bots; see Bots) |
 | 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`) |
 
 Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand.
@@ -558,9 +586,11 @@ later tick (see Rockets) without it being in snapshots.
 they appear in the map text. A client drops one whose count doesn't match
 its own parse of the map.
 
-`Reject` reasons: 1 version mismatch, 2 server full, 3 bad name, 4 protocol
-error, 5 name taken (someone in the game has the same name, ignoring ASCII
-case), 6 kicked by an admin, 7 banned. The server disconnects the peer right
+`Reject` reasons: 1 version mismatch, 2 server full, 3 bad name (empty,
+over `MAX_NAME_BYTES`, a space at either end, control characters, or
+against the rule for bots' names in Bots), 4 protocol error, 5 name taken
+(someone in the game has the same name, ignoring ASCII case), 6 kicked by
+an admin, 7 banned. The server disconnects the peer right
 after sending it. `Kicked`, `Banned` (an admin banned a connected player)
 and `ProtocolError` (flooding) can also arrive after `Welcome`; the server
 then sends `PlayerLeft` for that player to everyone else.
@@ -572,10 +602,11 @@ The server checks bans on `Hello`.
 It's 0 while the server is still looking it up, or when the server runs
 without a database. It changes at the end of each round.
 
-After `Welcome`, the server sends `MapData`, `MatchState`, `Pickups`, then
-`PlayerJoined` for every player already in the game, including the new
-player. It broadcasts the new player's `PlayerJoined` to the others. On the
-next tick everyone gets the new player's `Spawned` and a `Scoreboard`.
+After `Welcome` (and to a bot, `BotSkill`), the server sends `MapData`,
+`MatchState`, `Pickups`, then `PlayerJoined` for every player already in
+the game, including the new player. It broadcasts the new player's
+`PlayerJoined` to the others. On the next tick everyone gets the new
+player's `Spawned` and a `Scoreboard`.
 `PlayerLeft` goes to everyone when a player disconnects. `PlayerColour` goes
 to everyone when a player's colour changes after `PlayerJoined`. `Pickups`
 goes to everyone at the end of any tick in which a weapon was picked up or

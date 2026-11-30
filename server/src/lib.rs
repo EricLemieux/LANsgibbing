@@ -6,12 +6,14 @@ pub const VERSION: &str = match option_env!("VERSION") {
 };
 
 pub mod admin;
+pub mod bot;
 pub mod game;
 pub mod map;
 pub mod mode;
 pub mod persist;
 pub mod protocol;
 pub mod rating;
+pub mod rng;
 pub mod server;
 pub mod sim;
 pub mod vehicle;

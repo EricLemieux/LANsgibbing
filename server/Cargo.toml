@@ -2,6 +2,8 @@
 name = "lansgibbing-server"
 version = "0.1.0"
 edition = "2024"
+# `cargo run` runs the server; `--bin lansgibbing-bot` runs bots on their own.
+default-run = "lansgibbing-server"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

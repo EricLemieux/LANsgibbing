@@ -1,0 +1,933 @@
+//! A bot's mind. It learns about the game only from the server's messages,
+//! as a client does, and sees only what's in front of it with nothing in
+//! the way. Once a tick it decides an input: where to walk, where to look,
+//! and when to shoot, swap weapons or pick one up. How well it does all that
+//! is its skill, from 0 (stands still) through 1 (walks about) to 10 (about
+//! as good as a person).
+//!
+//! Aim works like a hand on a mouse. The bot turns toward where it means to
+//! look, as fast as its skill allows, and its view wobbles around that by an
+//! amount it doesn't know about. It fires once it believes it's on target, so
+//! the wobble decides whether the shot hits.
+
+use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
+
+use super::nav::{flat_dist, Nav};
+use crate::map::{add, dot, len, scale, sub, Map, Vec3};
+use crate::protocol::{
+    EntityState, Input, ServerMsg, VehicleState, Weapon, BODY_HALF_WIDTH, BTN_FIRE, BTN_INTERACT, BTN_JUMP, BTN_SWAP,
+    EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT,
+    ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH, WEAPON_RANGE,
+};
+use crate::rng::Rng;
+use crate::sim::{aim_dir, move_on_foot};
+use crate::vehicle;
+
+const DT: f32 = 1.0 / TICK_RATE as f32;
+const STEP: f32 = MOVE_SPEED * DT;
+const SECOND: u32 = TICK_RATE as u32;
+/// A bot keeps after a target this long after losing sight of it.
+const LOSE_TICKS: u32 = SECOND;
+/// It remembers a noise, or being shot at, this long.
+const ALERT_TICKS: u32 = 4 * SECOND;
+/// Anyone this close is noticed whichever way the bot faces (m).
+const FEEL: f32 = 2.0;
+/// The aim's wobble drifts back toward nothing over about this long (s).
+const WOBBLE_TIME: f32 = 0.3;
+/// Close enough to a waypoint to head for the next (m).
+const ARRIVE: f32 = 0.35;
+/// Ticks without getting closer to the next waypoint before trying again.
+const STUCK_TICKS: u32 = SECOND;
+/// Goals are dropped after this long, reached or not.
+const WANDER_TICKS: u32 = 20 * SECOND;
+const PICKUP_TICKS: u32 = 15 * SECOND;
+const HUNT_TICKS: u32 = 10 * SECOND;
+/// Weapons further than this aren't worth the walk (m).
+const PICKUP_RANGE: f32 = 30.0;
+
+/// What a skill level means in practice.
+#[derive(Debug, Clone, Copy)]
+pub struct Skill {
+    pub level: u8,
+    /// Walks about (1 and up).
+    moves: bool,
+    /// Shoots people (2 and up).
+    fights: bool,
+    /// Ticks from someone coming into view to going for them.
+    reaction: u32,
+    /// In a fight: the fastest it turns (rad/s), the share of the way to
+    /// its mark it turns each tick, and the share of a moving target's
+    /// sweep across its view it follows without thinking.
+    turn: f32,
+    snap: f32,
+    track: f32,
+    /// How fast it turns just looking about (rad/s).
+    look: f32,
+    /// Spread of the aim's wobble (rad).
+    wobble: f32,
+    /// It fires once it thinks its aim is within this many times the
+    /// radius of what it's aiming at.
+    tolerance: f32,
+    /// Chance of aiming at a new target's head rather than their body.
+    head: f32,
+    /// Fewest ticks between clicks of a pistol or sniper.
+    click: u32,
+    /// Half the angle it sees across (rad).
+    fov: f32,
+    /// Hears shots this close (m); 0 for not at all.
+    hearing: f32,
+    /// Share of a fight spent strafing.
+    strafe: f32,
+    /// Jumps about in a fight.
+    hops: bool,
+    /// Goes for better weapons, and swaps to suit the range.
+    arms: bool,
+    /// Share of a target's movement it leads rockets by.
+    lead: f32,
+    /// Keeps clear of its own rocket blasts, keeps its distance, and goes
+    /// looking for people it's lost sight of or heard.
+    canny: bool,
+}
+
+impl Skill {
+    pub fn new(level: u8) -> Self {
+        let level = level.min(MAX_BOT_SKILL);
+        // 0 at level 2, the first that fights, up to 1 at the top.
+        let t = ((level as f32 - 2.0) / (MAX_BOT_SKILL as f32 - 2.0)).clamp(0.0, 1.0);
+        let lerp = |a: f32, b: f32| a + (b - a) * t;
+        Skill {
+            level,
+            moves: level >= 1,
+            fights: level >= 2,
+            reaction: (lerp(0.9, 0.25) * TICK_RATE as f32).round() as u32,
+            turn: lerp(3.0, 14.0),
+            snap: lerp(0.2, 0.6),
+            track: lerp(0.0, 0.9),
+            look: lerp(2.5, 6.0),
+            // Geometric, so the middle levels are already fair shots.
+            wobble: 0.09 * (0.015f32 / 0.09).powf(t),
+            tolerance: lerp(2.5, 0.7),
+            head: t * t,
+            click: lerp(10.0, 4.0).round() as u32,
+            fov: lerp(50.0, 75.0).to_radians(),
+            hearing: if level >= 3 { lerp(15.0, 45.0) } else { 0.0 },
+            strafe: if level >= 4 { lerp(0.4, 0.95) } else { 0.0 },
+            hops: level >= 7,
+            arms: level >= 3,
+            lead: if level >= 5 { t } else { 0.0 },
+            canny: level >= 4,
+        }
+    }
+}
+
+/// Another player as the bot knows them.
+struct Seen {
+    now: EntityState,
+    /// From the last two snapshots (m/s).
+    vel: Vec3,
+    /// When they came into view, while they're in it.
+    in_view_since: Option<u32>,
+    /// When they were last in view, and where.
+    last_seen: Option<(u32, Vec3)>,
+}
+
+/// Something to look at: where a shot came from, or a noise.
+#[derive(Debug, Clone, Copy)]
+struct Alert {
+    pos: Vec3,
+    tick: u32,
+    /// The shot was at us.
+    shot: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Why {
+    Wander,
+    /// The weapon at this spawner.
+    Pickup(usize),
+    /// Someone seen or heard there.
+    Hunt,
+}
+
+/// Where the bot is walking to, and why.
+#[derive(Debug, Clone, Copy)]
+struct Goal {
+    node: u32,
+    until: u32,
+    why: Why,
+}
+
+/// The way to the goal, as nav nodes.
+#[derive(Default)]
+struct Route {
+    goal: Option<u32>,
+    nodes: Vec<u32>,
+    /// The node being walked to.
+    next: usize,
+    /// The nearest it's been to that node, and when it got there.
+    best: f32,
+    progress: u32,
+    /// When it last walked this route. Anything else it did since, like
+    /// fighting, moved it off.
+    walked: u32,
+}
+
+pub struct Brain {
+    id: u8,
+    skill: Skill,
+    rng: Rng,
+    map: Option<Arc<Map>>,
+    nav: Option<Arc<Nav>>,
+    /// The newest snapshot's tick.
+    tick: u32,
+    players: [Option<Seen>; MAX_PLAYERS],
+    vehicles: Vec<VehicleState>,
+    pickups: Vec<Option<Weapon>>,
+    /// Where it means to look (yaw, pitch), and the wobble on top.
+    aim: [f32; 2],
+    wobble: [f32; 2],
+    /// This tick's wobble, as a multiple of the skill's.
+    shake: f32,
+    target: Option<u8>,
+    /// Aiming at the target's head rather than their body.
+    head: bool,
+    /// Where it last meant to look at the target, to follow them across.
+    last_mark: Option<(u8, [f32; 2])>,
+    alert: Option<Alert>,
+    goal: Option<Goal>,
+    route: Route,
+    /// Times in a row it got stuck on the way to the goal.
+    stuck: u32,
+    /// -1, 0 or 1: strafing left, standing or strafing right, until the
+    /// tick after.
+    strafe: f32,
+    strafe_until: u32,
+    /// What it sent last tick.
+    buttons: u8,
+    last_click: u32,
+    last_swap: u32,
+}
+
+impl Brain {
+    pub fn new(id: u8, level: u8, seed: u64) -> Self {
+        Self {
+            id,
+            skill: Skill::new(level),
+            rng: Rng::new(seed),
+            map: None,
+            nav: None,
+            tick: 0,
+            players: Default::default(),
+            vehicles: Vec::new(),
+            pickups: Vec::new(),
+            aim: [0.0; 2],
+            wobble: [0.0; 2],
+            shake: 1.0,
+            target: None,
+            head: false,
+            last_mark: None,
+            alert: None,
+            goal: None,
+            route: Route::default(),
+            stuck: 0,
+            strafe: 0.0,
+            strafe_until: 0,
+            buttons: 0,
+            last_click: 0,
+            last_swap: 0,
+        }
+    }
+
+    pub fn skill(&self) -> u8 {
+        self.skill.level
+    }
+
+    pub fn set_skill(&mut self, level: u8) {
+        self.skill = Skill::new(level);
+    }
+
+    /// A new map. Until `set_nav` the bot can look and shoot but not walk.
+    pub fn set_map(&mut self, map: Arc<Map>) {
+        self.map = Some(map);
+        self.nav = None;
+        self.forget_plans();
+    }
+
+    pub fn set_nav(&mut self, nav: Arc<Nav>) {
+        self.nav = Some(nav);
+        self.forget_plans();
+    }
+
+    pub fn has_nav(&self) -> bool {
+        self.nav.is_some()
+    }
+
+    /// Takes in a message from the server.
+    pub fn handle(&mut self, msg: &ServerMsg) {
+        match msg {
+            ServerMsg::Snapshot { tick, entities, vehicles, .. } => self.on_snapshot(*tick, entities, vehicles),
+            ServerMsg::Spawned { player_id, yaw, .. } if *player_id == self.id => {
+                self.aim = [*yaw, 0.0];
+                self.forget_fight();
+                self.forget_plans();
+            }
+            ServerMsg::Killed { victim, .. } => {
+                if *victim == self.id {
+                    self.forget_fight();
+                    self.forget_plans();
+                } else if self.target == Some(*victim) {
+                    self.target = None;
+                }
+            }
+            ServerMsg::ShotFired { shooter, origin, end, hit, .. } if *shooter != self.id => {
+                if *hit == Some(self.id) {
+                    self.alert = Some(Alert { pos: *origin, tick: self.tick, shot: true });
+                } else if self.hears(*origin) || self.near_line(*origin, *end) {
+                    self.notice(*origin);
+                }
+            }
+            ServerMsg::RocketFired { shooter, origin, .. } if *shooter != self.id && self.hears(*origin) => {
+                self.notice(*origin);
+            }
+            ServerMsg::Pickups(p) => self.pickups = p.clone(),
+            ServerMsg::PlayerLeft { player_id } => {
+                self.players[*player_id as usize] = None;
+                if self.target == Some(*player_id) {
+                    self.target = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The input for the next tick. The caller sets `seq`.
+    pub fn think(&mut self) -> Input {
+        let Some(me) = self.me() else { return self.output([0.0; 2], 0) };
+        if !me.alive || !self.skill.moves || self.map.is_none() {
+            self.target = None;
+            return self.output([0.0; 2], 0);
+        }
+        if me.vehicle.is_some() {
+            // Bots never mean to get into a car, so get out.
+            let b = self.press(BTN_INTERACT);
+            return self.output([0.0; 2], b);
+        }
+        let map = self.map.clone().unwrap();
+        self.perceive(&me, &map);
+        let target = if self.skill.fights { self.choose_target(&me) } else { None };
+        if self.alert.is_some_and(|a| self.tick.wrapping_sub(a.tick) > ALERT_TICKS) {
+            self.alert = None;
+        }
+        let fighting = target.and_then(|t| self.visible(t));
+
+        let (walk, jump) = self.steer(&me, &map, fighting);
+        let mut buttons = if jump { BTN_JUMP } else { 0 };
+        buttons |= self.handle_weapons(&me, &map, fighting.map(|pos| flat_dist(pos, me.pos)));
+        // Shots leave from where this input puts our eye.
+        let next = move_on_foot(&map, me.pos, me.vel_y, 0.0, walk[0], -walk[1], jump).0;
+        let eye = add(next, [0.0, EYE_HEIGHT, 0.0]);
+        match target {
+            Some(t) => {
+                // Swapping and firing on one input would fire the new weapon
+                // with the old one's aim.
+                if self.aim_at(&me, &map, eye, t) && buttons & BTN_SWAP == 0 {
+                    buttons |= self.trigger(&me);
+                }
+            }
+            None => self.look_around(eye, walk),
+        }
+        self.output(walk, buttons)
+    }
+
+    fn me(&self) -> Option<EntityState> {
+        self.players[self.id as usize].as_ref().map(|s| s.now)
+    }
+
+    /// Where a player is now, if the bot can see them.
+    fn visible(&self, id: u8) -> Option<Vec3> {
+        let s = self.players[id as usize].as_ref()?;
+        s.in_view_since.map(|_| s.now.pos)
+    }
+
+    fn on_snapshot(&mut self, tick: u32, entities: &[EntityState], vehicles: &[VehicleState]) {
+        // Snapshots are unreliable, so an old one can come late.
+        if tick <= self.tick {
+            return;
+        }
+        let gap = tick - self.tick;
+        let mut present = [false; MAX_PLAYERS];
+        for e in entities {
+            let id = e.player_id as usize;
+            present[id] = true;
+            match &mut self.players[id] {
+                Some(s) => {
+                    let moved = s.now.alive && e.alive && gap <= 3;
+                    s.vel = if moved { scale(sub(e.pos, s.now.pos), TICK_RATE as f32 / gap as f32) } else { [0.0; 3] };
+                    s.now = *e;
+                }
+                slot => *slot = Some(Seen { now: *e, vel: [0.0; 3], in_view_since: None, last_seen: None }),
+            }
+        }
+        for (id, slot) in self.players.iter_mut().enumerate() {
+            if !present[id] {
+                *slot = None;
+            }
+        }
+        self.vehicles = vehicles.to_vec();
+        self.tick = tick;
+    }
+
+    fn forget_fight(&mut self) {
+        self.target = None;
+        self.alert = None;
+        self.last_mark = None;
+    }
+
+    fn forget_plans(&mut self) {
+        self.goal = None;
+        self.route = Route::default();
+        self.stuck = 0;
+    }
+
+    fn hears(&self, at: Vec3) -> bool {
+        self.me().is_some_and(|me| me.alive && len(sub(at, me.pos)) < self.skill.hearing)
+    }
+
+    /// A shot that passed within a couple of metres of us, which anyone
+    /// would notice.
+    fn near_line(&self, from: Vec3, to: Vec3) -> bool {
+        let Some(me) = self.me().filter(|me| me.alive) else { return false };
+        let chest = add(me.pos, [0.0, 1.0, 0.0]);
+        let line = sub(to, from);
+        let t = (dot(sub(chest, from), line) / dot(line, line).max(1e-6)).clamp(0.0, 1.0);
+        len(sub(chest, add(from, scale(line, t)))) < FEEL
+    }
+
+    /// Notes a noise to look at, unless something more pressing is on.
+    fn notice(&mut self, pos: Vec3) {
+        if self.alert.is_none_or(|a| !a.shot) {
+            self.alert = Some(Alert { pos, tick: self.tick, shot: false });
+        }
+    }
+
+    /// Who's in view: in front, or very close, with nothing in the way of
+    /// their head or chest.
+    fn perceive(&mut self, me: &EntityState, map: &Map) {
+        let eye = add(me.pos, [0.0, EYE_HEIGHT, 0.0]);
+        let [yaw, pitch] = self.view();
+        let view = aim_dir(yaw, pitch);
+        let (tick, fov, me_id) = (self.tick, self.skill.fov, self.id as usize);
+        for (id, slot) in self.players.iter_mut().enumerate() {
+            let Some(s) = slot.as_mut().filter(|_| id != me_id) else { continue };
+            let seen = s.now.alive && s.now.vehicle.is_none() && sees(map, eye, view, fov, s.now.pos);
+            if seen {
+                s.in_view_since.get_or_insert(tick);
+                s.last_seen = Some((tick, s.now.pos));
+            } else {
+                s.in_view_since = None;
+            }
+        }
+    }
+
+    /// Keeps after the current target while it's in view or only just
+    /// lost, or else takes the nearest player it's had time to react to.
+    fn choose_target(&mut self, me: &EntityState) -> Option<u8> {
+        let tick = self.tick;
+        if let Some(t) = self.target {
+            let s = self.players[t as usize].as_ref();
+            let alive = s.is_some_and(|s| s.now.alive && s.now.vehicle.is_none());
+            let last_seen = s.and_then(|s| s.last_seen);
+            if !alive || last_seen.is_none_or(|(at, _)| tick.wrapping_sub(at) > LOSE_TICKS) {
+                self.target = None;
+                // Go and look where they were.
+                if let Some((_, pos)) = last_seen.filter(|_| alive && self.skill.canny) {
+                    self.notice(add(pos, [0.0, EYE_HEIGHT, 0.0]));
+                }
+            }
+        }
+        if self.target.is_some_and(|t| self.visible(t).is_some()) {
+            return self.target;
+        }
+        let reaction = self.skill.reaction;
+        let ready = self
+            .players
+            .iter()
+            .enumerate()
+            .filter(|&(id, _)| id != self.id as usize)
+            .filter_map(|(id, s)| {
+                let s = s.as_ref()?;
+                (tick.wrapping_sub(s.in_view_since?) >= reaction).then(|| (len(sub(s.now.pos, me.pos)), id as u8))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, id)) = ready
+            && self.target != Some(id)
+        {
+            self.target = Some(id);
+            self.head = self.rng.chance(self.skill.head);
+        }
+        self.target
+    }
+
+    /// Turns toward target `t` and says whether to shoot: the bot believes
+    /// its aim is on them, it can see them, and the shot won't hurt it.
+    fn aim_at(&mut self, me: &EntityState, map: &Map, eye: Vec3, t: u8) -> bool {
+        let Some(s) = self.players[t as usize].as_ref() else { return false };
+        let in_view = s.in_view_since.is_some();
+        let pos = if in_view { s.now.pos } else { s.last_seen.map_or(s.now.pos, |(_, p)| p) };
+        let (vel, grounded) = (s.vel, s.now.vel_y == 0.0);
+        let weapon = me.weapons[me.active_slot as usize];
+        let rocket = weapon.is_some_and(|w| w.stats().rocket);
+        let dist = len(sub(add(pos, [0.0, 1.0, 0.0]), eye)).max(0.5);
+        let marks = if rocket {
+            // Rockets aren't lag compensated and take a while to get there,
+            // so lead the target. At their feet the blast gets them even on
+            // a near miss.
+            let lead = self.skill.lead * (dist / ROCKET_SPEED + DT);
+            let ahead = add(pos, scale(vel, lead));
+            let feet = if self.skill.canny && grounded { 0.15 } else { 1.0 };
+            [([ahead[0], ahead[1].max(0.0) + feet, ahead[2]], 1.0), (add(ahead, [0.0, 1.0, 0.0]), 1.0)]
+        } else {
+            let head = (add(pos, [0.0, PLAYER_HEIGHT - HEAD_RADIUS, 0.0]), HEAD_RADIUS);
+            let chest = (add(pos, [0.0, 1.0, 0.0]), BODY_HALF_WIDTH);
+            if self.head { [head, chest] } else { [chest, head] }
+        };
+        // Whichever of the two isn't behind cover.
+        let open = |m: Vec3| {
+            let d = sub(m, eye);
+            let l = len(d);
+            l < 1e-3 || map.raycast(eye, scale(d, 1.0 / l), l) >= l - 0.05
+        };
+        let (mark, radius) = marks.into_iter().find(|&(m, _)| open(m)).unwrap_or(marks[0]);
+        let d = sub(mark, eye);
+        let want = [yaw_of(d), pitch_of(d)];
+        // Follow a target sweeping across the view, as a hand does.
+        if let Some((id, last)) = self.last_mark
+            && id == t
+        {
+            self.aim[0] += wrap(want[0] - last[0]) * self.skill.track;
+            self.aim[1] += (want[1] - last[1]) * self.skill.track;
+        }
+        self.last_mark = Some((t, want));
+        self.turn(want, self.skill.turn, self.skill.snap);
+        // Fast-moving targets are harder to stay on.
+        let across = len(sub(vel, scale(d, dot(vel, d) / dot(d, d).max(1e-6))));
+        self.shake = 1.0 + 2.0 * across / dist;
+
+        let off = wrap(want[0] - self.aim[0]).hypot(want[1] - self.aim[1]);
+        let sure = off <= radius / dist * self.skill.tolerance;
+        let safe = !(rocket && self.skill.canny && dist < SPLASH_RADIUS + 1.0);
+        in_view && sure && safe && open(mark) && weapon.is_some()
+    }
+
+    /// Fire for this input: held for automatic weapons, or a click when
+    /// the weapon's ready and it isn't too soon after the last.
+    fn trigger(&mut self, me: &EntityState) -> u8 {
+        let slot = me.active_slot as usize;
+        let Some(w) = me.weapons[slot] else { return 0 };
+        if w.stats().automatic {
+            return BTN_FIRE;
+        }
+        // The server counts the cooldown down before firing.
+        let ready = me.cooldowns[slot] <= 1;
+        if ready && self.buttons & BTN_FIRE == 0 && self.tick.wrapping_sub(self.last_click) >= self.skill.click {
+            self.last_click = self.tick;
+            return BTN_FIRE;
+        }
+        0
+    }
+
+    /// With nobody to shoot, look toward trouble, or where it's walking.
+    fn look_around(&mut self, eye: Vec3, walk: [f32; 2]) {
+        self.last_mark = None;
+        if let Some(a) = self.alert {
+            let d = sub(a.pos, eye);
+            let rate = if a.shot { self.skill.turn } else { self.skill.look };
+            self.turn([yaw_of(d), pitch_of(d)], rate, 0.3);
+        } else if walk[0].hypot(walk[1]) > 0.1 {
+            self.turn([yaw_of([walk[0], 0.0, walk[1]]), 0.0], self.skill.look, 0.2);
+        }
+    }
+
+    /// Turns the aim toward `want`: `snap` of the way, at most `rate`.
+    fn turn(&mut self, want: [f32; 2], rate: f32, snap: f32) {
+        let dy = wrap(want[0] - self.aim[0]);
+        let dp = want[1] - self.aim[1];
+        let off = dy.hypot(dp);
+        if off < 1e-6 {
+            return;
+        }
+        let k = (off * snap).min(rate * DT) / off;
+        self.aim = [wrap(self.aim[0] + dy * k), (self.aim[1] + dp * k).clamp(-MAX_PITCH, MAX_PITCH)];
+    }
+
+    /// Where to walk this tick, as a world X/Z direction up to 1 long, and
+    /// whether to jump. `fighting` is where the target is, while in view.
+    fn steer(&mut self, me: &EntityState, map: &Map, fighting: Option<Vec3>) -> ([f32; 2], bool) {
+        let Some(nav) = self.nav.clone() else { return ([0.0; 2], false) };
+        if let Some(enemy) = fighting {
+            return self.dodge(me, map, &nav, enemy);
+        }
+        self.pick_goal(me, &nav);
+        let Some(goal) = self.goal else { return ([0.0; 2], false) };
+        if let Some(m) = self.follow(me, map, &nav, goal.node) {
+            return m;
+        }
+        // There, or there's no way there. Beside a weapon, wait for the
+        // pickup; after a noise, it's been looked into.
+        match goal.why {
+            Why::Pickup(i) if map.weapons.get(i).is_some_and(|w| len(sub(w.pos, me.pos)) <= PICKUP_RADIUS) => {}
+            Why::Hunt => (self.goal, self.alert) = (None, None),
+            _ => self.goal = None,
+        }
+        ([0.0; 2], false)
+    }
+
+    /// Moving in a fight. The lower levels stand and shoot. Better bots
+    /// close in or back off to suit their weapon, strafe, and hop.
+    fn dodge(&mut self, me: &EntityState, map: &Map, nav: &Nav, enemy: Vec3) -> ([f32; 2], bool) {
+        if !self.skill.canny {
+            return ([0.0; 2], false);
+        }
+        let (dx, dz) = (enemy[0] - me.pos[0], enemy[2] - me.pos[2]);
+        let dist = dx.hypot(dz).max(1e-3);
+        let dir = [dx / dist, dz / dist];
+        let range = match me.weapons[me.active_slot as usize] {
+            Some(Weapon::Sniper) => 25.0,
+            Some(Weapon::Rocket) => 12.0,
+            Some(Weapon::Rifle) => 12.0,
+            _ => 9.0,
+        };
+        let mut walk = [0.0; 2];
+        if dist > range + 5.0 {
+            if let Some((m, _)) = nav.nearest(enemy).and_then(|node| self.follow(me, map, nav, node)) {
+                walk = m;
+            }
+        } else if dist < range - 4.0 && clear_ahead(map, me, [-dir[0], -dir[1]]) {
+            walk = [-dir[0], -dir[1]];
+        }
+        if self.tick >= self.strafe_until {
+            self.strafe = match self.rng.chance(self.skill.strafe) {
+                true if self.rng.chance(0.5) => 1.0,
+                true => -1.0,
+                false => 0.0,
+            };
+            self.strafe_until = self.tick + self.rng.range(9, 30);
+        }
+        if self.strafe != 0.0 {
+            let side = [-dir[1] * self.strafe, dir[0] * self.strafe];
+            if clear_ahead(map, me, side) {
+                walk = [walk[0] + side[0], walk[1] + side[1]];
+            } else {
+                self.strafe = -self.strafe;
+            }
+        }
+        let l = walk[0].hypot(walk[1]);
+        if l > 1.0 {
+            walk = [walk[0] / l, walk[1] / l];
+        }
+        let hop = self.skill.hops && me.vel_y == 0.0 && self.rng.chance(0.03);
+        (walk, hop)
+    }
+
+    /// Settles what to do outside a fight. Going after someone it's heard
+    /// or lost, or a better weapon, beats wandering about.
+    fn pick_goal(&mut self, me: &EntityState, nav: &Nav) {
+        let tick = self.tick;
+        if let Some(g) = self.goal {
+            let gone = matches!(g.why, Why::Pickup(i) if self.pickup_gain(me, i) <= 0.0);
+            if tick >= g.until || gone || self.stuck >= 3 {
+                self.goal = None;
+                self.stuck = 0;
+            }
+        }
+        if self.goal.is_some_and(|g| g.why != Why::Wander) {
+            return;
+        }
+        let chase = self.alert.filter(|a| self.skill.fights && (a.shot || self.skill.canny));
+        let new = if let Some(node) = chase.and_then(|a| nav.nearest(a.pos)) {
+            Some(Goal { node, until: tick + HUNT_TICKS, why: Why::Hunt })
+        } else if let Some((i, node)) = self.best_pickup(me, nav) {
+            Some(Goal { node, until: tick + PICKUP_TICKS, why: Why::Pickup(i) })
+        } else {
+            None
+        };
+        if new.is_some() {
+            self.goal = new;
+        } else if self.goal.is_none() {
+            self.goal = self.wander(me, nav).map(|node| Goal { node, until: tick + WANDER_TICKS, why: Why::Wander });
+        }
+    }
+
+    /// Somewhere to wander to: a weapon spawner now and then, since that's
+    /// where people go, or else any spot a fair way off.
+    fn wander(&mut self, me: &EntityState, nav: &Nav) -> Option<u32> {
+        let map = self.map.clone()?;
+        if !map.weapons.is_empty() && self.rng.chance(0.3) {
+            let spot = map.weapons[self.rng.range(0, map.weapons.len() as u32 - 1) as usize].pos;
+            if let Some(node) = nav.nearest(spot).filter(|&n| nav.nodes[n as usize].reachable) {
+                return Some(node);
+            }
+        }
+        let mut best = None;
+        for _ in 0..12 {
+            let node = self.rng.range(0, nav.nodes.len().max(1) as u32 - 1);
+            let n = nav.nodes.get(node as usize)?;
+            if !n.reachable {
+                continue;
+            }
+            best = Some(node);
+            if flat_dist(n.pos, me.pos) > 8.0 {
+                break;
+            }
+        }
+        best
+    }
+
+    /// The nearest weapon worth fetching, and the node beside it.
+    fn best_pickup(&self, me: &EntityState, nav: &Nav) -> Option<(usize, u32)> {
+        let map = self.map.as_ref()?;
+        let armed = me.weapons.iter().any(Option::is_some);
+        if !self.skill.arms && (armed || !self.skill.fights) {
+            return None;
+        }
+        (0..self.pickups.len().min(map.weapons.len()))
+            .filter(|&i| self.pickup_gain(me, i) > 0.25)
+            .map(|i| (len(sub(map.weapons[i].pos, me.pos)), i))
+            .filter(|&(d, _)| d < PICKUP_RANGE)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .and_then(|(_, i)| Some((i, nav.nearest(map.weapons[i].pos).filter(|&n| nav.nodes[n as usize].reachable)?)))
+    }
+
+    /// How much better off picking up spawner `i`'s weapon would leave us:
+    /// it fills an empty slot or replaces the worse weapon.
+    fn pickup_gain(&self, me: &EntityState, i: usize) -> f32 {
+        let Some(&Some(w)) = self.pickups.get(i) else { return 0.0 };
+        if me.weapons.contains(&Some(w)) {
+            return 0.0;
+        }
+        let worst = me.weapons.iter().map(|h| h.map_or(0.0, |h| self.value(h, None))).fold(f32::MAX, f32::min);
+        self.value(w, None) - worst
+    }
+
+    /// How much the bot likes a weapon, for a fight at `dist` if there is
+    /// one. A good shot likes the sniper's one-shot kills up close too.
+    fn value(&self, w: Weapon, dist: Option<f32>) -> f32 {
+        let d = dist.unwrap_or(12.0);
+        match w {
+            Weapon::Pistol => 1.0,
+            // Spraying suits a poor shot.
+            Weapon::Rifle if self.skill.level <= 4 => 1.1,
+            Weapon::Rifle => 0.8,
+            Weapon::Sniper if d > 15.0 => 1.4,
+            Weapon::Sniper if self.skill.level >= 7 => 1.2,
+            Weapon::Sniper => 0.7,
+            Weapon::Rocket if d < SPLASH_RADIUS + 1.0 => {
+                if self.skill.canny {
+                    0.0
+                } else {
+                    0.5
+                }
+            }
+            Weapon::Rocket if d > 30.0 => 0.7,
+            Weapon::Rocket => 1.5,
+        }
+    }
+
+    /// Swap and interact for this input: picking up the weapon it's walked
+    /// to, or swapping to the weapon that suits the fight better.
+    fn handle_weapons(&mut self, me: &EntityState, map: &Map, fight: Option<f32>) -> u8 {
+        let slot = me.active_slot as usize;
+        let (held, other) = (me.weapons[slot], me.weapons[1 - slot]);
+        if let Some(Goal { why: Why::Pickup(i), .. }) = self.goal
+            && fight.is_none()
+            && let Some(spawner) = map.weapons.get(i)
+        {
+            let d = len(sub(spawner.pos, me.pos));
+            if d <= PICKUP_RADIUS - 0.2 && !self.vehicle_nearer(me, d) {
+                // A pickup replaces the weapon in hand, so hold the worse one.
+                if let (Some(h), Some(o)) = (held, other)
+                    && self.value(h, None) > self.value(o, None)
+                {
+                    return self.press(BTN_SWAP);
+                }
+                return self.press(BTN_INTERACT);
+            }
+        }
+        let Some(o) = other else { return 0 };
+        if !self.skill.arms || self.tick.wrapping_sub(self.last_swap) < 20 {
+            return 0;
+        }
+        let mut here = held.map_or(0.0, |h| self.value(h, fight));
+        let mut there = self.value(o, fight);
+        // A good shot swaps off a sniper that's waiting to fire, and not
+        // back to one.
+        if self.skill.level >= 7 && fight.is_some() {
+            if held == Some(Weapon::Sniper) && me.cooldowns[slot] > 10 {
+                here = 0.3;
+            }
+            if o == Weapon::Sniper && me.cooldowns[1 - slot] > 10 {
+                there = 0.3;
+            }
+        }
+        if there > here + 0.25 && self.press(BTN_SWAP) != 0 {
+            self.last_swap = self.tick;
+            return BTN_SWAP;
+        }
+        0
+    }
+
+    /// True if a vehicle is closer than a weapon `d` away, so interact
+    /// would get into it instead.
+    fn vehicle_nearer(&self, me: &EntityState, d: f32) -> bool {
+        let middle = add(me.pos, [0.0, PLAYER_HEIGHT / 2.0, 0.0]);
+        self.vehicles.iter().any(|v| {
+            let reach = vehicle::distance(v.kind, v.pos, v.rot, middle);
+            reach <= VEHICLE_REACH && reach < d
+        })
+    }
+
+    /// `bit`, unless it was held last input: presses need a release first.
+    fn press(&self, bit: u8) -> u8 {
+        if self.buttons & bit == 0 { bit } else { 0 }
+    }
+
+    /// Walks the route to `goal`. Returns the direction and whether to
+    /// jump, or None once there or if there's no way.
+    fn follow(&mut self, me: &EntityState, map: &Map, nav: &Nav, goal: u32) -> Option<([f32; 2], bool)> {
+        let tick = self.tick;
+        let end = nav.pos(goal);
+        if flat_dist(me.pos, end) < ARRIVE && (me.pos[1] - end[1]).abs() < 0.9 {
+            return None;
+        }
+        let r = &mut self.route;
+        if r.goal != Some(goal) || tick.wrapping_sub(r.walked) > 2 {
+            let nodes = nav.path(nav.nearest(me.pos)?, goal)?;
+            *r = Route { goal: Some(goal), nodes, next: 0, best: f32::MAX, progress: tick, walked: tick };
+        }
+        r.walked = tick;
+        while let Some(&n) = r.nodes.get(r.next) {
+            let p = nav.pos(n);
+            if flat_dist(me.pos, p) >= ARRIVE || (me.pos[1] - p[1]).abs() > 0.9 {
+                break;
+            }
+            r.next += 1;
+            r.best = f32::MAX;
+            r.progress = tick;
+        }
+        let &next = r.nodes.get(r.next)?;
+        let from = r.next.checked_sub(1).map(|i| r.nodes[i]);
+        let leap = from.is_some_and(|f| nav.edge(f, next).is_some_and(|e| e.jump));
+        // Jump from where the nav found the jump works.
+        let jump = leap && me.vel_y == 0.0 && from.is_some_and(|f| flat_dist(me.pos, nav.pos(f)) < 0.5);
+        // Cut corners: head for the furthest of the next few nodes that's a
+        // straight walk away, and count the ones in between as passed.
+        if !leap {
+            let mut aim = r.next;
+            for j in r.next + 1..(r.next + 8).min(r.nodes.len()) {
+                if nav.edge(r.nodes[j - 1], r.nodes[j]).is_none_or(|e| e.jump)
+                    || !Nav::direct(map, me.pos, nav.pos(r.nodes[j]))
+                {
+                    break;
+                }
+                aim = j;
+            }
+            if aim != r.next {
+                (r.next, r.best) = (aim, f32::MAX);
+            }
+        }
+        let aim = r.next;
+
+        let d = flat_dist(me.pos, nav.pos(r.nodes[aim]));
+        if d < r.best - 0.05 {
+            (r.best, r.progress) = (d, tick);
+        } else if tick.wrapping_sub(r.progress) > STUCK_TICKS {
+            // Hop, and find the way again from wherever this is.
+            r.goal = None;
+            self.stuck += 1;
+            return Some(([0.0; 2], true));
+        }
+        let p = nav.pos(r.nodes[aim]);
+        let (dx, dz) = (p[0] - me.pos[0], p[2] - me.pos[2]);
+        let d = dx.hypot(dz);
+        if d < 1e-4 {
+            return Some(([0.0; 2], jump));
+        }
+        // Slow down onto the last node rather than overshoot it.
+        let speed = if aim + 1 == r.nodes.len() { (d / STEP).min(1.0) } else { 1.0 };
+        Some(([dx / d * speed, dz / d * speed], jump))
+    }
+
+    /// Finishes an input: the wobble, the view, and the walk turned into
+    /// the view's frame.
+    fn output(&mut self, walk: [f32; 2], buttons: u8) -> Input {
+        let a = DT / WOBBLE_TIME;
+        let spread = if self.skill.moves { self.skill.wobble * self.shake } else { 0.0 };
+        for w in &mut self.wobble {
+            *w += -*w * a + spread * (2.0 * a).sqrt() * self.rng.normal();
+        }
+        self.shake = 1.0;
+        let [yaw, pitch] = self.view();
+        let (sin, cos) = yaw.sin_cos();
+        self.buttons = buttons;
+        Input {
+            seq: 0,
+            // right = (cos, -sin), forward = (-sin, -cos) on X/Z.
+            move_x: walk[0] * cos - walk[1] * sin,
+            move_y: -walk[0] * sin - walk[1] * cos,
+            yaw,
+            pitch,
+            buttons,
+            view_tick: self.tick,
+            view_frac: 0,
+        }
+    }
+
+    /// Where it's really looking: its aim plus the wobble.
+    fn view(&self) -> [f32; 2] {
+        [(self.aim[0] + self.wobble[0]).rem_euclid(TAU), (self.aim[1] + self.wobble[1]).clamp(-MAX_PITCH, MAX_PITCH)]
+    }
+}
+
+/// True if someone standing at `pos` is in view from `eye`: within `fov`
+/// of `view` or very close, with nothing in the way of their head or chest.
+fn sees(map: &Map, eye: Vec3, view: Vec3, fov: f32, pos: Vec3) -> bool {
+    [PLAYER_HEIGHT - HEAD_RADIUS, 1.0].into_iter().any(|h| {
+        let d = sub(add(pos, [0.0, h, 0.0]), eye);
+        let dist = len(d);
+        if dist < 1e-3 {
+            return true;
+        }
+        let dir = scale(d, 1.0 / dist);
+        dist < WEAPON_RANGE
+            && (dist < FEEL || dot(dir, view) >= fov.cos())
+            && map.raycast(eye, dir, dist) >= dist - 0.05
+    })
+}
+
+/// True if a few inputs' walk that way keeps a player on their feet and
+/// gets them somewhere: no wall in the way, no ledge to fall off.
+fn clear_ahead(map: &Map, me: &EntityState, dir: [f32; 2]) -> bool {
+    if me.vel_y != 0.0 {
+        return true;
+    }
+    let (mut pos, mut vel_y) = (me.pos, 0.0);
+    for _ in 0..5 {
+        (pos, vel_y) = move_on_foot(map, pos, vel_y, 0.0, dir[0], -dir[1], false);
+    }
+    vel_y == 0.0 && flat_dist(pos, me.pos) > 0.5
+}
+
+/// Yaw facing along `d`: 0 faces -Z.
+fn yaw_of(d: Vec3) -> f32 {
+    (-d[0]).atan2(-d[2])
+}
+
+fn pitch_of(d: Vec3) -> f32 {
+    d[1].atan2(d[0].hypot(d[2]))
+}
+
+/// An angle in -PI..PI.
+fn wrap(a: f32) -> f32 {
+    (a + PI).rem_euclid(TAU) - PI
+}

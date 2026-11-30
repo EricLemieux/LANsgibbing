@@ -5,13 +5,14 @@ use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use lansgibbing_server::protocol::{
-    ClientMsg, Input, KillCause, RejectReason, ServerMsg, Weapon, BTN_FIRE, CHANNEL_COUNT, DEFAULT_COLOURS, CH_RELIABLE,
-    CH_UNRELIABLE, MOVE_SPEED, PROTOCOL_VERSION,
+    is_bot_name, ClientMsg, Input, KillCause, RejectReason, ServerMsg, Weapon, BTN_FIRE, CHANNEL_COUNT,
+    DEFAULT_COLOURS, CH_RELIABLE, CH_UNRELIABLE, MOVE_SPEED, PROTOCOL_VERSION,
 };
+use lansgibbing_server::bot::{self, NavCache};
 use lansgibbing_server::game::Game;
 use lansgibbing_server::map::{fnv1a, Map};
 use lansgibbing_server::mode::Deathmatch;
-use lansgibbing_server::server::Server;
+use lansgibbing_server::server::{BotSettings, Server};
 use lansgibbing_server::sim::WeaponRules;
 use rusty_enet::{Event, Host, HostSettings, Packet, PeerID};
 
@@ -53,10 +54,28 @@ fn start_with_rules(
     admin: bool,
     weapons: WeaponRules,
 ) -> (SocketAddr, Option<SocketAddr>) {
+    start_full(map, score_limit, db, admin, weapons, BotSettings::default())
+}
+
+/// A server on OPEN_MAP with bots, and its admin.
+fn start_with_bots(bots: BotSettings) -> (SocketAddr, SocketAddr) {
+    let (addr, admin) = start_full(OPEN_MAP, 20, None, true, WeaponRules::default(), bots);
+    (addr, admin.unwrap())
+}
+
+fn start_full(
+    map: &str,
+    score_limit: i16,
+    db: Option<&std::path::Path>,
+    admin: bool,
+    weapons: WeaponRules,
+    bots: BotSettings,
+) -> (SocketAddr, Option<SocketAddr>) {
     let map = std::sync::Arc::new(Map::parse(map).unwrap());
     let game = Game::new(map, Box::new(Deathmatch { score_limit, time_limit_ticks: 18_000, weapons }), 300);
     let persist = db.map(|path| lansgibbing_server::persist::Persist::open(path).unwrap());
     let mut server = Server::bind("127.0.0.1:0", game, persist).unwrap();
+    server.set_bots(bots);
     let http = admin.then(|| {
         let (http, link) = lansgibbing_server::admin::start("127.0.0.1:0", db.map(Into::into), MAPS.into()).unwrap();
         server.set_admin(link);
@@ -98,8 +117,12 @@ impl Client {
         }
     }
 
-    fn wait_until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(3);
+    fn wait_until(&mut self, done: impl FnMut(&mut Self) -> bool) {
+        self.wait_secs(3, done);
+    }
+
+    fn wait_secs(&mut self, secs: u64, mut done: impl FnMut(&mut Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(secs);
         while !done(self) {
             assert!(Instant::now() < deadline, "timed out; inbox: {:?}", self.inbox);
             self.pump();
@@ -117,12 +140,18 @@ impl Client {
     }
 
     fn hello(&mut self, name: &str) -> u8 {
-        self.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour: None });
+        self.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour: None, bot: false });
         self.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Welcome { .. })));
         match self.inbox.iter().find(|m| matches!(m, ServerMsg::Welcome { .. })) {
             Some(&ServerMsg::Welcome { player_id, .. }) => player_id,
             _ => unreachable!(),
         }
+    }
+
+    /// Disconnects, and waits for the server to agree.
+    fn leave(mut self) {
+        self.host.peer_mut(self.peer).disconnect(0);
+        self.wait_until(|c| c.disconnected);
     }
 
     fn take(&mut self) -> Vec<ServerMsg> {
@@ -211,7 +240,7 @@ fn second_player_sees_join_and_leave() {
 fn rejects_wrong_version() {
     let addr = start_server();
     let mut c = Client::connect(addr);
-    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION + 1, name: "x".into(), colour: None });
+    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION + 1, name: "x".into(), colour: None, bot: false });
     c.wait_until(|c| c.disconnected);
     assert_eq!(c.inbox, vec![ServerMsg::Reject(RejectReason::VersionMismatch)]);
 }
@@ -220,7 +249,7 @@ fn rejects_wrong_version() {
 fn rejects_bad_name() {
     let addr = start_server();
     let mut c = Client::connect(addr);
-    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: String::new(), colour: None });
+    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: String::new(), colour: None, bot: false });
     c.wait_until(|c| c.disconnected);
     assert_eq!(c.inbox, vec![ServerMsg::Reject(RejectReason::BadName)]);
 }
@@ -245,7 +274,7 @@ fn rejects_when_full() {
         })
         .collect();
     let mut extra = Client::connect(addr);
-    extra.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: "late".into(), colour: None });
+    extra.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: "late".into(), colour: None, bot: false });
     extra.wait_until(|c| c.disconnected);
     assert_eq!(extra.inbox, vec![ServerMsg::Reject(RejectReason::ServerFull)]);
     clients.iter_mut().for_each(Client::pump);
@@ -319,7 +348,7 @@ fn rejects_duplicate_name() {
     let mut a = Client::connect(addr);
     a.hello("ada");
     let mut b = Client::connect(addr);
-    b.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: "ADA".into(), colour: None });
+    b.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: "ADA".into(), colour: None, bot: false });
     b.wait_until(|c| c.disconnected);
     assert_eq!(b.inbox, vec![ServerMsg::Reject(RejectReason::NameTaken)]);
 }
@@ -575,7 +604,7 @@ fn admin_starts_a_new_round_on_another_map() {
 /// Connects, says Hello, and returns the server's first reply.
 fn hello_reply(addr: SocketAddr, name: &str) -> ServerMsg {
     let mut c = Client::connect(addr);
-    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour: None });
+    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour: None, bot: false });
     c.wait_until(|c| !c.inbox.is_empty());
     c.inbox.remove(0)
 }
@@ -653,7 +682,7 @@ fn colours_are_chosen_saved_and_restored() {
     let db = TempDb::new("colour");
     let addr = start_server_full(OPEN_MAP, 20, Some(&db.0));
     let hello = |c: &mut Client, name: &str, colour| {
-        c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour });
+        c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour, bot: false });
         c.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Welcome { .. })));
     };
     let mut watcher = Client::connect(addr);
@@ -772,4 +801,122 @@ fn getting_in_driving_and_getting_out() {
     let seq = c.play(seq, |_| Input { move_y: 1.0, ..Default::default() }, |c| vehicles(c).is_some_and(|v| v[0].pos[2] < -10.0));
     let seq = c.play(seq, |_| Input::default(), |_| true);
     c.play(seq, |_| Input { buttons: BTN_INTERACT, ..Default::default() }, |c| seat(c, id) == Some((None, 0)));
+}
+
+/// The bots in the game, by name, going by the PlayerJoined and PlayerLeft
+/// messages `c` has had.
+fn bots(c: &Client) -> Vec<String> {
+    let mut names = std::collections::BTreeMap::new();
+    for m in &c.inbox {
+        match m {
+            ServerMsg::PlayerJoined { player_id, name, .. } => {
+                names.insert(*player_id, name.clone());
+            }
+            ServerMsg::PlayerLeft { player_id } => {
+                names.remove(player_id);
+            }
+            _ => {}
+        }
+    }
+    names.into_values().filter(|n| is_bot_name(n)).collect()
+}
+
+#[test]
+fn bots_fill_the_lobby_and_make_room() {
+    let (addr, web) = start_with_bots(BotSettings { lobby: 3, skill: (10, 10) });
+    // Nobody's playing, so no bots.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(wait_for_page(web, "/live", |_| true).contains("No one is playing"));
+
+    let mut ada = Client::connect(addr);
+    let ada_id = ada.hello("ada");
+    ada.wait_until(|c| bots(c).len() == 2);
+    let names = bots(&ada);
+    assert_ne!(names[0], names[1]);
+    wait_for_page(web, "/live", |b| b.matches("bot, skill 10").count() == 2);
+    // Bots of skill 10 soon find someone standing still in the open.
+    ada.wait_secs(15, |c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Killed { victim, .. } if *victim == ada_id)));
+
+    // A person joining takes a bot's place, and one leaving gives it back.
+    let mut bob = Client::connect(addr);
+    bob.hello("bob");
+    ada.wait_until(|c| bots(c).len() == 1);
+    bob.leave();
+    ada.wait_until(|c| bots(c).len() == 2);
+
+    // Once nobody's left, nor are the bots.
+    ada.leave();
+    wait_for_page(web, "/live", |b| b.contains("No one is playing"));
+}
+
+#[test]
+fn a_person_takes_a_bots_place_in_a_full_game() {
+    let (addr, _) = start_with_bots(BotSettings { lobby: 16, skill: (0, 0) });
+    let mut ada = Client::connect(addr);
+    ada.hello("ada");
+    ada.wait_secs(10, |c| bots(c).len() == 15);
+    let mut bob = Client::connect(addr);
+    let bob_id = bob.hello("bob");
+    ada.wait_until(|c| bots(c).len() == 14);
+    // Bob's ID is the one the dropped bot had.
+    assert!(ada.inbox.iter().any(|m| matches!(m, ServerMsg::PlayerLeft { player_id } if *player_id == bob_id)));
+}
+
+#[test]
+fn bot_names_end_in_bot_and_nobody_elses_do() {
+    let addr = start_server();
+    for (name, bot) in [("ada (bot)", false), ("ADA (BOT)", false), ("ada", true)] {
+        let mut c = Client::connect(addr);
+        c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour: None, bot });
+        c.wait_until(|c| c.disconnected);
+        assert_eq!(c.inbox, vec![ServerMsg::Reject(RejectReason::BadName)], "{name}");
+    }
+}
+
+#[test]
+fn bots_run_on_their_own_get_the_servers_skill() {
+    // The server adds no bots of its own, but sets this one's skill.
+    let (addr, web) = start_with_bots(BotSettings { lobby: 0, skill: (7, 7) });
+    let mut ada = Client::connect(addr);
+    ada.hello("ada");
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    std::thread::spawn(move || bot::run(socket, addr, &std::sync::atomic::AtomicBool::new(false), &NavCache::default()));
+    ada.wait_until(|c| bots(c).len() == 1);
+    wait_for_page(web, "/live", |b| b.contains("bot, skill 7"));
+    // And it plays: walks about and turns.
+    let id = ada.inbox.iter().find_map(|m| match m {
+        ServerMsg::PlayerJoined { player_id, name, .. } if is_bot_name(name) => Some(*player_id),
+        _ => None,
+    });
+    let pose = |c: &Client| {
+        c.latest_snapshot().and_then(|(_, _, es)| es.into_iter().find(|e| Some(e.player_id) == id)).map(|e| (e.pos, e.yaw))
+    };
+    ada.wait_until(|c| pose(c).is_some());
+    let start = pose(&ada).unwrap();
+    ada.wait_secs(5, |c| pose(c).is_some_and(|(pos, yaw)| pos != start.0 && yaw != start.1));
+}
+
+#[test]
+fn bots_stay_out_of_the_database() {
+    let db = TempDb::new("bots");
+    let bots_on = BotSettings { lobby: 2, skill: (0, 0) };
+    let (addr, web) = start_full(OPEN_MAP, 20, Some(&db.0), true, WeaponRules::default(), bots_on);
+    let mut ada = Client::connect(addr);
+    ada.hello("ada");
+    ada.wait_until(|c| bots(c).len() == 1);
+    let (_, flash) = http(web.unwrap(), "POST", "/end-round", true);
+    assert!(flash.contains("Round ended"), "{flash}");
+
+    // The round is saved with ada alone, and the bot isn't a player.
+    let conn = rusqlite::Connection::open(&db.0).unwrap();
+    let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while count("SELECT COUNT(*) FROM matches") == 0 {
+        assert!(Instant::now() < deadline, "the round was never saved");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let names: Vec<String> =
+        conn.prepare("SELECT name FROM players").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(names, ["ada"]);
+    assert_eq!(count("SELECT COUNT(*) FROM match_players"), 1);
 }

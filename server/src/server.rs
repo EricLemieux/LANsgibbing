@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,13 +10,16 @@ use rusty_enet::consts::{PEER_PACKET_THROTTLE_INTERVAL, PEER_PACKET_THROTTLE_SCA
 use rusty_enet::{EventNoRef, Host, HostSettings, Packet, PeerID};
 
 use crate::admin::{self, Action, Command};
+use crate::bot::{self, NavCache};
 use crate::game::{Game, MatchEvent, Phase};
 use crate::map::{fnv1a, Map};
 use crate::persist::{unix_now, Ban, Job, Persist, Reply, RoundPlayer, RoundRecord};
 use crate::protocol::{
-    valid_name, ClientMsg, RejectReason, DEFAULT_COLOURS, ScoreEntry, ServerMsg, Weapon, CHANNEL_COUNT, CH_UNRELIABLE,
-    HELLO_TIMEOUT_MS, MAX_CLIENT_PACKET, MAX_PLAYERS, PHASE_INTERMISSION, PHASE_PLAYING, PROTOCOL_VERSION, TICK_RATE,
+    is_bot_name, valid_name, ClientMsg, RejectReason, DEFAULT_COLOURS, ScoreEntry, ServerMsg, Weapon, CHANNEL_COUNT,
+    CH_UNRELIABLE, HELLO_TIMEOUT_MS, MAX_CLIENT_PACKET, MAX_PLAYERS, PHASE_INTERMISSION, PHASE_PLAYING,
+    PROTOCOL_VERSION, TICK_RATE,
 };
+use crate::rng::Rng;
 use crate::sim::GameEvent;
 
 /// Extra ENet slots beyond MAX_PLAYERS, so a client on a full server gets a
@@ -31,6 +34,30 @@ const PACKET_RATE: f32 = 2.0 * TICK_RATE as f32;
 /// Dropping more than this many packets from one connection within a second
 /// (so sending at 4x the input rate or more) disconnects it.
 const MAX_DROPPED_PER_SEC: u32 = 2 * TICK_RATE as u32;
+/// A bot that ends this soon after starting couldn't join, so the next one
+/// waits BOT_RETRY_TICKS rather than failing the same way every tick.
+const BOT_FAILED_WITHIN: Duration = Duration::from_secs(2);
+const BOT_RETRY_TICKS: u32 = 3 * TICK_RATE as u32;
+/// Bots play somewhere in this range of skill unless told otherwise.
+pub const DEFAULT_BOT_SKILL: (u8, u8) = (3, 8);
+
+/// How the server fills its game with bots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BotSettings {
+    /// While at least one person is playing, the server starts bots until
+    /// there are this many players, and drops one whenever a person joins.
+    /// 0 for no bots.
+    pub lobby: usize,
+    /// Every bot, the server's or not, plays at a skill picked at random
+    /// from this range when it joins and at the start of every round.
+    pub skill: (u8, u8),
+}
+
+impl Default for BotSettings {
+    fn default() -> Self {
+        Self { lobby: 0, skill: DEFAULT_BOT_SKILL }
+    }
+}
 
 /// Token bucket for one connection's packets.
 struct RateLimit {
@@ -99,6 +126,15 @@ pub struct Server {
     /// Wall-clock start of the current round, for the match record.
     round_started_at: i64,
     admin: Option<admin::Link>,
+    bot_settings: BotSettings,
+    /// Skill by player ID, for every player who joined as a bot.
+    bot_skills: HashMap<u8, u8>,
+    /// The bots this server started, oldest first.
+    own_bots: Vec<bot::Running>,
+    navs: Arc<NavCache>,
+    rng: Rng,
+    /// No bot starts before this tick.
+    next_bot_start: u32,
 }
 
 impl Server {
@@ -126,7 +162,18 @@ impl Server {
             colours: HashMap::new(),
             round_started_at: unix_now(),
             admin: None,
+            bot_settings: BotSettings::default(),
+            bot_skills: HashMap::new(),
+            own_bots: Vec::new(),
+            navs: Arc::new(NavCache::default()),
+            rng: Rng::from_time(),
+            next_bot_start: 0,
         })
+    }
+
+    /// Bots to fill the game with, and how good they are.
+    pub fn set_bots(&mut self, settings: BotSettings) {
+        self.bot_settings = settings;
     }
 
     /// Publishes a status straight away, so the admin's first page load has
@@ -205,8 +252,8 @@ impl Server {
             return;
         };
         match (self.conns.get(&peer), msg) {
-            (Some(Conn::Pending { .. }), ClientMsg::Hello { version, name, colour }) => {
-                self.on_hello(peer, version, name, colour)
+            (Some(Conn::Pending { .. }), ClientMsg::Hello { version, name, colour, bot }) => {
+                self.on_hello(peer, version, name, colour, bot)
             }
             (Some(Conn::Pending { .. }), ClientMsg::Input(_)) => self.reject(peer, RejectReason::ProtocolError),
             (Some(&Conn::Joined { player_id }), ClientMsg::Input(input)) => self.game.push_input(player_id, input),
@@ -214,11 +261,12 @@ impl Server {
         }
     }
 
-    fn on_hello(&mut self, peer: PeerID, version: u16, name: String, colour: Option<u32>) {
+    fn on_hello(&mut self, peer: PeerID, version: u16, name: String, colour: Option<u32>, bot: bool) {
         if version != PROTOCOL_VERSION {
             return self.reject(peer, RejectReason::VersionMismatch);
         }
-        if !valid_name(&name) {
+        // "(bot)" on the end of a name means a bot, and only a bot.
+        if !valid_name(&name) || is_bot_name(&name) != bot {
             return self.reject(peer, RejectReason::BadName);
         }
         let ip = self.peer_ip(peer);
@@ -230,7 +278,16 @@ impl Server {
         if self.game.world.players().any(|(_, p)| p.name.eq_ignore_ascii_case(&name)) {
             return self.reject(peer, RejectReason::NameTaken);
         }
-        let Some(player_id) = (0..MAX_PLAYERS as u8).find(|&id| self.game.world.player(id).is_none()) else {
+        let mut free = (0..MAX_PLAYERS as u8).find(|&id| self.game.world.player(id).is_none());
+        // A person takes a bot's place in a full game.
+        if free.is_none()
+            && !bot
+            && let Some(id) = self.bot_to_drop()
+        {
+            self.drop_bot(id);
+            free = Some(id);
+        }
+        let Some(player_id) = free else {
             return self.reject(peer, RejectReason::ServerFull);
         };
 
@@ -241,11 +298,17 @@ impl Server {
         self.conns.insert(peer, Conn::Joined { player_id });
         self.colours.insert(player_id, (colour.unwrap_or(DEFAULT_COLOURS[player_id as usize]), colour.is_some()));
         self.game.world.set_colour(player_id, self.colour(player_id));
-        if let Some(persist) = &self.persist {
+        // Bots have no rating or saved colour.
+        if let Some(persist) = self.persist.as_ref().filter(|_| !bot) {
             persist.send(Job::Join { slot: player_id, name: name.clone(), mode: self.game.mode_name().into(), colour });
         }
 
         self.send(peer, &ServerMsg::Welcome { player_id, tick_rate: TICK_RATE, server_tick: self.game.world.tick });
+        if bot {
+            let skill = self.roll_skill();
+            self.bot_skills.insert(player_id, skill);
+            self.send(peer, &ServerMsg::BotSkill { skill });
+        }
         self.send(peer, &self.map_data.clone());
         self.send(peer, &self.match_state());
         self.send(peer, &ServerMsg::Pickups(self.game.world.pickups()));
@@ -278,6 +341,7 @@ impl Server {
         self.game.remove_player(player_id);
         self.ratings.remove(&player_id);
         self.colours.remove(&player_id);
+        self.bot_skills.remove(&player_id);
         let left = ServerMsg::PlayerLeft { player_id };
         for other in self.joined_peers().collect::<Vec<_>>() {
             self.send(other, &left);
@@ -328,39 +392,25 @@ impl Server {
         }
 
         self.run_admin_commands();
+        self.manage_bots();
         self.game.step();
 
         let peers: Vec<_> = self.joined_peers().collect();
         let mut scores_changed = self.poll_persist();
         let mut pickups_changed = false;
+        let mut round_started = false;
         for event in self.game.drain_events() {
             let msg = match event {
-                MatchEvent::World(GameEvent::Shot { shooter, weapon, origin, end, hit, headshot, vehicle }) => {
-                    ServerMsg::ShotFired { shooter, origin, end, hit, headshot, weapon, vehicle }
-                }
-                MatchEvent::World(GameEvent::Killed { killer, victim, cause }) => {
-                    ServerMsg::Killed { killer, victim, cause }
-                }
-                MatchEvent::World(GameEvent::VehicleDestroyed { vehicle, pos }) => {
-                    ServerMsg::VehicleDestroyed { vehicle, pos }
-                }
-                MatchEvent::World(GameEvent::RocketFired { rocket, shooter, tick, origin, dir }) => {
-                    ServerMsg::RocketFired { rocket, shooter, tick, origin, dir }
-                }
-                MatchEvent::World(GameEvent::RocketExploded { rocket, pos, hit }) => {
-                    ServerMsg::RocketExploded { rocket, pos, hit }
-                }
-                MatchEvent::World(GameEvent::Spawned { player, pos, yaw }) => {
-                    ServerMsg::Spawned { player_id: player, pos, yaw }
-                }
                 // Like scores, pickups go out once per tick at most.
                 MatchEvent::World(GameEvent::Pickups) => {
                     pickups_changed = true;
                     continue;
                 }
+                MatchEvent::World(event) => event_msg(event).expect("only Pickups has no message"),
                 MatchEvent::Phase => {
                     if self.game.phase() == Phase::Playing {
                         self.round_started_at = unix_now();
+                        round_started = true;
                     }
                     self.match_state()
                 }
@@ -390,6 +440,14 @@ impl Server {
                 self.send(peer, &pickups);
             }
         }
+        // Every bot plays the new round at a new skill.
+        if round_started {
+            for (peer, id) in self.joined().filter(|(_, id)| self.bot_skills.contains_key(id)).collect::<Vec<_>>() {
+                let skill = self.roll_skill();
+                self.bot_skills.insert(id, skill);
+                self.send(peer, &ServerMsg::BotSkill { skill });
+            }
+        }
 
         let entities = self.game.world.snapshot();
         let vehicles = self.game.world.vehicle_states();
@@ -404,6 +462,85 @@ impl Server {
             self.publish_admin_status();
         }
         self.host.flush();
+    }
+
+    /// Starts or drops bots so that, while at least one person is playing,
+    /// there are `lobby` players. Bots that joined by themselves count as
+    /// players; only the server's own come and go. With no people left, the
+    /// server's bots all leave.
+    fn manage_bots(&mut self) {
+        let tick = self.game.world.tick;
+        let (finished, running): (Vec<_>, Vec<_>) = self.own_bots.drain(..).partition(|b| b.finished());
+        self.own_bots = running;
+        if finished.iter().any(|b| b.started.elapsed() < BOT_FAILED_WITHIN) {
+            self.next_bot_start = tick + BOT_RETRY_TICKS;
+        }
+
+        let (mut people, mut guests) = (0, 0);
+        for (peer, id) in self.joined() {
+            if !self.bot_skills.contains_key(&id) {
+                people += 1;
+            } else if self.own_bot(peer).is_none() {
+                guests += 1;
+            }
+        }
+        let lobby = self.bot_settings.lobby.min(MAX_PLAYERS);
+        let want = if people == 0 { 0 } else { lobby.saturating_sub(people + guests) };
+        while self.own_bots.len() > want {
+            // One in the game, if any, or else one still joining.
+            match self.joined().filter(|&(peer, _)| self.own_bot(peer).is_some()).map(|(_, id)| id).max() {
+                Some(id) => self.drop_bot(id),
+                None => self.own_bots.pop().unwrap().stop(),
+            }
+        }
+        if self.own_bots.len() < want && tick >= self.next_bot_start {
+            let Ok(addr) = self.local_addr() else { return };
+            // A server on every address takes bots on loopback.
+            let server = match addr.ip() {
+                IpAddr::V4(ip) if ip.is_unspecified() => SocketAddr::new(Ipv4Addr::LOCALHOST.into(), addr.port()),
+                IpAddr::V6(ip) if ip.is_unspecified() => SocketAddr::new(Ipv6Addr::LOCALHOST.into(), addr.port()),
+                _ => addr,
+            };
+            for _ in self.own_bots.len()..want {
+                match bot::spawn(server, self.navs.clone()) {
+                    Ok(b) => self.own_bots.push(b),
+                    Err(e) => {
+                        eprintln!("can't start a bot: {e}");
+                        self.next_bot_start = tick + BOT_RETRY_TICKS;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The index in `own_bots` of the bot connected as `peer`, if the server
+    /// started it.
+    fn own_bot(&self, peer: PeerID) -> Option<usize> {
+        let addr = self.host.peer(peer).address()?;
+        self.own_bots.iter().position(|b| b.addr == addr)
+    }
+
+    /// The bot to make room for a person: the newest of the server's own,
+    /// or else any.
+    fn bot_to_drop(&self) -> Option<u8> {
+        let bots = self.joined().filter(|(_, id)| self.bot_skills.contains_key(id));
+        bots.max_by_key(|&(peer, id)| (self.own_bot(peer).map(|i| i + 1), id)).map(|(_, id)| id)
+    }
+
+    /// Takes a bot out of the game now. One of the server's own also stops.
+    fn drop_bot(&mut self, player_id: u8) {
+        eprintln!("dropping bot player {player_id}");
+        let own = self.joined().find(|&(_, id)| id == player_id).and_then(|(peer, _)| self.own_bot(peer));
+        if let Some(i) = own {
+            self.own_bots.remove(i).stop();
+        }
+        let _ = self.kick(player_id, RejectReason::Kicked);
+    }
+
+    fn roll_skill(&mut self) -> u8 {
+        let (lo, hi) = self.bot_settings.skill;
+        self.rng.range(lo.min(hi) as u32, hi.max(lo) as u32) as u8
     }
 
     /// Applies admin actions before the game steps, so their events go out
@@ -543,6 +680,7 @@ impl Server {
                     addr: peer.address().map_or_else(String::new, |a| a.to_string()),
                     alive: p.alive,
                     health: p.health,
+                    bot_skill: self.bot_skills.get(&id).copied(),
                 })
             })
             .collect::<Vec<_>>();
@@ -594,6 +732,12 @@ impl Server {
 
     fn save_round(&mut self, winner: Option<u8>, rows: Vec<(u8, String, crate::mode::ScoreRow)>) {
         let Some(persist) = &self.persist else { return };
+        // Bots aren't in the database: they have no ratings, and a round
+        // one wins is saved without a winner.
+        let rows: Vec<_> = rows.into_iter().filter(|(id, _, _)| !self.bot_skills.contains_key(id)).collect();
+        if rows.is_empty() {
+            return;
+        }
         let name_of = |id| rows.iter().find(|(i, _, _)| *i == id).map(|(_, n, _)| n.clone());
         persist.send(Job::Round(RoundRecord {
             map: self.game.world.map.name.clone(),
@@ -672,6 +816,24 @@ impl Server {
             eprintln!("send to peer {} failed: {e:?}", peer.0);
         }
     }
+}
+
+/// The message that tells clients about a world event. Pickups has none:
+/// the server sends one `Pickups` for all of a tick's.
+pub(crate) fn event_msg(event: GameEvent) -> Option<ServerMsg> {
+    Some(match event {
+        GameEvent::Shot { shooter, weapon, origin, end, hit, headshot, vehicle } => {
+            ServerMsg::ShotFired { shooter, origin, end, hit, headshot, weapon, vehicle }
+        }
+        GameEvent::Killed { killer, victim, cause } => ServerMsg::Killed { killer, victim, cause },
+        GameEvent::VehicleDestroyed { vehicle, pos } => ServerMsg::VehicleDestroyed { vehicle, pos },
+        GameEvent::RocketFired { rocket, shooter, tick, origin, dir } => {
+            ServerMsg::RocketFired { rocket, shooter, tick, origin, dir }
+        }
+        GameEvent::RocketExploded { rocket, pos, hit } => ServerMsg::RocketExploded { rocket, pos, hit },
+        GameEvent::Spawned { player, pos, yaw } => ServerMsg::Spawned { player_id: player, pos, yaw },
+        GameEvent::Pickups => return None,
+    })
 }
 
 fn map_data(game: &Game) -> ServerMsg {

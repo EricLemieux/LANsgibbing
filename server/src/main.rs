@@ -6,8 +6,8 @@ use lansgibbing_server::game::Game;
 use lansgibbing_server::map::Map;
 use lansgibbing_server::mode::Deathmatch;
 use lansgibbing_server::persist::Persist;
-use lansgibbing_server::protocol::{Weapon, TICK_RATE};
-use lansgibbing_server::server::Server;
+use lansgibbing_server::protocol::{Weapon, MAX_BOT_SKILL, MAX_PLAYERS, TICK_RATE};
+use lansgibbing_server::server::{BotSettings, Server, DEFAULT_BOT_SKILL};
 use lansgibbing_server::sim::WeaponRules;
 
 const USAGE: &str = "\
@@ -31,6 +31,13 @@ usage: lansgibbing-server [options]
                        no login, so only bind it beyond loopback on a
                        network you trust
   --no-admin           don't start the web admin
+  --lobby N            while at least one person is playing, the server adds
+                       bots until there are N players, and drops one for each
+                       person who joins; 0 for no bots (default 8)
+  --bot-skill MIN-MAX  each bot plays at a skill picked at random from this
+                       range when it joins and every round: 0 stands still,
+                       1 walks about, 10 is about as good as a person. One
+                       number sets them all (default 3-8)
   -V, --version        print the version";
 
 fn main() {
@@ -44,6 +51,7 @@ fn main() {
     let mut spawn_weapon: Option<Option<Weapon>> = None;
     let mut db_path = Some("data/lansgibbing.db".to_string());
     let mut admin_addr = Some("127.0.0.1:7780".to_string());
+    let mut bots = BotSettings { lobby: 8, skill: DEFAULT_BOT_SKILL };
 
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -67,6 +75,8 @@ fn main() {
             "--no-db" => db_path = None,
             "--admin" => admin_addr = Some(value()),
             "--no-admin" => admin_addr = None,
+            "--lobby" => bots.lobby = parse(&flag, &value()),
+            "--bot-skill" => bots.skill = parse_skill(&value()),
             "-V" | "--version" => {
                 println!("lansgibbing-server {}", lansgibbing_server::VERSION);
                 return;
@@ -111,7 +121,16 @@ fn main() {
         eprintln!("database {}", path.display());
         p
     });
+    if bots.lobby > MAX_PLAYERS {
+        fail(&format!("--lobby can't be over {MAX_PLAYERS}"));
+    }
     let mut server = Server::bind(&bind, game, persist).unwrap_or_else(|e| fail(&format!("failed to bind {bind}: {e}")));
+    server.set_bots(bots);
+    if bots.lobby > 0 {
+        let (lo, hi) = bots.skill;
+        let skill = if lo == hi { lo.to_string() } else { format!("{lo}-{hi}") };
+        eprintln!("bots fill the game to {} players, at skill {skill}", bots.lobby);
+    }
     if let Some(addr) = admin_addr {
         let (local, link) = admin::start(&addr, db_path.as_ref().map(Into::into), std::path::PathBuf::from(&maps_dir))
             .unwrap_or_else(|e| fail(&format!("failed to start admin on {addr}: {e}")));
@@ -143,6 +162,16 @@ fn parse_weapons(list: &str) -> Vec<Weapon> {
         weapons.push(w);
     }
     weapons
+}
+
+/// `MIN-MAX` or one number, each 0..=MAX_BOT_SKILL.
+fn parse_skill(value: &str) -> (u8, u8) {
+    let (lo, hi) = value.split_once('-').unwrap_or((value, value));
+    let (lo, hi): (u8, u8) = (parse("--bot-skill", lo.trim()), parse("--bot-skill", hi.trim()));
+    if lo > hi || hi > MAX_BOT_SKILL {
+        fail(&format!("--bot-skill must be 0 to {MAX_BOT_SKILL}, low then high, like 3-8"));
+    }
+    (lo, hi)
 }
 
 fn parse<T: std::str::FromStr>(flag: &str, value: &str) -> T {

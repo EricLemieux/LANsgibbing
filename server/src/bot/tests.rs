@@ -1,0 +1,151 @@
+//! Bots playing a game with no network in between. They get the messages
+//! the server would send them, built the same way, so a minute of play
+//! takes a moment.
+
+use std::sync::Arc;
+
+use super::{Brain, Nav};
+use crate::game::{Game, MatchEvent};
+use crate::map::{Map, Vec3};
+use crate::mode::Deathmatch;
+use crate::protocol::{Input, ServerMsg, Weapon, TICK_RATE};
+use crate::server::event_msg;
+use crate::sim::WeaponRules;
+
+fn load(name: &str) -> Arc<Map> {
+    Arc::new(Map::load(format!("{}/../maps/{name}.map", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap())
+}
+
+struct Played {
+    game: Game,
+    /// Every event message, in order.
+    events: Vec<ServerMsg>,
+    /// Each player's position after every tick.
+    trail: Vec<Vec<Vec3>>,
+}
+
+/// Bots of the given skills play `secs` of deathmatch on `map`.
+fn play(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32) -> Played {
+    let nav = Arc::new(Nav::build(&map));
+    let mode = Deathmatch { score_limit: 0, time_limit_ticks: u32::MAX / 2, weapons: rules };
+    let mut game = Game::new(map.clone(), Box::new(mode), 300);
+    let mut brains = Vec::new();
+    for (i, &skill) in skills.iter().enumerate() {
+        game.add_player(i as u8, format!("b{i} (bot)"));
+        let mut b = Brain::new(i as u8, skill, 1000 + i as u64);
+        b.set_map(map.clone());
+        b.set_nav(nav.clone());
+        b.handle(&ServerMsg::Pickups(game.world.pickups()));
+        brains.push(b);
+    }
+    let mut played = Played { game, events: Vec::new(), trail: vec![Vec::new(); skills.len()] };
+    for seq in 1..=secs * TICK_RATE as u32 {
+        let game = &mut played.game;
+        game.step();
+        let mut msgs: Vec<_> = game
+            .drain_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                MatchEvent::World(e) => event_msg(e),
+                _ => None,
+            })
+            .collect();
+        played.events.extend(msgs.iter().cloned());
+        msgs.push(ServerMsg::Pickups(game.world.pickups()));
+        let (entities, vehicles) = (game.world.snapshot(), game.world.vehicle_states());
+        msgs.push(ServerMsg::Snapshot { tick: game.world.tick, last_input_seq: 0, entities, vehicles });
+        for (i, b) in brains.iter_mut().enumerate() {
+            msgs.iter().for_each(|m| b.handle(m));
+            game.push_input(i as u8, Input { seq, ..b.think() });
+            played.trail[i].push(game.world.player(i as u8).unwrap().pos);
+        }
+    }
+    played
+}
+
+fn shots_by(p: &Played, id: u8) -> usize {
+    p.events.iter().filter(|m| matches!(m, ServerMsg::ShotFired { shooter, .. } if *shooter == id)).count()
+}
+
+fn kills(p: &Played, id: u8) -> u16 {
+    p.game.scores[&id].kills
+}
+
+#[test]
+fn skill_0_stands_still_and_skill_1_only_walks() {
+    let p = play(load("arena"), WeaponRules::default(), &[0, 1], 30);
+    assert!(p.trail[0].windows(2).all(|w| w[0] == w[1]), "skill 0 moved");
+    let walked: f32 = p.trail[1].windows(2).map(|w| super::nav::flat_dist(w[0], w[1])).sum();
+    assert!(walked > 30.0, "skill 1 walked {walked} m");
+    assert_eq!(shots_by(&p, 0) + shots_by(&p, 1), 0);
+}
+
+#[test]
+fn skill_10_beats_skill_2() {
+    let p = play(load("duel"), WeaponRules::default(), &[10, 2], 60);
+    let (good, poor) = (kills(&p, 0), kills(&p, 1));
+    assert!(good >= 8 && good >= 3 * poor.max(1), "skill 10 got {good} kills, skill 2 got {poor}");
+}
+
+#[test]
+fn skill_6_beats_skill_3() {
+    let p = play(load("arena"), WeaponRules::default(), &[6, 3], 90);
+    let (good, poor) = (kills(&p, 0), kills(&p, 1));
+    assert!(good >= 4 && good > 2 * poor, "skill 6 got {good} kills, skill 3 got {poor}");
+}
+
+#[test]
+fn bots_trade_up_to_the_rocket_launcher() {
+    let p = play(load("arena"), WeaponRules::default(), &[6], 30);
+    let me = p.game.world.player(0).unwrap();
+    assert!(me.weapons.contains(&Some(Weapon::Rocket)), "{:?}", me.weapons);
+}
+
+#[test]
+fn bots_jump_up_blocks_for_a_weapon() {
+    let tower = "\
+lansgibbing-map 1
+name tower
+bounds -10 -10 10 10
+box -3 0 -3 3 1 3
+box -1 1 -1 1 2 1
+spawn 0 0 8 0
+weapon 0 2 0 sniper
+";
+    let p = play(Arc::new(Map::parse(tower).unwrap()), WeaponRules::default(), &[7], 20);
+    let me = p.game.world.player(0).unwrap();
+    assert_eq!(me.weapons, [Some(Weapon::Pistol), Some(Weapon::Sniper)]);
+}
+
+/// Not a check: a table of two-minute duels between skill levels, for
+/// tuning `Skill`. Run it with
+/// `cargo test --release --lib bot::tests::ladder -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn ladder() {
+    let count = |p: &Played, id: u8, f: fn(&ServerMsg) -> bool| {
+        p.events.iter().filter(|m| matches!(m, ServerMsg::ShotFired { shooter, .. } if *shooter == id) && f(m)).count()
+    };
+    let hit = |m: &ServerMsg| matches!(m, ServerMsg::ShotFired { hit: Some(_), .. });
+    let head = |m: &ServerMsg| matches!(m, ServerMsg::ShotFired { headshot: true, .. });
+    println!("map     skills   kills    shots      hits     heads    walked (m)");
+    for map in ["duel", "arena", "ramps"] {
+        for (a, b) in [(10, 2), (10, 4), (10, 6), (10, 8), (8, 6), (6, 4), (4, 2), (3, 2), (10, 10)] {
+            let p = play(load(map), WeaponRules::default(), &[a, b], 120);
+            let walked = |i: usize| p.trail[i].windows(2).map(|w| super::nav::flat_dist(w[0], w[1])).sum::<f32>();
+            println!(
+                "{map:6} {a:2} v {b:2}  {:3} {:3}  {:4} {:4}  {:3} {:3}  {:3} {:3}  {:5.0} {:5.0}",
+                kills(&p, 0),
+                kills(&p, 1),
+                shots_by(&p, 0),
+                shots_by(&p, 1),
+                count(&p, 0, hit),
+                count(&p, 1, hit),
+                count(&p, 0, head),
+                count(&p, 1, head),
+                walked(0),
+                walked(1),
+            );
+        }
+    }
+}
