@@ -177,7 +177,7 @@ fn configure(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
-    let version: usize = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let version = conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? as usize;
     if version > MIGRATIONS.len() {
         return Err(rusqlite::Error::InvalidParameterName(format!(
             "database schema version {version} is newer than this server ({})",
@@ -187,7 +187,7 @@ fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", i + 1)?;
+        tx.pragma_update(None, "user_version", i as u32 + 1)?;
         tx.commit()?;
         eprintln!("persist: migrated database to schema version {}", i + 1);
     }
@@ -380,8 +380,8 @@ mod tests {
         drop(Persist::open(&db.0).unwrap());
         drop(Persist::open(&db.0).unwrap());
         let conn = Connection::open(&db.0).unwrap();
-        let v: usize = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(v, MIGRATIONS.len());
+        let v: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(v as usize, MIGRATIONS.len());
         conn.pragma_update(None, "user_version", 99).unwrap();
         drop(conn);
         assert!(Persist::open(&db.0).is_err());

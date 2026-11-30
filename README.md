@@ -220,12 +220,6 @@ POST waits for that, so the page you see afterwards already reflects the kick.
 
 ## Toolchain note
 
-`server/` builds with Rust 1.77 (Cargo 1.77 can't read crates that use
-edition 2024). Two things keep it building:
-
-- `rusqlite` is pinned to 0.31 in `Cargo.toml`.
-- `Cargo.lock` holds older releases of axum (0.8.4), axum-core (0.5.2), tokio
-  (1.53.3) and hyper-util (0.1.20). Running `cargo update` will pull newer
-  ones and break the build.
-
-After `rustup update`, lift the rusqlite pin and run `cargo update`.
+`server/` builds with the latest stable Rust; run `rustup update stable`
+before building. The release workflow installs the latest stable too, so
+nothing pins an older compiler or holds crates back for one.

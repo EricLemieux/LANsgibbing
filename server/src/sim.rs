@@ -875,7 +875,7 @@ impl World {
         for (i, pickup) in self.pickups.iter().enumerate() {
             let Some(w) = pickup.weapon else { continue };
             let d = len(sub(self.map.weapons[i].pos, p.pos));
-            if d <= PICKUP_RADIUS && !p.weapons.contains(&Some(w)) && nearest.map_or(true, |(best, _)| d < best) {
+            if d <= PICKUP_RADIUS && !p.weapons.contains(&Some(w)) && nearest.is_none_or(|(best, _)| d < best) {
                 nearest = Some((d, i));
             }
         }
@@ -890,7 +890,7 @@ impl World {
         for (v, car) in self.vehicles.iter().enumerate().filter(|(_, c)| c.alive) {
             let b = car.model.body();
             let d = vehicle::distance(car.model.kind(), b.pos, b.rot, middle);
-            if d <= VEHICLE_REACH && nearest.map_or(true, |(best, _)| d < best) {
+            if d <= VEHICLE_REACH && nearest.is_none_or(|(best, _)| d < best) {
                 nearest = Some((d, v));
             }
         }

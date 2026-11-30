@@ -400,7 +400,7 @@ impl Server {
                 ServerMsg::Snapshot { tick, last_input_seq, entities: entities.clone(), vehicles: vehicles.clone() };
             self.send(peer, &snapshot);
         }
-        if tick % ADMIN_STATUS_TICKS == 0 {
+        if tick.is_multiple_of(ADMIN_STATUS_TICKS) {
             self.publish_admin_status();
         }
         self.host.flush();

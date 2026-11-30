@@ -227,8 +227,12 @@ release version=env_var_or_default("VERSION", ""):
     mkdir -p "$out"
 
     echo "== server"
+    # The bundled SQLite calls Windows APIs that older mingw headers (Ubuntu
+    # 22.04's) hide unless told the target is newer than XP. Rust's
+    # windows-gnu target needs Windows 10 anyway.
     for target in x86_64-unknown-linux-gnu x86_64-pc-windows-gnu; do
         VERSION="$version" CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+            CFLAGS_x86_64_pc_windows_gnu=-D_WIN32_WINNT=0x0A00 \
             cargo build -q --release --locked --manifest-path server/Cargo.toml --target "$target"
     done
 

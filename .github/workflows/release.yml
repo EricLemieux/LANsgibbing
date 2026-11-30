@@ -24,10 +24,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 libarchive-tools
 
-      # Matches the local toolchain; Cargo.lock pins crates that build with it.
-      - uses: dtolnay/rust-toolchain@master
+      # Latest stable, like local builds.
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.77.1"
           targets: x86_64-pc-windows-gnu
 
       - uses: Swatinem/rust-cache@v2

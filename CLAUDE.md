@@ -34,9 +34,9 @@ A single Godot bot (needs a running server): `godot --headless --path client --s
 
 ## Toolchain constraints
 
-The installed Rust/Cargo is 1.77, which can't parse crates that use edition 2024.
-- `rusqlite` is pinned to 0.31 in `Cargo.toml`.
-- `Cargo.lock` holds axum 0.8.4, axum-core 0.5.2, tokio 1.53.3 and hyper-util 0.1.20. Don't run a bare `cargo update`; it breaks the build. When adding a dependency, pin anything that fails with "feature `edition2024` is required" via `cargo update -p NAME@VER --precise OLDER`.
+The project tracks the latest stable Rust, locally (rustup `stable`) and in `release.yml` (`dtolnay/rust-toolchain@stable`). There's no `rust-version` in `Cargo.toml`, so clippy suggests the newest std APIs; take them. `cargo update` is safe.
+- Arch's `rust` package can sit ahead of `~/.cargo/bin` on PATH. Its sysroot has no `x86_64-pc-windows-gnu` std, so Windows builds fail with "can't find crate for `core`" until rustup's directory comes first. `rustc --print sysroot` should be under `~/.rustup`.
+- Windows builds also need mingw-w64. The `CFLAGS_x86_64_pc_windows_gnu=-D_WIN32_WINNT=0x0A00` in `just release` is what lets the bundled SQLite compile against Ubuntu 22.04's older mingw headers (`GetTickCount64` undeclared without it).
 
 ## Architecture
 
