@@ -140,8 +140,9 @@ corners or centre of one of the vehicle's boxes, at rest there, would be
 outside the bounds or inside a box. It loads a map at
 startup (`--map`), the admin can switch to another (see Rounds), and it
 sends the map's text to each client in `MapData`, so clients never need
-their own copy. `client/tools/export_map.gd` writes this
-format from a Godot scene (`just export-map NAME`): `CSGBox3D` nodes, or
+their own copy. `client/tools/map_export.gd` writes this
+format from a Godot scene (`just export-map NAME`, or saving the scene in
+the editor's Map tab): `CSGBox3D` nodes, or
 `MeshInstance3D` nodes with a `BoxMesh`, become boxes, and `Marker3D` nodes
 named `Spawn*` become spawns that face along their Y rotation.
 `WeaponSpawner` nodes (`client/tools/weapon_spawner.gd`) become weapon

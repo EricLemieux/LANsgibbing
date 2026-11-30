@@ -1,10 +1,11 @@
 @tool
 class_name WeaponSpawner
 extends Marker3D
-## A weapon spawner for map scenes. Add one with Add Node > WeaponSpawner,
-## put it where the weapon should lie (its origin is the bottom of the pad),
-## and pick the weapon in the inspector. tools/export_map.gd writes it as a
-## `weapon` line. The editor shows the choice above the marker.
+## A weapon spawner for map scenes. Add one from the Map tab's palette or
+## with Add Node > WeaponSpawner, put it where the weapon should lie (its
+## origin is the bottom of the pad), and pick the weapon in the inspector.
+## tools/map_export.gd writes it as a `weapon` line. The editor shows the
+## choice above the marker.
 
 const P := preload("res://net/protocol.gd")
 

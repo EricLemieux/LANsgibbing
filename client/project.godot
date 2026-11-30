@@ -12,6 +12,10 @@ config/features=PackedStringArray("4.7")
 
 Net="*res://net/net.gd"
 
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/map_editor/plugin.cfg")
+
 [physics]
 
 ; Must match TICK_RATE in protocol/PROTOCOL.md: one Input per physics tick.

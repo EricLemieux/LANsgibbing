@@ -36,6 +36,38 @@ and a GPU with Vulkan; without one Godot renders in software at about 24 fps.
 The script walks its players to fixed marks, so moving anything on that map
 means moving the marks too.
 
+## Making maps
+
+Maps start as Godot scenes in `client/maps_src/`. Open the client in the
+editor (`godot -e --path client`) and pick the Map tab at the top, beside 2D,
+3D and Script. With a map scene open, the tab has three parts:
+
+- On the left, a palette adds a block, a ramp, a spawn, a spawner for each
+  weapon (or a random one) and a car spawner, on whatever surface is in the
+  middle of the view. Spawns, cars and ramps face away from the camera.
+- In the middle, a 3D view. Click selects, Shift+click adds to the
+  selection, and dragging a node slides it along the floor. Q, W, E and R
+  pick select, move, rotate and resize. Resize drags a block's faces, and
+  Alt moves both faces at once. Moves snap to 0.5 m and turns to 15°. Y
+  turns snapping off, and Ctrl flips it during a drag. The middle button
+  orbits, Shift+middle pans, the wheel zooms, and holding the right button
+  flies with WASD. F frames the selection, and Top looks straight down.
+- On the right, the numbers the map file keeps for the selected node: its
+  position, a block's size and yaw, pitch and roll, a spawn's facing, or a
+  spawner's weapon or vehicle.
+
+Spawns show as a player-sized box with an arrow the way players face, and
+weapon spawners as their pad. The dark floor is the play area the map gets,
+which is the X and Z extent of all the blocks.
+
+Saving the scene writes `maps/NAME.map`, unless Export on save is unticked.
+`just export-map NAME` does the same from the command line. With no map
+scene open, the tab lists the ones in `client/maps_src/` and starts new
+ones: a 30 m walled square with a spawn at each end, which plays as it is.
+Undo, the Scene dock and the inspector all work as usual. For anything else,
+like renaming or regrouping nodes, the 3D tab edits the same scene with the
+same selection.
+
 ## Releases
 
 ```
@@ -61,8 +93,8 @@ archives to a GitHub release for the tag.
 |---|---|
 | `protocol/PROTOCOL.md` | Wire format, shared constants, movement, collision and round rules |
 | `server/` | Rust server: `sim` (world), `vehicle` (vehicle physics), `game` + `mode` (rounds), `map`, `server` (ENet + tick loop), `persist` + `rating` (SQLite), `admin` (web admin), `bot` (bots, and `lansgibbing-bot` to run them on their own) |
-| `client/` | Godot project: `net/` (connection, codec, map, movement), `game/` (scene, prediction, interpolation), `tests/bot.gd`, `demo/` (the scripted demo) |
-| `client/maps_src/` | Map scenes for the Godot editor; `just export-map NAME` writes `maps/NAME.map` |
+| `client/` | Godot project: `net/` (connection, codec, map, movement), `game/` (scene, prediction, interpolation), `tests/bot.gd`, `demo/` (the scripted demo), `addons/map_editor/` (the editor's Map tab) |
+| `client/maps_src/` | Map scenes for the Godot editor; saving one, or `just export-map NAME`, writes `maps/NAME.map` |
 | `maps/` | Map files the server loads |
 | `spike/` | The original Godot-to-rusty_enet compatibility spike |
 
@@ -130,10 +162,11 @@ fires, the left trigger zooms, A jumps, X picks up (or gets in or out of a
 car), Y swaps and Back shows the scores.
 
 Maps place weapons with `weapon X Y Z [NAME]` lines. A line without a name
-gives a random weapon each time it fills. In a map scene, add one with Add
-Node > WeaponSpawner, put it where the weapon should lie, and pick the
-weapon (or Random) from the Weapon dropdown in the inspector. The editor
-shows the choice above the marker. `just export-map NAME` writes the lines.
+gives a random weapon each time it fills. In a map scene, add one from the
+Map tab's palette (see Making maps) or with Add Node > WeaponSpawner, put
+it where the weapon should lie, and pick the weapon (or Random) from the
+Weapon dropdown. The editor shows the choice above the marker. Saving the
+scene, or `just export-map NAME`, writes the lines.
 
 The server picks the weapons in a game:
 
@@ -168,9 +201,9 @@ km/h) or faster kills anyone on foot it hits, which the kill feed shows as
 roadkill. Slower cars pass through people.
 
 Maps place cars with `vehicle X Y Z YAW [KIND]` lines, X Y Z being the
-ground under the car's centre. In a map scene, add one with Add Node >
-VehicleSpawner and turn it about Y to aim it; the editor draws the car's
-outline.
+ground under the car's centre. In a map scene, add one from the Map tab's
+palette or with Add Node > VehicleSpawner, and turn it about Y to aim it;
+the editor draws the car's outline.
 
 ## Bots
 

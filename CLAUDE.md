@@ -62,6 +62,8 @@ The project tracks the latest stable Rust, locally (rustup `stable`) and in `rel
 
 **Maps** are a text format (`lansgibbing-map 1`; see PROTOCOL.md) in `maps/`: axis-aligned or rotated boxes, spawns and weapon spawners. Axis-aligned boxes keep their own fast collision path. Rotated boxes (`Obb` in map.rs) are convex regions of up to 15 face pairs, so they cost more per box, and only maps that use them pay for it. The server sends the full text in `MapData` with an FNV-1a hash, and again to everyone when the admin switches maps; the client parses and builds geometry from it each time.
 
+**Map scenes** live in `client/maps_src/`. `client/tools/map_export.gd` turns one into map text; `tools/export_map.gd` runs it from the command line (`just export-map`) and the editor plugin `client/addons/map_editor/` runs it when a map scene is saved. That plugin is the Map tab: `map_editor.gd` (toolbar, palette, property panel, adding/duplicating/deleting) and `map_view.gd` (its own camera on the editor's World3D, picking, the move/rotate/resize gizmo). Selection is `EditorSelection` and every change goes through the scene's undo history, so the Scene dock, inspector and 3D tab stay in step.
+
 ## Gotchas
 
 - rusty_enet 0.4.1's `Packet::kind()` reports every received packet as reliable. Choose reliability by channel: 0 unreliable (Input, Snapshot), 1 reliable (everything else).
@@ -72,4 +74,6 @@ The project tracks the latest stable Rust, locally (rustup `stable`) and in `rel
 - The default server run creates `data/lansgibbing.db` (gitignored); use `--no-db` for throwaway runs.
 - The server binary defaults to `--lobby 8`, so anything that runs it with Godot test bots as players (every e2e server, `just demo`) passes `--lobby 0`, or AI bots join and shoot them. `Server::bind` starts with no bots, so integration tests opt in with `set_bots`.
 - Names ending in `(bot)` (ASCII case-insensitive) are for AI bots only; the server rejects a person's Hello with one, and a bot's without.
+- Every Godot editor session on `client/`, headless or not, rewrites `project.godot`: it adds Godot's boilerplate header and drops the hand-written `; Must match TICK_RATE` comment. `--script` runs (bots, `just export-map`) don't. Check `git diff client/project.godot` before committing, and to try editor plugins, run the editor on a copy of `client/`.
+- Nothing runs the Map tab automatically. In Godot 4.7, `EditorUndoRedoManager.version_changed` didn't fire on commits and `history_changed` didn't fire on Ctrl+Z, so the plugin listens to the scene history's own `UndoRedo.version_changed`, which fires on both. Its grid and floor are `RenderingServer` instances on render layer bit 22, which the 3D tab's cameras don't draw.
 - `client/demo/demo.gd` extends `game/main.gd` and sets its `_yaw`, `_pitch`, `_fov` and `_camera` directly, so renaming main.gd's members can break `just demo`, which no test runs.

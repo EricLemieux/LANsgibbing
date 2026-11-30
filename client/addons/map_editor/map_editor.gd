@@ -1,0 +1,697 @@
+@tool
+extends VBoxContainer
+## The Map tab: a simpler editor for the map scenes in res://maps_src/. The
+## palette on the left adds blocks, ramps, spawns and weapon and vehicle
+## spawners where the view is looking. The view (map_view.gd) selects,
+## moves, turns and resizes them. The panel on the right edits the numbers a
+## map file keeps. Saving a map scene writes maps/NAME.map with
+## tools/map_export.gd. For anything else, the 3D tab edits the same scene
+## and selection.
+
+const MapView := preload("res://addons/map_editor/map_view.gd")
+const MapExport := preload("res://tools/map_export.gd")
+const P := preload("res://net/protocol.gd")
+const WeaponSpawner := preload("res://tools/weapon_spawner.gd")
+const VehicleSpawner := preload("res://tools/vehicle_spawner.gd")
+const MAPS_SRC := "res://maps_src/"
+## What the server accepts in a map's `name` line.
+const NAME_PATTERN := "^[A-Za-z0-9_-]{1,32}$"
+## A ramp rises 2 m over 6 m, like those on the ramps map.
+const RAMP_SIZE := Vector3(4, 0.4, 6.3245554)
+const RAMP_PITCH := 0.32175055  # atan(1 / 3)
+const HINT := "Click selects, Shift+click adds. Drag a node to slide it. Middle drag orbits, Shift pans. Hold right and press WASD to fly. F frames."
+
+var undo: EditorUndoRedoManager
+
+var _root: Node3D
+var _view: MapView
+var _main: Control
+var _start: Control
+var _maps: VBoxContainer
+var _new_name: LineEdit
+var _new_error: Label
+var _status: Label
+var _props: VBoxContainer
+## The node the property panel shows, if any.
+var _props_node: Node3D
+## Read _props_node into the property panel's fields.
+var _updaters: Array[Callable] = []
+var _tool_buttons: Array[Button] = []
+var _local_button: Button
+var _snap_button: Button
+var _top_button: Button
+var _snap_step: EditorSpinSlider
+var _angle_step: EditorSpinSlider
+var _export_on_save: CheckBox
+
+
+func _ready() -> void:
+	size_flags_vertical = SIZE_EXPAND_FILL
+	_view = MapView.new()
+	_view.undo = undo
+	_view.size_flags_horizontal = SIZE_EXPAND_FILL
+	_view.size_flags_vertical = SIZE_EXPAND_FILL
+	_view.options_changed.connect(_sync_toolbar)
+	_view.duplicate_requested.connect(_duplicate)
+	_view.delete_requested.connect(_delete)
+	_view.transformed.connect(_update_props)
+
+	_main = VBoxContainer.new()
+	_main.size_flags_vertical = SIZE_EXPAND_FILL
+	add_child(_main)
+	_main.add_child(_make_toolbar())
+	var body := HBoxContainer.new()
+	body.size_flags_vertical = SIZE_EXPAND_FILL
+	_main.add_child(body)
+	body.add_child(_make_palette())
+	body.add_child(_view)
+	var side := ScrollContainer.new()
+	side.custom_minimum_size.x = 250 * EditorInterface.get_editor_scale()
+	side.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_props = VBoxContainer.new()
+	_props.size_flags_horizontal = SIZE_EXPAND_FILL
+	side.add_child(_props)
+	body.add_child(side)
+	_status = Label.new()
+	_status.text = HINT
+	_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_status.tooltip_text = HINT
+	_status.mouse_filter = MOUSE_FILTER_PASS
+	_main.add_child(_status)
+
+	_start = _make_start()
+	add_child(_start)
+	scene_changed(EditorInterface.get_edited_scene_root())
+
+
+# Called by plugin.gd
+
+func scene_changed(root: Node) -> void:
+	_root = root if _is_map(root) else null
+	_main.visible = _root != null
+	_start.visible = _root == null
+	_view.set_root(_root)
+	_rebuild_props()
+	_list_maps()
+
+
+func selection_changed() -> void:
+	_view.refresh()
+	_rebuild_props()
+
+
+## After every commit, undo and redo in the scene's history, from here or
+## anywhere else in the editor.
+func history_changed() -> void:
+	_view.refresh()
+	_update_props()
+
+
+## Exports a map scene when it's saved, unless that's turned off.
+func scene_saved(path: String) -> void:
+	var current := EditorInterface.get_edited_scene_root()
+	if current != null and path == current.scene_file_path and _is_map(current) != (_root != null):
+		# Saving an untitled scene into maps_src makes it a map.
+		scene_changed(current)
+	if not path.begins_with(MAPS_SRC) or not _export_on_save.button_pressed:
+		return
+	for root in EditorInterface.get_open_scene_roots():
+		if root.scene_file_path == path:
+			_report(_export(root))
+
+
+func _is_map(root: Node) -> bool:
+	return root is Node3D and root.scene_file_path.begins_with(MAPS_SRC)
+
+
+# Layout
+
+func _make_toolbar() -> Control:
+	var bar := HBoxContainer.new()
+	var group := ButtonGroup.new()
+	for t in [["ToolSelect", "Select (Q)"], ["ToolMove", "Move (W)"], ["ToolRotate", "Rotate (E)"], ["ToolScale", "Resize blocks (R). Alt+drag moves both faces."]]:
+		var b := _icon_button(t[0], t[1])
+		b.toggle_mode = true
+		b.button_group = group
+		var index := _tool_buttons.size()
+		b.pressed.connect(func() -> void: _view.tool = index)
+		_tool_buttons.append(b)
+		bar.add_child(b)
+	bar.add_child(VSeparator.new())
+	_local_button = _icon_button("Object", "Use the selected node's own axes (T)")
+	_local_button.toggle_mode = true
+	_local_button.toggled.connect(func(on: bool) -> void: _view.local_space = on)
+	bar.add_child(_local_button)
+	_snap_button = _icon_button("Snap", "Snap moves, turns and resizes (Y). Ctrl while dragging flips it.")
+	_snap_button.toggle_mode = true
+	_snap_button.toggled.connect(func(on: bool) -> void: _view.snap = on)
+	bar.add_child(_snap_button)
+	_snap_step = _spin("", 0.01, " m", 0.01, 100)
+	_snap_step.tooltip_text = "Grid step for moves and resizes"
+	_snap_step.value_changed.connect(func(v: float) -> void: _view.snap_step = v)
+	bar.add_child(_snap_step)
+	_angle_step = _spin("", 1, "°", 1, 180)
+	_angle_step.tooltip_text = "Angle step for turns"
+	_angle_step.value_changed.connect(func(v: float) -> void: _view.angle_step = v)
+	bar.add_child(_angle_step)
+	bar.add_child(VSeparator.new())
+	_top_button = _icon_button("Camera3D", "Top view, looking straight down (Keypad 7)")
+	_top_button.text = "Top"
+	_top_button.toggle_mode = true
+	_top_button.toggled.connect(func(on: bool) -> void: _view.top_view = on)
+	bar.add_child(_top_button)
+	var frame := _icon_button("Zoom", "Frame the selection (F), or the whole map (Shift+F)")
+	frame.text = "Frame"
+	frame.pressed.connect(func() -> void: _view.frame(Input.is_key_pressed(KEY_SHIFT)))
+	bar.add_child(frame)
+
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = SIZE_EXPAND_FILL
+	bar.add_child(spacer)
+	_export_on_save = CheckBox.new()
+	_export_on_save.text = "Export on save"
+	_export_on_save.tooltip_text = "Write maps/NAME.map each time this map scene is saved"
+	var settings := EditorInterface.get_editor_settings()
+	_export_on_save.button_pressed = settings.get_project_metadata("map_editor", "export_on_save", true)
+	_export_on_save.toggled.connect(func(on: bool) -> void: settings.set_project_metadata("map_editor", "export_on_save", on))
+	bar.add_child(_export_on_save)
+	var export := _icon_button("Save", "Write maps/NAME.map now")
+	export.text = "Export"
+	export.pressed.connect(func() -> void: _report(_export(_root)))
+	bar.add_child(export)
+	var to_3d := _icon_button("Node3D", "Edit this scene in the 3D tab, with the same selection")
+	to_3d.text = "3D tab"
+	to_3d.pressed.connect(func() -> void: EditorInterface.set_main_screen_editor("3D"))
+	bar.add_child(to_3d)
+
+	_snap_step.set_value_no_signal(_view.snap_step)
+	_angle_step.set_value_no_signal(_view.angle_step)
+	_sync_toolbar()
+	return bar
+
+
+## Shows the view's options after a shortcut changes one.
+func _sync_toolbar() -> void:
+	for i in _tool_buttons.size():
+		_tool_buttons[i].set_pressed_no_signal(i == _view.tool)
+	_local_button.set_pressed_no_signal(_view.local_space)
+	_snap_button.set_pressed_no_signal(_view.snap)
+	_top_button.set_pressed_no_signal(_view.top_view)
+
+
+func _make_palette() -> Control:
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size.x = 150 * EditorInterface.get_editor_scale()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = SIZE_EXPAND_FILL
+	scroll.add_child(list)
+	list.add_child(_heading("Add"))
+	list.add_child(_palette_button("Block", "CSGBox3D", "A 2 m cube on the surface in the middle of the view", _add_block))
+	list.add_child(_palette_button("Ramp", "CSGBox3D", "A ramp rising 2 m over 6 m, away from the camera", _add_ramp))
+	list.add_child(_palette_button("Spawn", "Marker3D", "A spawn point, facing away from the camera", _add_spawn))
+	list.add_child(_heading("Weapons"))
+	list.add_child(_palette_button("Random", "Marker3D", "A spawner that picks a weapon each time it fills", _add_weapon.bind(P.WEAPON_NONE)))
+	for id in P.WEAPONS:
+		var weapon_name: String = P.WEAPONS[id].name
+		list.add_child(_palette_button(weapon_name.capitalize(), "Marker3D", "A %s spawner" % weapon_name, _add_weapon.bind(id)))
+	list.add_child(_heading("Vehicles"))
+	for kind in P.VEHICLES:
+		var kind_name: String = P.VEHICLES[kind].name
+		list.add_child(_palette_button(kind_name.capitalize(), "VehicleBody3D", "A %s spawner, facing away from the camera" % kind_name, _add_vehicle.bind(kind)))
+	list.add_child(_heading("Selection"))
+	list.add_child(_palette_button("Duplicate", "Duplicate", "Copy the selection in place (Ctrl+D)", _duplicate))
+	list.add_child(_palette_button("Delete", "Remove", "Delete the selection (Delete)", _delete))
+	return scroll
+
+
+## Shown when the edited scene isn't a map: open one or start one.
+func _make_start() -> Control:
+	var centre := CenterContainer.new()
+	centre.size_flags_vertical = SIZE_EXPAND_FILL
+	var box := VBoxContainer.new()
+	box.custom_minimum_size.x = 360 * EditorInterface.get_editor_scale()
+	centre.add_child(box)
+	var about := Label.new()
+	about.text = "The Map tab edits the map scenes in %s. Open one, or start a new one." % MAPS_SRC
+	about.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(about)
+	_maps = VBoxContainer.new()
+	box.add_child(_maps)
+	box.add_child(HSeparator.new())
+	var row := HBoxContainer.new()
+	_new_name = LineEdit.new()
+	_new_name.placeholder_text = "new map name"
+	_new_name.size_flags_horizontal = SIZE_EXPAND_FILL
+	_new_name.text_submitted.connect(func(_text: String) -> void: _new_map())
+	row.add_child(_new_name)
+	var create := Button.new()
+	create.text = "New map"
+	create.pressed.connect(_new_map)
+	row.add_child(create)
+	box.add_child(row)
+	_new_error = Label.new()
+	_new_error.modulate = get_theme_color("error_color", "Editor")
+	_new_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_new_error)
+	return centre
+
+
+func _list_maps() -> void:
+	for child in _maps.get_children():
+		child.queue_free()
+	var files := Array(DirAccess.get_files_at(MAPS_SRC)).filter(func(f: String) -> bool: return f.get_extension() == "tscn")
+	files.sort()
+	for file in files:
+		var b := Button.new()
+		b.text = "Open %s" % file.get_basename()
+		b.icon = get_theme_icon("PackedScene", "EditorIcons")
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.pressed.connect(EditorInterface.open_scene_from_path.bind(MAPS_SRC + file))
+		_maps.add_child(b)
+
+
+func _heading(text: String) -> Label:
+	var label := Label.new()
+	label.text = text
+	label.theme_type_variation = "HeaderSmall"
+	return label
+
+
+## Toolbar and palette buttons leave the keyboard with the view, so its
+## shortcuts keep working after a click.
+func _icon_button(icon: String, tooltip: String) -> Button:
+	var b := Button.new()
+	b.flat = true
+	b.focus_mode = FOCUS_NONE
+	b.icon = get_theme_icon(icon, "EditorIcons")
+	b.tooltip_text = tooltip
+	return b
+
+
+func _palette_button(text: String, icon: String, tooltip: String, action: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.icon = get_theme_icon(icon, "EditorIcons")
+	b.tooltip_text = tooltip
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.focus_mode = FOCUS_NONE
+	b.pressed.connect(action)
+	return b
+
+
+func _spin(label: String, step: float, suffix: String, lo := -100000.0, hi := 100000.0) -> EditorSpinSlider:
+	var s := EditorSpinSlider.new()
+	s.label = label
+	s.step = step
+	s.suffix = suffix
+	s.min_value = lo
+	s.max_value = hi
+	s.hide_slider = true
+	s.custom_minimum_size.x = 70 * EditorInterface.get_editor_scale()
+	s.size_flags_horizontal = SIZE_EXPAND_FILL
+	return s
+
+
+# Property panel
+
+func _rebuild_props() -> void:
+	for child in _props.get_children():
+		_props.remove_child(child)
+		child.queue_free()
+	_updaters.clear()
+	_props_node = null
+	if _root == null:
+		return
+	var nodes := _selected()
+	if nodes.is_empty():
+		_props.add_child(_heading(_root.scene_file_path.get_file().get_basename()))
+		var summary := Label.new()
+		summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_props.add_child(summary)
+		_updaters.append(func() -> void: summary.text = _summary())
+		_update_props()
+		return
+	var node: Node3D = nodes.back()
+	_props_node = node
+	var kind := MapExport.kind_of(node)
+	var title := "%s: %s" % [_kind_name(node, kind), node.name]
+	if nodes.size() > 1:
+		title += " (and %d more)" % (nodes.size() - 1)
+	_props.add_child(_heading(title))
+
+	_vector_row("Position", ["x", "y", "z"], 0.01, "m",
+		func() -> Vector3: return node.global_position,
+		func(v: Vector3) -> void: _set_global(node, Transform3D(node.global_basis, v), "Move %s" % node.name))
+	match kind:
+		MapExport.Kind.BOX:
+			if node is CSGBox3D:
+				_vector_row("Size", ["x", "y", "z"], 0.01, "m",
+					func() -> Vector3: return node.size,
+					func(v: Vector3) -> void: _resize(node, v))
+			_vector_row("Rotation", ["yaw", "pitch", "roll"], 0.1, "°", _rotation_of.bind(node), _set_rotation.bind(node), true)
+		MapExport.Kind.SPAWN, MapExport.Kind.VEHICLE:
+			var facing := _spin("yaw", 1, "°")
+			facing.value_changed.connect(func(v: float) -> void: _set_rotation(Vector3(v, 0, 0), node))
+			_updaters.append(func() -> void: facing.set_value_no_signal(_rotation_of(node).x))
+			_props.add_child(_heading("Facing"))
+			_props.add_child(facing)
+		MapExport.Kind.NONE:
+			_vector_row("Rotation", ["yaw", "pitch", "roll"], 0.1, "°", _rotation_of.bind(node), _set_rotation.bind(node), true)
+	if kind == MapExport.Kind.WEAPON:
+		var choices := {P.WEAPON_NONE: "Random"}
+		for id in P.WEAPONS:
+			choices[id] = P.WEAPONS[id].name.capitalize()
+		_choice_row("Weapon", choices, node, "weapon")
+	elif kind == MapExport.Kind.VEHICLE:
+		var choices := {}
+		for k in P.VEHICLES:
+			choices[k] = P.VEHICLES[k].name.capitalize()
+		_choice_row("Vehicle", choices, node, "kind")
+	if kind == MapExport.Kind.BOX and not node is CSGBox3D:
+		var note := Label.new()
+		note.text = "Resize this mesh box in the 3D tab; the Map tab resizes CSGBox3D blocks."
+		note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_props.add_child(note)
+	_update_props()
+
+
+func _update_props() -> void:
+	if _props_node != null and not (is_instance_valid(_props_node) and _props_node.is_inside_tree()):
+		# Deleted, or its addition undone; the selection follows shortly.
+		_rebuild_props()
+		return
+	for read in _updaters:
+		read.call()
+
+
+## Three number fields for a Vector3, side by side or, if `stacked`, one
+## above the other.
+func _vector_row(title: String, labels: Array, step: float, suffix: String, read: Callable, write: Callable, stacked := false) -> void:
+	_props.add_child(_heading(title))
+	var row: BoxContainer = VBoxContainer.new() if stacked else HBoxContainer.new()
+	var spins: Array[EditorSpinSlider] = []
+	for i in 3:
+		var s := _spin(labels[i], step, suffix)
+		s.value_changed.connect(func(_v: float) -> void: write.call(Vector3(spins[0].value, spins[1].value, spins[2].value)))
+		spins.append(s)
+		row.add_child(s)
+	_props.add_child(row)
+	_updaters.append(func() -> void:
+		var v: Vector3 = read.call()
+		for i in 3:
+			spins[i].set_value_no_signal(v[i]))
+
+
+func _choice_row(title: String, choices: Dictionary, node: Node, property: String) -> void:
+	_props.add_child(_heading(title))
+	var options := OptionButton.new()
+	for id in choices:
+		options.add_item(choices[id], id)
+	options.item_selected.connect(func(index: int) -> void:
+		undo.create_action("Set %s of %s" % [property, node.name])
+		undo.add_do_property(node, property, options.get_item_id(index))
+		undo.add_undo_property(node, property, node.get(property))
+		undo.commit_action())
+	_props.add_child(options)
+	_updaters.append(func() -> void: options.select(options.get_item_index(node.get(property))))
+
+
+func _kind_name(node: Node, kind: int) -> String:
+	match kind:
+		MapExport.Kind.BOX:
+			return "Block"
+		MapExport.Kind.SPAWN:
+			return "Spawn"
+		MapExport.Kind.WEAPON:
+			return "Weapon spawner"
+		MapExport.Kind.VEHICLE:
+			return "Vehicle spawner"
+	return "Group" if node.get_child_count() > 0 else node.get_class()
+
+
+## What the map has, and what it still needs to export.
+func _summary() -> String:
+	var counts := {}
+	var stack: Array[Node] = [_root]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		var kind := MapExport.kind_of(node)
+		counts[kind] = counts.get(kind, 0) + 1
+		stack.append_array(node.get_children())
+	var text := "%d blocks, %d spawns, %d weapon spawners, %d vehicle spawners." % [
+		counts.get(MapExport.Kind.BOX, 0), counts.get(MapExport.Kind.SPAWN, 0),
+		counts.get(MapExport.Kind.WEAPON, 0), counts.get(MapExport.Kind.VEHICLE, 0)]
+	if counts.get(MapExport.Kind.BOX, 0) == 0 or counts.get(MapExport.Kind.SPAWN, 0) == 0:
+		text += "\n\nA map needs at least one block and one spawn."
+	return text + "\n\nAdd something from the left, or click a block in the view."
+
+
+## Yaw, pitch and roll in degrees, the map format's order.
+func _rotation_of(node: Node3D) -> Vector3:
+	var e := node.global_basis.orthonormalized().get_euler()
+	return Vector3(rad_to_deg(e.y), rad_to_deg(e.x), rad_to_deg(e.z))
+
+
+func _set_rotation(degrees: Vector3, node: Node3D) -> void:
+	var turn := Basis.from_euler(Vector3(deg_to_rad(degrees.y), deg_to_rad(degrees.x), deg_to_rad(degrees.z)))
+	var b := turn * Basis.from_scale(node.global_basis.get_scale())
+	_set_global(node, Transform3D(b, node.global_position), "Rotate %s" % node.name)
+
+
+## Moves the node to `t` in the scene. Changes made in a row, as while
+## dragging a number, undo as one.
+func _set_global(node: Node3D, t: Transform3D, action: String) -> void:
+	var parent := node.get_parent()
+	var parent_t: Transform3D = parent.global_transform if parent is Node3D else Transform3D()
+	var local := parent_t.affine_inverse() * t
+	undo.create_action(action, UndoRedo.MERGE_ENDS)
+	undo.add_do_property(node, "transform", local)
+	undo.add_undo_property(node, "transform", node.transform)
+	undo.commit_action()
+
+
+func _resize(node: CSGBox3D, v: Vector3) -> void:
+	undo.create_action("Resize %s" % node.name, UndoRedo.MERGE_ENDS)
+	undo.add_do_property(node, "size", v.max(Vector3.ONE * MapView.MIN_SIZE))
+	undo.add_undo_property(node, "size", node.size)
+	undo.commit_action()
+
+
+# Adding, copying and deleting
+
+func _add_block() -> void:
+	var box := CSGBox3D.new()
+	box.name = "Block"
+	box.size = Vector3(2, 2, 2)
+	_add(box, "Blocks", true, Transform3D(Basis(), _view.drop_point() + Vector3.UP * box.size.y / 2))
+
+
+func _add_ramp() -> void:
+	var box := CSGBox3D.new()
+	box.name = "Ramp"
+	box.size = RAMP_SIZE
+	# Positive pitch raises the -Z end, so the ramp climbs away from the
+	# camera, from where the low edge of its top meets the drop point.
+	var b := Basis.from_euler(Vector3(RAMP_PITCH, _view.facing(), 0))
+	var low_edge := b * Vector3(0, RAMP_SIZE.y / 2, RAMP_SIZE.z / 2)
+	_add(box, "Blocks", true, Transform3D(b, _view.drop_point() - low_edge))
+
+
+func _add_spawn() -> void:
+	var marker := Marker3D.new()
+	marker.name = "Spawn"
+	_add(marker, "Spawns", false, Transform3D(Basis(Vector3.UP, _view.facing()), _view.drop_point()))
+
+
+func _add_weapon(id: int) -> void:
+	var spawner := WeaponSpawner.new()
+	spawner.weapon = id
+	spawner.name = "Weapon" + (P.WEAPONS[id].name.capitalize() if P.WEAPONS.has(id) else "")
+	_add(spawner, "Weapons", false, Transform3D(Basis(), _view.drop_point()))
+
+
+func _add_vehicle(kind: int) -> void:
+	var spawner := VehicleSpawner.new()
+	spawner.kind = kind
+	spawner.name = P.VEHICLES[kind].name.capitalize()
+	_add(spawner, "Vehicles", false, Transform3D(Basis(Vector3.UP, _view.facing()), _view.drop_point()))
+
+
+## Adds `node` at `t` in the scene, undoably, and selects it. Spawners go in
+## the root's child named `group`, made if it's missing. Blocks
+## (`follow_selection`) go next to the selected block or into the selected
+## group if there is one.
+func _add(node: Node3D, group: String, follow_selection: bool, t: Transform3D) -> void:
+	if _root == null:
+		node.free()
+		return
+	var parent: Node = _root.get_node_or_null(NodePath(group))
+	var selected := _selected()
+	if follow_selection and not selected.is_empty():
+		var last: Node3D = selected.back()
+		match MapExport.kind_of(last):
+			MapExport.Kind.BOX:
+				parent = last.get_parent()
+			MapExport.Kind.NONE:
+				parent = last
+	var new_group: Node3D = null
+	if parent == null:
+		new_group = Node3D.new()
+		new_group.name = group
+		parent = new_group
+	var parent_t: Transform3D = _root.global_transform if new_group != null else parent.global_transform if parent is Node3D else Transform3D()
+	node.transform = parent_t.affine_inverse() * t
+	undo.create_action("Add %s" % node.name)
+	if new_group != null:
+		undo.add_do_method(_root, "add_child", new_group, true)
+		undo.add_do_method(new_group, "set_owner", _root)
+		undo.add_do_reference(new_group)
+		undo.add_undo_method(_root, "remove_child", new_group)
+	undo.add_do_method(parent, "add_child", node, true)
+	undo.add_do_method(node, "set_owner", _root)
+	undo.add_do_reference(node)
+	undo.add_undo_method(parent, "remove_child", node)
+	undo.commit_action()
+	_select([node])
+
+
+## Copies each selected node next to itself, and selects the copies.
+func _duplicate() -> void:
+	var nodes := _top_selected()
+	if nodes.is_empty():
+		return
+	var copies: Array[Node3D] = []
+	undo.create_action("Duplicate")
+	for node in nodes:
+		var copy: Node3D = node.duplicate()
+		var parent := node.get_parent()
+		undo.add_do_method(parent, "add_child", copy, true)
+		undo.add_do_method(parent, "move_child", copy, node.get_index() + 1)
+		var owned: Array[Node] = [copy]
+		while not owned.is_empty():
+			var n: Node = owned.pop_back()
+			undo.add_do_method(n, "set_owner", _root)
+			owned.append_array(n.get_children())
+		undo.add_do_reference(copy)
+		undo.add_undo_method(parent, "remove_child", copy)
+		copies.append(copy)
+	undo.commit_action()
+	_select(copies)
+
+
+func _delete() -> void:
+	var nodes := _top_selected()
+	if nodes.is_empty():
+		return
+	undo.create_action("Delete")
+	for node in nodes:
+		var parent := node.get_parent()
+		undo.add_do_method(parent, "remove_child", node)
+		undo.add_undo_method(parent, "add_child", node, true)
+		undo.add_undo_method(parent, "move_child", node, node.get_index())
+		undo.add_undo_reference(node)
+	undo.commit_action()
+
+
+## Selected nodes in the map, last selected last.
+func _selected() -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	if _root == null:
+		return out
+	for node in EditorInterface.get_selection().get_selected_nodes():
+		if node is Node3D and node != _root and _root.is_ancestor_of(node):
+			out.append(node)
+	return out
+
+
+## Selected nodes in the map with no selected ancestor.
+func _top_selected() -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	if _root == null:
+		return out
+	for node in EditorInterface.get_selection().get_transformable_selected_nodes():
+		if node is Node3D and node != _root and _root.is_ancestor_of(node):
+			out.append(node)
+	return out
+
+
+func _select(nodes: Array[Node3D]) -> void:
+	var selection := EditorInterface.get_selection()
+	selection.clear()
+	for node in nodes:
+		selection.add_node(node)
+
+
+# Files
+
+## Writes maps/NAME.map for a map scene. Returns MapExport.write's result.
+func _export(root: Node) -> Dictionary:
+	if root == null:
+		return {"ok": false, "message": "no map scene is open"}
+	var map_name := root.scene_file_path.get_file().get_basename()
+	if RegEx.create_from_string(NAME_PATTERN).search(map_name) == null:
+		return {"ok": false, "message": "%s: map names are 1 to 32 letters, digits, _ and -" % root.scene_file_path}
+	var repo := ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
+	var result := MapExport.write(root, repo.path_join("maps/%s.map" % map_name), root.scene_file_path)
+	result.message = result.message.replace(repo + "/", "")
+	return result
+
+
+func _report(result: Dictionary) -> void:
+	var message: String = result.message if result.ok else "Map not exported: %s" % result.message.replace("\n", "; ")
+	_status.text = message
+	_status.tooltip_text = message
+	var severity := EditorToaster.SEVERITY_INFO if result.ok else EditorToaster.SEVERITY_WARNING
+	EditorInterface.get_editor_toaster().push_toast(message, severity)
+
+
+## Saves res://maps_src/NAME.tscn as a 30 m walled square with a spawn at
+## each end, which exports and plays as it is, and opens it.
+func _new_map() -> void:
+	var map_name := _new_name.text.strip_edges()
+	var path := MAPS_SRC + map_name + ".tscn"
+	if RegEx.create_from_string(NAME_PATTERN).search(map_name) == null:
+		_new_error.text = "A map name is 1 to 32 letters, digits, _ and -."
+		return
+	if FileAccess.file_exists(path):
+		_new_error.text = "%s already exists." % path
+		return
+	var root := Node3D.new()
+	root.name = map_name.to_pascal_case()
+	var walls := Node3D.new()
+	walls.name = "Walls"
+	root.add_child(walls)
+	for w in [["North", Vector3(0, 1.5, -15.5), Vector3(32, 3, 1)], ["South", Vector3(0, 1.5, 15.5), Vector3(32, 3, 1)],
+			["West", Vector3(-15.5, 1.5, 0), Vector3(1, 3, 30)], ["East", Vector3(15.5, 1.5, 0), Vector3(1, 3, 30)]]:
+		var box := CSGBox3D.new()
+		box.name = w[0]
+		box.position = w[1]
+		box.size = w[2]
+		walls.add_child(box)
+	var spawns := Node3D.new()
+	spawns.name = "Spawns"
+	root.add_child(spawns)
+	for s in [["Spawn", Vector3(0, 0, 10), 0.0], ["Spawn2", Vector3(0, 0, -10), PI]]:
+		var marker := Marker3D.new()
+		marker.name = s[0]
+		marker.position = s[1]
+		marker.rotation.y = s[2]
+		spawns.add_child(marker)
+	var stack: Array[Node] = root.get_children()
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		n.owner = root
+		stack.append_array(n.get_children())
+	var packed := PackedScene.new()
+	var err := packed.pack(root)
+	root.free()
+	if err == OK:
+		err = ResourceSaver.save(packed, path)
+	if err != OK:
+		_new_error.text = "Couldn't save %s: %s" % [path, error_string(err)]
+		return
+	_new_error.text = ""
+	_new_name.text = ""
+	EditorInterface.get_resource_filesystem().update_file(path)
+	EditorInterface.open_scene_from_path(path)

@@ -1,11 +1,12 @@
 @tool
 class_name VehicleSpawner
 extends Marker3D
-## A vehicle spawner for map scenes. Add one with Add Node > VehicleSpawner,
-## put its origin on the ground under where the vehicle's centre should be,
-## turn it about Y to face the vehicle where it should point (-Z forward),
-## and pick the kind in the inspector. tools/export_map.gd writes it as a
-## `vehicle` line. The editor shows the vehicle's outline.
+## A vehicle spawner for map scenes. Add one from the Map tab's palette or
+## with Add Node > VehicleSpawner, put its origin on the ground under where
+## the vehicle's centre should be, turn it about Y to face the vehicle where
+## it should point (-Z forward), and pick the kind in the inspector.
+## tools/map_export.gd writes it as a `vehicle` line. The editor shows the
+## vehicle's outline.
 
 const P := preload("res://net/protocol.gd")
 
