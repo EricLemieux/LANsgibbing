@@ -84,6 +84,8 @@ const TYRE_WIDTH := 0.3
 const TYRE_GAP := 0.03
 const BLOOD := Color(0.5, 0.0, 0.02)
 const GIB := Color(0.65, 0.2, 0.22)
+const EYE_WHITE := Color(0.92, 0.9, 0.85)
+const PUPIL := Color(0.05, 0.05, 0.08)
 const HEALTH_PACK_RED := Color(0.9, 0.05, 0.05)
 ## A health pack's plus is this deep. Its arms are as wide as the pack's box.
 const HEALTH_PACK_DEPTH := 0.12
@@ -93,6 +95,7 @@ const HEAL_FLASH := Color(0.1, 0.8, 0.25, 0.25)
 ## A rocket's blast next to a vehicle's: its fireball reaches about
 ## P.SPLASH_RADIUS.
 const ROCKET_BLAST_SIZE := 0.6
+const VEHICLE_BLAST_SIZE := 1.6
 ## A rocket starts trailing smoke this far out (m), clear of the shooter's
 ## view.
 const ROCKET_TRAIL_START := 1.5
@@ -401,12 +404,15 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
             _death_label.hide()
 
 
-func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int, _vehicle: int) -> void:
+func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int, vehicle: int) -> void:
     if hit >= 0:
         _last_hit[hit] = {"headshot": headshot, "weapon": weapon}
         # Our own model isn't drawn, so neither is our blood.
         if hit != Net.player_id:
             _bleed(end, (end - origin).normalized())
+    elif vehicle >= 0 or origin.distance_to(end) < P.WEAPON_RANGE - 0.01:
+        # Short of full range with nobody hit means it stopped on a wall.
+        _spark(end, (end - origin).normalized())
     # Our own tracer was drawn when we fired.
     if shooter == Net.player_id:
         return
@@ -944,11 +950,12 @@ func _box(centre: Vector3, size: Vector3, material: Material) -> MeshInstance3D:
 func _on_vehicle_destroyed(id: int, pos: Vector3) -> void:
     if _vehicle_models.has(id):
         _vehicle_models[id].hide()
-    _explode(pos)
+    _explode(pos, VEHICLE_BLAST_SIZE)
 
 
 ## A fireball, smoke and flying bits, lit by a flash. `size` 1 is a
-## vehicle's; smaller ones throw fewer things less far.
+## vehicle's; smaller ones throw fewer things less far. From size 1 up the
+## puffs grow too and a column of smoke hangs over it.
 func _explode(at: Vector3, size := 1.0) -> void:
     var node := Node3D.new()
     node.position = at
@@ -978,8 +985,8 @@ func _explode(at: Vector3, size := 1.0) -> void:
     fire.damping_max = 6.0
     # Hot gas rises.
     fire.gravity = Vector3(0, 2.0, 0)
-    fire.scale_amount_min = 0.6
-    fire.scale_amount_max = 1.8
+    fire.scale_amount_min = 0.6 * maxf(size, 1.0)
+    fire.scale_amount_max = 1.8 * maxf(size, 1.0)
     var ramp := Gradient.new()
     ramp.set_color(0, Color(1.0, 0.95, 0.6))
     ramp.set_color(1, Color(0.12, 0.12, 0.12, 0.0))
@@ -1014,11 +1021,58 @@ func _explode(at: Vector3, size := 1.0) -> void:
     flash.omni_range = 14.0 * size
     flash.position.y = 1.0 * size
     node.add_child(flash)
-    create_tween().tween_property(flash, "light_energy", 0.0, 0.6)
+    create_tween().tween_property(flash, "light_energy", 0.0, 0.6 * maxf(size, 1.0))
 
     fire.emitting = true
     debris.emitting = true
-    get_tree().create_timer(2.5).timeout.connect(node.queue_free)
+    var seconds := 2.5
+    if size >= 1.0:
+        var smoke := _smoke_column(size)
+        node.add_child(smoke)
+        smoke.emitting = true
+        seconds = smoke.lifetime * 2.0
+    get_tree().create_timer(seconds).timeout.connect(node.queue_free)
+
+
+## Dark smoke that keeps rising from a big explosion for a few seconds,
+## spreading out and thinning as it goes.
+func _smoke_column(size: float) -> CPUParticles3D:
+    var puff := SphereMesh.new()
+    puff.radius = 0.5
+    puff.height = 1.0
+    puff.radial_segments = 8
+    puff.rings = 4
+    var mat := StandardMaterial3D.new()
+    mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    mat.vertex_color_use_as_albedo = true
+    mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+    puff.material = mat
+    var smoke := CPUParticles3D.new()
+    smoke.mesh = puff
+    smoke.amount = int(30 * size)
+    smoke.lifetime = 3.0
+    smoke.one_shot = true
+    # Half of it comes at once, the rest trickles out after.
+    smoke.explosiveness = 0.5
+    smoke.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+    smoke.emission_sphere_radius = 0.8 * size
+    smoke.direction = Vector3.UP
+    smoke.spread = 20.0
+    smoke.initial_velocity_min = 1.5
+    smoke.initial_velocity_max = 3.0
+    smoke.gravity = Vector3(0, 0.5, 0)
+    var grow := Curve.new()
+    grow.max_value = 4.0
+    grow.add_point(Vector2(0.0, 1.0))
+    grow.add_point(Vector2(1.0, 4.0))
+    smoke.scale_amount_curve = grow
+    var ramp := Gradient.new()
+    ramp.set_color(0, Color(0.1, 0.1, 0.1, 0.0))
+    ramp.set_color(1, Color(0.3, 0.3, 0.3, 0.0))
+    ramp.add_point(0.1, Color(0.12, 0.12, 0.12, 0.85))
+    ramp.add_point(0.6, Color(0.22, 0.22, 0.22, 0.5))
+    smoke.color_ramp = ramp
+    return smoke
 
 
 func _on_rocket_fired(id: int, shooter: int, tick: int, origin: Vector3, dir: Vector3) -> void:
@@ -1144,16 +1198,117 @@ func _bleed(at: Vector3, along: Vector3) -> void:
     ])
 
 
-## Gibs for a player killed standing at `pos`: a spray of blood all round
-## and chunks thrown up from their whole body, some in their colour.
+## Sparks off a wall (or vehicle) a shot stopped at `at`, flying `along`
+## the shot, bouncing back toward the shooter.
+func _spark(at: Vector3, along: Vector3) -> void:
+    var sparks := _chunks(Color.WHITE, 10, 0.02, -along, 70.0, Vector2(2.0, 6.0), 0.3)
+    # Thin streaks that point the way they fly.
+    var streak: BoxMesh = sparks.mesh
+    streak.size = Vector3(0.015, 0.09, 0.015)
+    sparks.particle_flag_align_y = true
+    var mat: StandardMaterial3D = streak.material
+    mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    mat.vertex_color_use_as_albedo = true
+    var ramp := Gradient.new()
+    ramp.set_color(0, Color(1.0, 0.95, 0.7))
+    ramp.set_color(1, Color(1.0, 0.4, 0.05))
+    sparks.color_ramp = ramp
+    # Out of the wall, so they don't start inside it.
+    _play(at - along * 0.03, 0.4, [sparks])
+
+
+## Gibs for a player killed standing at `pos`: sprays and a mist of blood,
+## chunks thrown up from their whole body, some in their colour, and their
+## eyes out of their head.
 func _gib(pos: Vector3, id: int) -> void:
-    var spray := _chunks(BLOOD, 48, 0.07, Vector3.UP, 180.0, Vector2(2.0, 6.0), 0.8)
+    var spray := _chunks(BLOOD, 96, 0.07, Vector3.UP, 180.0, Vector2(2.0, 6.0), 0.9)
+    var gush := _chunks(BLOOD, 30, 0.11, Vector3.UP, 50.0, Vector2(4.0, 9.0), 1.1)
     var meat := _chunks(GIB, 12, 0.16, Vector3.UP, 60.0, Vector2(3.0, 7.0), 1.0)
     var cloth := _chunks(_int_to_colour(_colours.get(id, 0x808080)), 8, 0.14, Vector3.UP, 60.0, Vector2(3.0, 7.0), 1.0)
-    for p in [meat, cloth]:
+    for p in [gush, meat, cloth]:
         p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
         p.emission_box_extents = Vector3(P.BODY_HALF_WIDTH, P.BODY_HEIGHT / 2, P.BODY_HALF_DEPTH)
-    _play(pos + Vector3.UP * P.BODY_HEIGHT / 2, 1.5, [spray, meat, cloth])
+    var eyes := _eyes()
+    eyes.position.y = P.PLAYER_HEIGHT - P.HEAD_RADIUS - P.BODY_HEIGHT / 2
+    _play(pos + Vector3.UP * P.BODY_HEIGHT / 2, 2.0, [spray, gush, _blood_mist(), meat, cloth, eyes])
+
+
+## A red cloud that bursts out of a gibbed body and hangs for a moment.
+func _blood_mist() -> CPUParticles3D:
+    var puff := SphereMesh.new()
+    puff.radius = 0.25
+    puff.height = 0.5
+    puff.radial_segments = 8
+    puff.rings = 4
+    var mat := StandardMaterial3D.new()
+    mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    mat.vertex_color_use_as_albedo = true
+    mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+    puff.material = mat
+    var mist := CPUParticles3D.new()
+    mist.mesh = puff
+    mist.amount = 12
+    mist.lifetime = 0.9
+    mist.one_shot = true
+    mist.explosiveness = 1.0
+    mist.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+    mist.emission_box_extents = Vector3(P.BODY_HALF_WIDTH, P.BODY_HEIGHT / 2, P.BODY_HALF_DEPTH)
+    mist.spread = 180.0
+    mist.initial_velocity_min = 1.0
+    mist.initial_velocity_max = 3.0
+    mist.damping_min = 3.0
+    mist.damping_max = 5.0
+    mist.gravity = Vector3(0, -1.0, 0)
+    var grow := Curve.new()
+    grow.max_value = 2.5
+    grow.add_point(Vector2(0.0, 1.0))
+    grow.add_point(Vector2(1.0, 2.5))
+    mist.scale_amount_curve = grow
+    var ramp := Gradient.new()
+    # Unshaded, so darker than BLOOD to look the same.
+    ramp.set_color(0, Color(BLOOD.darkened(0.3), 0.5))
+    ramp.set_color(1, Color(BLOOD.darkened(0.5), 0.0))
+    mist.color_ramp = ramp
+    return mist
+
+
+## A pair of eyeballs, pupils and all, popping out of a gibbed head and
+## tumbling away.
+func _eyes() -> CPUParticles3D:
+    var white := SphereMesh.new()
+    white.radius = 0.07
+    white.height = 0.14
+    white.radial_segments = 12
+    white.rings = 6
+    var pupil := SphereMesh.new()
+    pupil.radius = 0.035
+    pupil.height = 0.07
+    pupil.radial_segments = 8
+    pupil.rings = 4
+    var pupil_arrays := pupil.get_mesh_arrays()
+    var verts: PackedVector3Array = pupil_arrays[Mesh.ARRAY_VERTEX]
+    for i in verts.size():
+        verts[i].z -= 0.045
+    pupil_arrays[Mesh.ARRAY_VERTEX] = verts
+    var mesh := ArrayMesh.new()
+    mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, white.get_mesh_arrays())
+    mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, pupil_arrays)
+    var white_mat := StandardMaterial3D.new()
+    white_mat.albedo_color = EYE_WHITE
+    white_mat.roughness = 0.3
+    mesh.surface_set_material(0, white_mat)
+    var pupil_mat := StandardMaterial3D.new()
+    pupil_mat.albedo_color = PUPIL
+    mesh.surface_set_material(1, pupil_mat)
+    var eyes := _chunks(EYE_WHITE, 2, 0.14, Vector3.UP, 30.0, Vector2(3.0, 6.0), 1.8)
+    eyes.mesh = mesh
+    eyes.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+    eyes.emission_box_extents = Vector3(0.08, 0.02, 0.02)
+    eyes.scale_amount_min = 1.0
+    eyes.scale_amount_max = 1.0
+    eyes.angular_velocity_min = -540.0
+    eyes.angular_velocity_max = 540.0
+    return eyes
 
 
 ## A one-shot burst of `amount` cubes `size` across, thrown along
