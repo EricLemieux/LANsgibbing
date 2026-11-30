@@ -22,6 +22,17 @@ const TYRE_GAP := 0.03
 const HEALTH_PACK_RED := Color(0.9, 0.05, 0.05)
 ## A health pack's plus is this deep. Its arms are as wide as the pack's box.
 const HEALTH_PACK_DEPTH := 0.12
+## A player's legs: boxes this long, wide and deep, hanging from hips this
+## far either side of the middle. They fill the bottom of the body hitbox.
+const LEG_LENGTH := 0.7
+const LEG_SIZE := Vector3(0.2, LEG_LENGTH, 0.2)
+const HIP_OFFSET := 0.15
+## Legs swing through one full step cycle (left then right) every STRIDE
+## metres walked, up to LEG_SWING radians either way at MOVE_SPEED.
+const STRIDE := 1.8
+const LEG_SWING := 0.6
+## How fast the swing grows or settles, per second.
+const LEG_EASE := 10.0
 
 
 ## A colour as the protocol sends it, 0xRRGGBB.
@@ -64,26 +75,48 @@ static func show_gun(grip: Node3D, weapon: int, centred := false) -> void:
 
 
 ## Colours a player(): the body in the player's colour, the head a bit
-## lighter.
+## lighter and the legs a bit darker.
 static func paint(model: Node3D, colour: Color) -> void:
 	model.get_node("Body").material_override.albedo_color = colour
 	model.get_node("Head").material_override.albedo_color = colour.lightened(0.35)
+	for leg in ["LeftLeg", "RightLeg"]:
+		model.get_node(leg + "/Mesh").material_override.albedo_color = colour.darkened(0.35)
 
 
-## A player: a box body ("Body") and a ball head ("Head"), matching the
-## server's hitboxes, with eyes, a name tag ("Label") and a gun ("Gun") that
-## are only drawn. Unpainted until paint().
+## A player: a ball head ("Head") and a box body ("Body") on two legs
+## ("LeftLeg", "RightLeg"), together filling the server's hitboxes, with
+## eyes, a name tag ("Label") and a gun ("Gun") that are only drawn. The
+## legs are only drawn too: shots still hit the whole body box, and the legs
+## swing out of it as swing_legs() walks them. Unpainted until paint().
 static func player() -> Node3D:
 	var root := Node3D.new()
 
 	var body := MeshInstance3D.new()
 	body.name = "Body"
 	var body_box := BoxMesh.new()
-	body_box.size = Vector3(P.BODY_HALF_WIDTH * 2, P.BODY_HEIGHT, P.BODY_HALF_DEPTH * 2)
+	body_box.size = Vector3(P.BODY_HALF_WIDTH * 2, P.BODY_HEIGHT - LEG_LENGTH, P.BODY_HALF_DEPTH * 2)
 	body.mesh = body_box
-	body.position.y = P.BODY_HEIGHT / 2
+	body.position.y = (P.BODY_HEIGHT + LEG_LENGTH) / 2
 	body.material_override = StandardMaterial3D.new()
 	root.add_child(body)
+
+	# Each leg turns about its hip, at the top.
+	var leg_box := BoxMesh.new()
+	leg_box.size = LEG_SIZE
+	var trousers := StandardMaterial3D.new()
+	for side in [["LeftLeg", -HIP_OFFSET], ["RightLeg", HIP_OFFSET]]:
+		var hip := Node3D.new()
+		hip.name = side[0]
+		hip.position = Vector3(side[1], LEG_LENGTH, 0.0)
+		var leg := MeshInstance3D.new()
+		leg.name = "Mesh"
+		leg.mesh = leg_box
+		leg.material_override = trousers
+		leg.position.y = -LEG_LENGTH / 2
+		hip.add_child(leg)
+		root.add_child(hip)
+	root.set_meta("stride", 0.0)
+	root.set_meta("swing", 0.0)
 
 	var head := MeshInstance3D.new()
 	head.name = "Head"
@@ -121,6 +154,23 @@ static func player() -> Node3D:
 	held.position = Vector3(P.BODY_HALF_WIDTH + 0.05, 1.15, -P.BODY_HALF_DEPTH)
 	root.add_child(held)
 	return root
+
+
+## Swings a player()'s legs for `moved`, how far it went this frame, `delta`
+## seconds long: by the distance along the ground, as far as its speed. A
+## jump of more than a metre (a respawn) doesn't count as walking.
+static func swing_legs(model: Node3D, moved: Vector3, delta: float) -> void:
+	var walked := Vector2(moved.x, moved.z).length()
+	if walked > 1.0:
+		walked = 0.0
+	var stride: float = fmod(model.get_meta("stride") + walked / STRIDE * TAU, TAU)
+	var speed := walked / delta if delta > 0.0 else 0.0
+	var target := minf(speed / P.MOVE_SPEED, 1.0) * LEG_SWING
+	var swing: float = lerpf(model.get_meta("swing"), target, minf(LEG_EASE * delta, 1.0))
+	model.set_meta("stride", stride)
+	model.set_meta("swing", swing)
+	model.get_node("LeftLeg").rotation.x = sin(stride) * swing
+	model.get_node("RightLeg").rotation.x = -sin(stride) * swing
 
 
 ## A vehicle of `kind`: its boxes from P.VEHICLES, matching what shots

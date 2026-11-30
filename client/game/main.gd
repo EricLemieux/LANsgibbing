@@ -162,6 +162,7 @@ func _process(delta: float) -> void:
         c.visible = not s.is_empty() and s.vehicle < 0
         if not c.visible:
             continue
+        Models.swing_legs(c, s.pos - c.position, delta)
         c.position = s.pos
         c.rotation = Vector3(0.0, s.yaw, 0.0 if s.alive else PI / 2)
         Models.show_gun(c.get_node("Gun"), s.weapon)
