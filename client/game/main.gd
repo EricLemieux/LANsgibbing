@@ -4,6 +4,18 @@ extends Node3D
 ## DELAY_TICKS in the past, interpolated between snapshots. The server decides
 ## all hits; the local tracer is only a visual.
 ##
+## This script keeps what the parts share (prediction, interpolation, the
+## players and vehicles, where we aim), turns input into Input messages, and
+## handles the server messages that touch more than one part. The parts:
+##   menu.gd        the connect screen
+##   hud.gd         health, weapons, prompts, kill feed, scoreboard
+##   camera_rig.gd  the camera, zoom, recoil, shake and the gun in hand
+##   level.gd       the drawn map, weapon pads and health packs
+##   rockets.gd     rockets in flight
+##   effects.gd     tracers, explosions, blood, gibs and sparks
+##   models.gd      builders for players, guns, vehicles and health packs
+##   controls.gd    input bindings
+##
 ## Auto-connect from the command line (--colour is optional, RRGGBB hex):
 ##   godot --path client -- --connect 127.0.0.1:7777 --name ada --colour 3366cc
 ##
@@ -286,6 +298,12 @@ func _on_map_loaded(map, mode: String) -> void:
     _level.build(map, mode)
 
 
+func _on_spawned(id: int, _pos: Vector3, yaw: float) -> void:
+    if id == Net.player_id:
+        _yaw = yaw
+        _pitch = 0.0
+
+
 func _local_tracer(weapon: int) -> void:
     # The newest predicted position is where the server will fire from.
     var eye := _prediction.state.pos + Vector3.UP * P.EYE_HEIGHT
@@ -343,12 +361,6 @@ func _occupants(vehicle: int) -> Array[int]:
     for k in keys:
         ids.append(seats[k])
     return ids
-
-
-func _on_spawned(id: int, _pos: Vector3, yaw: float) -> void:
-    if id == Net.player_id:
-        _yaw = yaw
-        _pitch = 0.0
 
 
 ## What an interact press would do, as the prompt under the crosshair: ""

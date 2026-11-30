@@ -4,8 +4,8 @@ extends Marker3D
 ## A health pack for map scenes. Add one from the Map tab's palette or with
 ## Add Node > HealthPack, and put its origin where the pack should sit, on
 ## the floor or a block's top. tools/map_export.gd writes it as a `health`
-## line. The editor shows the red plus players see (client/game/main.gd
-## draws it in the game).
+## line. The editor shows the red plus players see (client/game/models.gd
+## builds it for the game).
 
 const P := preload("res://net/protocol.gd")
 const RED := Color(0.9, 0.05, 0.05)

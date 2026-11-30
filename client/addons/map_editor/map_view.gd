@@ -41,7 +41,7 @@ const WEAPON_COLOUR := Color(1, 0.85, 0.2)
 const VEHICLE_COLOUR := Color(0.55, 0.8, 1)
 const HEALTH_COLOUR := Color(1, 0.3, 0.3)
 ## The player's collision box at a spawn, the space a weapon pad and its
-## floating gun take (client/game/main.gd draws them), and a health pack's
+## floating gun take (client/game/level.gd draws them), and a health pack's
 ## box, which its plus turns inside.
 const PLAYER_BOX := AABB(Vector3(-P.PLAYER_HALF_WIDTH, 0, -P.PLAYER_HALF_WIDTH),
 	Vector3(P.PLAYER_HALF_WIDTH * 2, P.PLAYER_HEIGHT, P.PLAYER_HALF_WIDTH * 2))

@@ -7,7 +7,7 @@ const P := preload("res://net/protocol.gd")
 ## How each weapon looks: a box `size` across, up and along the barrel, its
 ## colour, and its tracer's colour and how long that lasts. Rockets draw
 ## themselves instead of a tracer. `recoil` is how hard it kicks, from 0 to
-## 1 (see main.gd's RECOIL_KICK).
+## 1 (see camera_rig.gd's RECOIL_KICK).
 const WEAPON_LOOKS := {
 	P.WEAPON_PISTOL: {"size": Vector3(0.07, 0.14, 0.28), "colour": Color(0.25, 0.25, 0.28), "tracer": Color(1.0, 0.85, 0.4), "tracer_seconds": 0.12, "recoil": 0.6},
 	P.WEAPON_RIFLE: {"size": Vector3(0.08, 0.14, 0.75), "colour": Color(0.3, 0.38, 0.22), "tracer": Color(1.0, 0.6, 0.25), "tracer_seconds": 0.12, "recoil": 0.4},
@@ -191,7 +191,7 @@ static func box(centre: Vector3, size: Vector3, material: Material) -> MeshInsta
 
 ## A health pack: a red plus of two bars, as wide as the pack's box and
 ## as high as its top, turning about the node's Y axis inside the box.
-## tools/health_pack.gd shows the same plus in the editor.
+## tools/health_pack.gd shows the same plus in the editor; change both.
 static func health_pack() -> Node3D:
 	var node := Node3D.new()
 	var mat := StandardMaterial3D.new()
