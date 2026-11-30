@@ -7,13 +7,7 @@ extends Node3D
 ## Auto-connect from the command line (--colour is optional, RRGGBB hex):
 ##   godot --path client -- --connect 127.0.0.1:7777 --name ada --colour 3366cc
 ##
-## Controls: WASD and mouse, space jumps, click fires, holding right click
-## zooms, E picks up a weapon or gets into or out of a car (whichever is
-## nearer), Q or the mouse wheel swaps weapons, Tab shows scores. In a car, W
-## and S drive and reverse, A and D steer, and the mouse looks around it. On a
-## gamepad: sticks, right trigger fires, left trigger zooms, A jumps, X
-## interacts, Y swaps, Back shows scores; in a car the left stick steers, the
-## right trigger drives and the left trigger reverses.
+## The controls are listed in game/controls.gd.
 
 const P := preload("res://net/protocol.gd")
 const Movement := preload("res://net/movement.gd")
@@ -21,6 +15,7 @@ const Prediction := preload("res://game/prediction.gd")
 ## Remembers the colour picked in the menu between runs.
 const SETTINGS_PATH := "user://settings.cfg"
 const Interpolation := preload("res://game/interpolation.gd")
+const Controls := preload("res://game/controls.gd")
 
 const MOUSE_SENSITIVITY := 0.0025
 ## Radians per second with the right stick all the way over.
@@ -31,8 +26,6 @@ const STICK_LOOK_SPEED := 3.0
 const ZOOM_FOV := 30.0
 const ZOOM_SECONDS := 0.12
 const KILL_FEED_SECONDS := 4.0
-## Held actions and the Input buttons they set.
-const INPUT_BUTTONS := {"jump": P.BTN_JUMP, "fire": P.BTN_FIRE, "interact": P.BTN_INTERACT, "swap": P.BTN_SWAP}
 ## How each weapon looks: a box `size` across, up and along the barrel, its
 ## colour, and its tracer's colour and how long that lasts. Rockets draw
 ## themselves instead of a tracer. `recoil` is how hard it kicks, from 0 to
@@ -175,7 +168,7 @@ var _scoreboard_grid: GridContainer
 
 
 func _ready() -> void:
-    _setup_input_map()
+    Controls.setup()
     _build_world()
     _build_ui()
     Net.welcomed.connect(_on_welcomed)
@@ -231,11 +224,11 @@ func _physics_process(_delta: float) -> void:
             move = Vector2(Input.get_axis("steer_left", "steer_right"), Input.get_axis("reverse", "accelerate"))
         else:
             move = Input.get_vector("move_left", "move_right", "move_back", "move_forward")
-        for action in INPUT_BUTTONS:
+        for action in Controls.BUTTONS:
             # just_pressed catches a click or tap that ends between ticks,
             # and mouse wheel steps, which never stay pressed.
             if Input.is_action_pressed(action) or Input.is_action_just_pressed(action):
-                buttons |= INPUT_BUTTONS[action]
+                buttons |= Controls.BUTTONS[action]
     # The server rewinds other players to the tick we're drawing them at, so
     # shots land where they looked like they did.
     var seq := Net.send_input(move, _yaw, _pitch, buttons, _interp.render_tick)
@@ -1467,64 +1460,6 @@ func _model(id: int) -> Node3D:
     add_child(root)
     _models[id] = root
     return root
-
-
-## Binds keyboard, mouse and gamepad, leaving alone any action the project
-## settings define.
-func _setup_input_map() -> void:
-    var bindings := {
-        "move_forward": [_key(KEY_W), _stick(JOY_AXIS_LEFT_Y, -1.0)],
-        "move_back": [_key(KEY_S), _stick(JOY_AXIS_LEFT_Y, 1.0)],
-        "move_left": [_key(KEY_A), _stick(JOY_AXIS_LEFT_X, -1.0)],
-        "move_right": [_key(KEY_D), _stick(JOY_AXIS_LEFT_X, 1.0)],
-        "look_left": [_stick(JOY_AXIS_RIGHT_X, -1.0)],
-        "look_right": [_stick(JOY_AXIS_RIGHT_X, 1.0)],
-        "look_up": [_stick(JOY_AXIS_RIGHT_Y, -1.0)],
-        "look_down": [_stick(JOY_AXIS_RIGHT_Y, 1.0)],
-        "jump": [_key(KEY_SPACE), _pad(JOY_BUTTON_A)],
-        "fire": [_mouse(MOUSE_BUTTON_LEFT), _stick(JOY_AXIS_TRIGGER_RIGHT, 1.0)],
-        "zoom": [_mouse(MOUSE_BUTTON_RIGHT), _stick(JOY_AXIS_TRIGGER_LEFT, 1.0)],
-        "interact": [_key(KEY_E), _pad(JOY_BUTTON_X)],
-        "accelerate": [_key(KEY_W), _stick(JOY_AXIS_TRIGGER_RIGHT, 1.0)],
-        "reverse": [_key(KEY_S), _stick(JOY_AXIS_TRIGGER_LEFT, 1.0)],
-        "steer_left": [_key(KEY_A), _stick(JOY_AXIS_LEFT_X, -1.0)],
-        "steer_right": [_key(KEY_D), _stick(JOY_AXIS_LEFT_X, 1.0)],
-        "swap": [_key(KEY_Q), _mouse(MOUSE_BUTTON_WHEEL_UP), _mouse(MOUSE_BUTTON_WHEEL_DOWN), _pad(JOY_BUTTON_Y)],
-        "scoreboard": [_key(KEY_TAB), _pad(JOY_BUTTON_BACK)],
-    }
-    for action in bindings:
-        if InputMap.has_action(action):
-            continue
-        # Fire and zoom need a trigger past half way; sticks have a small
-        # dead zone.
-        InputMap.add_action(action, 0.5 if action in ["fire", "zoom"] else 0.2)
-        for ev in bindings[action]:
-            InputMap.action_add_event(action, ev)
-
-
-static func _key(code: Key) -> InputEvent:
-    var ev := InputEventKey.new()
-    ev.physical_keycode = code
-    return ev
-
-
-static func _mouse(button: MouseButton) -> InputEvent:
-    var ev := InputEventMouseButton.new()
-    ev.button_index = button
-    return ev
-
-
-static func _pad(button: JoyButton) -> InputEvent:
-    var ev := InputEventJoypadButton.new()
-    ev.button_index = button
-    return ev
-
-
-static func _stick(axis: JoyAxis, direction: float) -> InputEvent:
-    var ev := InputEventJoypadMotion.new()
-    ev.axis = axis
-    ev.axis_value = direction
-    return ev
 
 
 func _build_world() -> void:
