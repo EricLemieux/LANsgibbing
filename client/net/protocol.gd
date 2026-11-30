@@ -1,7 +1,7 @@
 ## Wire format. Mirrors protocol/PROTOCOL.md and server/src/protocol.rs; keep
 ## all three in sync.
 
-const PROTOCOL_VERSION := 12
+const PROTOCOL_VERSION := 13
 const TICK_RATE := 30
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
@@ -88,7 +88,7 @@ const WEAPON_ROCKET := 4
 ## `rocket` weapons fire rockets rather than hitscan shots.
 const WEAPONS := {
 	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 0, "rocket": false},
-	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 15, "rocket": false},
+	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 8, "rocket": false},
 	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 60, "rocket": false},
 	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 30, "rocket": true},
 }

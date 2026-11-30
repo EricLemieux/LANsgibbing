@@ -1397,7 +1397,7 @@ spawn 0 0 -12 3.1416
     }
 
     #[test]
-    fn rifle_fires_twice_a_second_while_held() {
+    fn rifle_fires_every_8_inputs_while_held() {
         let mut w = duel(10.0);
         place(&mut w, 1, [5.0, 0.0, -10.0]);
         arm(&mut w, 0, Weapon::Rifle);
@@ -1408,10 +1408,10 @@ spawn 0 0 -12 3.1416
                 fired.push(seq);
             }
         }
-        assert_eq!(fired, vec![1, 16, 31]);
+        assert_eq!(fired, vec![1, 9, 17, 25]);
         // Clicking doesn't get round the wait.
         let mut seq = 31;
-        assert_eq!(click(&mut w, &mut seq, 10), vec![46]);
+        assert_eq!(click(&mut w, &mut seq, 5), vec![34]);
     }
 
     #[test]
