@@ -1382,7 +1382,7 @@ spawn 0 0 -12 3.1416
     }
 
     #[test]
-    fn pistol_fires_once_per_press_with_no_wait() {
+    fn pistol_fires_once_per_press_twice_a_second() {
         let mut w = duel(10.0);
         place(&mut w, 1, [5.0, 0.0, -10.0]);
         // Held for five inputs: one shot.
@@ -1391,10 +1391,10 @@ spawn 0 0 -12 3.1416
         }
         let shots = w.drain_events().iter().filter(|e| matches!(e, GameEvent::Shot { .. })).count();
         assert_eq!(shots, 1);
-        // Every press after a release fires, as fast as you can click.
+        // Presses during the wait are wasted; the first one after it fires.
         press(&mut w, 6, 0);
         let mut seq = 6;
-        assert_eq!(click(&mut w, &mut seq, 3), vec![7, 9, 11]);
+        assert_eq!(click(&mut w, &mut seq, 15), vec![17, 33]);
     }
 
     #[test]
@@ -1518,9 +1518,10 @@ spawn 0 0 -12 3.1416
         place(&mut w, 1, [1.0, 0.0, -10.0]);
         fire(&mut w, 1);
         assert_eq!(w.player(1).unwrap().health, MAX_HEALTH);
-        // Let go of fire, so the next input is a new press.
+        // Let go of fire, so the next input is a new press, and skip the wait.
         press(&mut w, 2, 0);
         w.drain_events();
+        w.players[0].as_mut().unwrap().cooldowns = [0; 2];
         // Looking down 45 degrees from 1.6 m hits the floor 1.6 m ahead.
         w.push_input(0, Input { seq: 10, pitch: -std::f32::consts::FRAC_PI_4, buttons: BTN_FIRE, ..Default::default() });
         w.step();
@@ -1971,6 +1972,7 @@ spawn 0 0 0 0
         // Dead at tick 1, alive (and in the same place) from tick 2.
         assert_eq!(fire_seen(&mut w, 1, 1, 0), None);
         press(&mut w, 2, 0);
+        w.players[0].as_mut().unwrap().cooldowns = [0; 2];
         let seen = w.tick - 1;
         assert_eq!(fire_seen(&mut w, 3, seen, 0), Some(1));
     }
@@ -2311,6 +2313,7 @@ weapon 0 0 9 rifle
         let aim = Input { seq: 2, yaw, pitch, buttons: 0, ..Default::default() };
         w.push_input(1, aim);
         w.step();
+        w.players[1].as_mut().unwrap().cooldowns = [0; 2];
         let aim = Input { seq: 3, yaw, pitch, buttons: BTN_FIRE, ..Default::default() };
         w.push_input(1, aim);
         w.step();

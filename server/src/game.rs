@@ -269,12 +269,16 @@ weapon 0 0 4 rifle
         // No damage during intermission.
         wait_for_respawn(&mut g);
         assert_eq!(g.phase(), Phase::Intermission { winner: Some(0) }, "intermission ended before the respawn");
-        for buttons in [BTN_FIRE, 0, BTN_FIRE, 0] {
+        // Click until the pistol is done waiting after the last kill.
+        let mut shot = false;
+        for i in 0..=Weapon::Pistol.stats().fire_interval {
             seq += 1;
+            let buttons = if i % 2 == 0 { BTN_FIRE } else { 0 };
             g.push_input(0, Input { seq, buttons, ..Default::default() });
             g.step();
+            shot |= g.drain_events().iter().any(|e| matches!(e, MatchEvent::World(GameEvent::Shot { shooter: 0, .. })));
         }
-        assert!(g.drain_events().iter().any(|e| matches!(e, MatchEvent::World(GameEvent::Shot { shooter: 0, .. }))));
+        assert!(shot);
         assert_eq!(g.world.player(1).unwrap().health, MAX_HEALTH);
     }
 

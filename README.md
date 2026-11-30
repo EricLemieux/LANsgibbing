@@ -104,7 +104,7 @@ than itself.
 
 | Weapon | Body | Head | Fires |
 |---|---|---|---|
-| pistol | 50 | 100 | once per click, as fast as you can click |
+| pistol | 50 | 100 | once per click, at most twice a second |
 | rifle | 20 | 40 | 3.75 times a second while held |
 | sniper | 100 | 200 | once per click, then waits 2 s |
 | rocket | 500 | 500 | once a second while held |

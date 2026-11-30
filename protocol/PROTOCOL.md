@@ -1,6 +1,6 @@
 # LANsgibbing wire protocol
 
-Version **14**. This file is the source of truth. `server/src/protocol.rs` and
+Version **15**. This file is the source of truth. `server/src/protocol.rs` and
 `client/net/protocol.gd` mirror it by hand, so change all three together and
 bump `PROTOCOL_VERSION` when the wire format changes.
 
@@ -33,7 +33,7 @@ packet it can't decode.
 
 | Name | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 14 | |
+| `PROTOCOL_VERSION` | 15 | |
 | `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
@@ -70,7 +70,7 @@ packet it can't decode.
 
 | ID | Name | Body | Head | Fires | `fire_interval` |
 |---|---|---|---|---|---|
-| 1 | `pistol` | 50 | 100 | once per press | 0 |
+| 1 | `pistol` | 50 | 100 | once per press | 15 (2 shots/s) |
 | 2 | `rifle` | 20 | 40 | while held | 8 (3.75 shots/s) |
 | 3 | `sniper` | 100 | 200 | once per press | 60 (2 s) |
 | 4 | `rocket` | 500 | 500 | while held | 30 (1 s) |

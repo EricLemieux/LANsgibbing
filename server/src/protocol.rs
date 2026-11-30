@@ -1,6 +1,6 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
-pub const PROTOCOL_VERSION: u16 = 14;
+pub const PROTOCOL_VERSION: u16 = 15;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -96,7 +96,7 @@ pub struct WeaponStats {
 }
 
 const WEAPON_STATS: [WeaponStats; 4] = [
-    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 0, rocket: false },
+    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 15, rocket: false },
     WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 8, rocket: false },
     WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 60, rocket: false },
     WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 30, rocket: true },
