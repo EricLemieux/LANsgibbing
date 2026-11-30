@@ -16,6 +16,9 @@ const ZOOM_SECONDS := 0.12
 ## At full recoil your gun jumps RECOIL_KICK metres back with its barrel
 ## tipped up RECOIL_RISE radians, and the view tips up RECOIL_PUNCH degrees.
 ## The fraction of the kick left after one second is exp(-RECOIL_RETURN).
+## Zoomed in, the view tips and shakes look_scale() times as far, so the
+## crosshair jumps no further on screen than unzoomed and strays less from
+## where you're aiming.
 const RECOIL_KICK := 0.12
 const RECOIL_RISE := 0.35
 const RECOIL_PUNCH := 1.5
@@ -127,11 +130,12 @@ func reset() -> void:
 func _jolt(delta: float) -> void:
 	_recoil *= exp(-RECOIL_RETURN * delta)
 	_trauma = move_toward(_trauma, 0.0, delta / SHAKE_SECONDS)
-	var amount := SHAKE_DEGREES * _trauma
+	var steady := look_scale()
+	var amount := SHAKE_DEGREES * _trauma * steady
 	var t := Time.get_ticks_msec() / 1000.0 * SHAKE_SPEED
 	# Each axis reads its own row of the noise, so they wobble separately.
 	rotate_object_local(Vector3.UP, deg_to_rad(amount.y * _shake_noise.get_noise_2d(t, 10.0)))
-	rotate_object_local(Vector3.RIGHT, deg_to_rad(amount.x * _shake_noise.get_noise_2d(t, 0.0) + _recoil * RECOIL_PUNCH))
+	rotate_object_local(Vector3.RIGHT, deg_to_rad(amount.x * _shake_noise.get_noise_2d(t, 0.0) + _recoil * RECOIL_PUNCH * steady))
 	rotate_object_local(Vector3.BACK, deg_to_rad(amount.z * _shake_noise.get_noise_2d(t, 20.0)))
 
 

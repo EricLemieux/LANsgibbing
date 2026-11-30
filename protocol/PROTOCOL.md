@@ -75,7 +75,7 @@ packet it can't decode.
 | ID | Name | Body | Head | Fires | `fire_interval` |
 |---|---|---|---|---|---|
 | 1 | `pistol` | 50 | 100 | once per press | 8 (3.75 shots/s) |
-| 2 | `rifle` | 20 | 40 | while held | 8 (3.75 shots/s) |
+| 2 | `rifle` | 20 | 40 | while held | 6 (5 shots/s) |
 | 3 | `sniper` | 100 | 200 | once per press | 60 (2 s) |
 | 4 | `rocket` | 500 | 500 | while held | 30 (1 s) |
 
