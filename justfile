@@ -166,6 +166,34 @@ e2e:
     echo
     wait $kicked && cat "$kicklog" || { cat "$kicklog"; exit 1; }
 
+# Needs xvfb-run and ffmpeg. Vulkan renders on the GPU even under Xvfb; on
+# OpenGL there Godot falls back to llvmpipe and manages about 24 fps.
+# Record the scripted demo (client/demo/demo.gd on maps/demo.map) off screen to OUT
+demo out="dist/demo.mp4":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build -q --manifest-path server/Cargo.toml
+    out=$(realpath -m '{{out}}')
+    work=$(mktemp -d)
+    server/target/debug/lan-fps-server --bind 127.0.0.1:7788 --map maps/demo.map --weapons sniper,rocket \
+        --no-db --no-admin 2>/dev/null & server=$!
+    trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
+    sleep 0.3
+    xvfb-run -a -s "-screen 0 1280x720x24" godot --path client --rendering-driver vulkan --resolution 1280x720 \
+        --position 0,0 --scene res://demo/demo.tscn -- --connect 127.0.0.1:7788 --name p0 --record "$work"
+    # Cut most of the black each clip starts with, and join them.
+    clips=("$work"/clip*.mkv)
+    inputs=() filter="" joined=""
+    for i in "${!clips[@]}"; do
+        inputs+=(-i "${clips[$i]}")
+        filter+="[$i:v]trim=start=0.8,setpts=PTS-STARTPTS[c$i];"
+        joined+="[c$i]"
+    done
+    mkdir -p "$(dirname "$out")"
+    ffmpeg -loglevel error -y "${inputs[@]}" -filter_complex "${filter}${joined}concat=n=${#clips[@]}:v=1[v]" \
+        -map "[v]" -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -movflags +faststart "$out"
+    echo "$out"
+
 # Godot release version; export templates must match it exactly
 godot_version := "4.7.2"
 

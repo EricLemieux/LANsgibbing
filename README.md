@@ -13,11 +13,21 @@ just client 192.168.1.20:7777 ada
 just dev                         # local playtest: server + 2 tiled client windows
 just dev 4 --map maps/duel.map   # 4 clients; extra args go to the server
 just test                        # Rust tests, then Godot bots against live servers
+just demo                        # record the scripted demo video to dist/demo.mp4
 ```
 
 `just server --help` lists the server options: map, score and time limits,
 intermission length, weapons, the database path, the admin address and the
 folder of maps the admin can switch to.
+
+`just demo` runs `client/demo/demo.gd` on `maps/demo.map` in an off-screen
+X server and records about 20 seconds of it with ffmpeg. One player gets into
+a car and lands it on another off a ramp. That player comes back with a rocket
+launcher and blows up the next car, then turns round and takes a sniper round
+to the head from the player holding the camera. It needs `xvfb-run`, `ffmpeg`
+and a GPU with Vulkan; without one Godot renders in software at about 24 fps.
+The script walks its players to fixed marks, so moving anything on that map
+means moving the marks too.
 
 ## Releases
 
@@ -43,7 +53,7 @@ archives to a GitHub release for the tag.
 |---|---|
 | `protocol/PROTOCOL.md` | Wire format, shared constants, movement, collision and round rules |
 | `server/` | Rust server: `sim` (world), `vehicle` (vehicle physics), `game` + `mode` (rounds), `map`, `server` (ENet + tick loop), `persist` + `rating` (SQLite), `admin` (web admin) |
-| `client/` | Godot project: `net/` (connection, codec, map, movement), `game/` (scene, prediction, interpolation), `tests/bot.gd` |
+| `client/` | Godot project: `net/` (connection, codec, map, movement), `game/` (scene, prediction, interpolation), `tests/bot.gd`, `demo/` (the scripted demo) |
 | `client/maps_src/` | Map scenes for the Godot editor; `just export-map NAME` writes `maps/NAME.map` |
 | `maps/` | Map files the server loads |
 | `spike/` | The original Godot-to-rusty_enet compatibility spike |

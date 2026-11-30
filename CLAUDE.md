@@ -13,6 +13,7 @@ just dev [N] [server args]  # local playtest: server on 127.0.0.1:7777 + N clien
 just test                   # cargo test, then `just e2e`
 just e2e                    # Godot bots against throwaway servers on ports 7792-7799 (admin on 8796)
 just export-map NAME        # client/maps_src/NAME.tscn -> maps/NAME.map
+just demo [OUT]             # off-screen recording of client/demo/demo.gd on maps/demo.map (default dist/demo.mp4)
 just release 1.2.3          # dist/1.2.3/: Linux tar.gz + Windows zip (client, server, maps)
 just export-templates       # once: verified Godot export templates for `just release`
 ```
@@ -65,3 +66,4 @@ The installed Rust/Cargo is 1.77, which can't parse crates that use edition 2024
 - In GDScript, don't use `:=` on the result of an untyped function (e.g. `_get_str`); Godot can't infer the type.
 - Integration tests (`server/tests/net.rs`) start real servers on `127.0.0.1:0` and drive them with rusty_enet clients and a raw HTTP helper. Bans never record loopback IPs, so tests only exercise name bans.
 - The default server run creates `data/lan-fps.db` (gitignored); use `--no-db` for throwaway runs.
+- `client/demo/demo.gd` extends `game/main.gd` and sets its `_yaw`, `_pitch` and `_camera` directly, so renaming main.gd's members can break `just demo`, which no test runs.

@@ -1,0 +1,43 @@
+lan-fps-map 1
+# The stage for `just demo`: client/demo/demo.gd walks its players to marks
+# here, so moving anything means moving the marks in that script too.
+#
+# Lane 1 runs north up x = 0: a car at z = 22, a jump ramp rising to 1.6 m
+# at z = 4, and the landing, where the second player stands to be run over.
+# Lane 2 runs west along z = 16: a second car at its east end, and at the
+# west end, beside the ramp, the mark where that player stands to shoot it
+# with the rocket launcher. The
+# crates keep clear of the straight lines the players walk between spawns
+# and marks.
+name demo
+bounds -30 -32 30 32
+
+# Walls
+box -30 0 -32 30 3 -31
+box -30 0 31 30 3 32
+box -30 0 -31 -29 3 31
+box 29 0 -31 30 3 31
+
+# Jump ramp: 6 m wide, rising 15 degrees from the floor at z = 10 to a 1.6 m
+# lip at z = 4. Most of the box is under the floor.
+box -3 -0.9265 3.6674 3 0.8299 9.8493 0 0.26180 0
+
+# Crates
+box 22 0 -12 24 2 -10
+box 24 0 -12 26 1 -10
+box 22 2 -12 23 3 -11
+box -24 0 -6 -22 2 -4
+box -22 0 -5.5 -21 1 -4.5
+box -27 0 24 -25 1.5 27
+box 10 0 -30 13 1 -29
+
+# The first spawn is the camera's: whoever joins an empty server gets it.
+spawn -8 0 14 -2.356
+spawn -24 0 28 3.1416
+spawn 24 0 -28 0
+spawn -24 0 -28 0
+spawn 24 0 28 3.1416
+
+weapon -3 0 13 rocket
+vehicle 0 0 22 0 car
+vehicle 26 0 16 1.5708 car
