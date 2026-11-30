@@ -90,7 +90,7 @@ const WEAPONS := {
 	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 0, "rocket": false},
 	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 15, "rocket": false},
 	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 60, "rocket": false},
-	WEAPON_ROCKET: {"name": "rocket", "damage": 100, "headshot_damage": 100, "automatic": true, "fire_interval": 30, "rocket": true},
+	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 30, "rocket": true},
 }
 
 ## Vehicle kinds as on the wire, and their stats; see protocol.rs. `boxes`

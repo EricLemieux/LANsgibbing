@@ -444,7 +444,7 @@ impl World {
                 Some(Target::Player(victim, head)) if self.damage_enabled => {
                     self.damage(shooter, victim, if head { stats.headshot_damage } else { stats.damage }, KillCause::Shot);
                 }
-                Some(Target::Vehicle(v)) => self.damage_vehicle(v, Some(shooter), stats.damage as u16),
+                Some(Target::Vehicle(v)) => self.damage_vehicle(v, Some(shooter), stats.damage),
                 _ => {}
             }
         }
@@ -506,7 +506,7 @@ impl World {
         let victims: Vec<u8> =
             self.players().filter(|(_, p)| p.alive && p.vehicle.is_none() && touches(p.pos)).map(|(id, _)| id).collect();
         for id in victims {
-            self.damage(blame.unwrap_or(id), id, MAX_HEALTH, KillCause::Roadkill);
+            self.damage(blame.unwrap_or(id), id, MAX_HEALTH.into(), KillCause::Roadkill);
         }
     }
 
@@ -591,7 +591,7 @@ impl World {
                 if shielded { 0.0 } else { blast(len(sub(nearest, at))) }
             };
             if amount > 0.0 {
-                hurt.push((id, amount as u8));
+                hurt.push((id, amount as u16));
             }
         }
         let mut wrecking = Vec::new();
@@ -655,7 +655,7 @@ impl World {
             self.events.push(GameEvent::VehicleDestroyed { vehicle: v as u8, pos: car.model.body().pos });
             for id in inside {
                 self.players[id as usize].as_mut().unwrap().vehicle = None;
-                self.damage(killer.unwrap_or(id), id, MAX_HEALTH, KillCause::Explosion);
+                self.damage(killer.unwrap_or(id), id, MAX_HEALTH.into(), KillCause::Explosion);
             }
         }
     }
@@ -798,13 +798,13 @@ impl World {
         (origin, add(origin, scale(dir, max_t)), target)
     }
 
-    fn damage(&mut self, attacker: u8, victim: u8, amount: u8, cause: KillCause) {
+    fn damage(&mut self, attacker: u8, victim: u8, amount: u16, cause: KillCause) {
         let tick = self.tick;
         let Some(Some(v)) = self.players.get_mut(victim as usize) else { return };
         if !v.alive {
             return;
         }
-        v.health = v.health.saturating_sub(amount);
+        v.health = u16::from(v.health).saturating_sub(amount) as u8;
         if v.health == 0 {
             v.alive = false;
             v.vel_y = 0.0;
@@ -1151,7 +1151,7 @@ fn ray_sphere(origin: Vec3, dir: Vec3, centre: Vec3, r: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::PLAYER_HALF_WIDTH;
+    use crate::protocol::{VehicleKind, PLAYER_HALF_WIDTH};
 
     /// No boxes, spawns on a 12 m cross facing the centre.
     const OPEN_MAP: &str = "\
@@ -1346,7 +1346,7 @@ spawn 0 0 -12 3.1416
         let mut w = duel(10.0);
         arm(&mut w, 0, Weapon::Rifle);
         fire(&mut w, 1);
-        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - Weapon::Rifle.stats().headshot_damage);
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - Weapon::Rifle.stats().headshot_damage as u8);
         let events = w.drain_events();
         let GameEvent::Shot { hit, end, headshot, weapon, .. } = &events[0] else { panic!("{events:?}") };
         assert_eq!((*hit, *headshot, *weapon), (Some(1), true, Weapon::Rifle));
@@ -1462,7 +1462,7 @@ spawn 0 0 -12 3.1416
         let mut w = duel(10.0);
         let GameEvent::Shot { hit, headshot, end, .. } = fire_at_height(&mut w, 1, 10.0, 1.0) else { unreachable!() };
         assert_eq!((hit, headshot), (Some(1), false));
-        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - Weapon::Pistol.stats().damage);
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - Weapon::Pistol.stats().damage as u8);
         // Player 1 faces us, so the ray meets the front of the box.
         assert!((end[2] + 10.0 - BODY_HALF_DEPTH).abs() < 1e-3, "end {end:?}");
     }
@@ -1516,7 +1516,7 @@ spawn 0 0 -12 3.1416
         place(&mut w, 2, [0.0, 0.0, -5.0]);
         arm(&mut w, 0, Weapon::Rifle);
         fire(&mut w, 1);
-        assert_eq!(w.player(2).unwrap().health, MAX_HEALTH - Weapon::Rifle.stats().headshot_damage);
+        assert_eq!(w.player(2).unwrap().health, MAX_HEALTH - Weapon::Rifle.stats().headshot_damage as u8);
         assert_eq!(w.player(1).unwrap().health, MAX_HEALTH);
     }
 
@@ -1903,7 +1903,7 @@ spawn 0 0 0 0
         assert!((w.player(1).unwrap().pos[0] - 1.0).abs() < 1e-4);
         // At tick 1 the target was still on the shooter's line.
         assert_eq!(fire_seen(&mut w, seq, 1, 0), Some(1));
-        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH.saturating_sub(Weapon::Pistol.stats().headshot_damage));
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH.saturating_sub(Weapon::Pistol.stats().headshot_damage as u8));
     }
 
     #[test]
@@ -2110,7 +2110,7 @@ weapon 0 0 9 rifle
         assert_eq!((hit, vehicle), (None, Some(0)));
         // The car's nose is 2.1 m in front of its centre at z = 6.
         assert!((end[2] - 3.9).abs() < 0.05, "{end:?}");
-        assert_eq!(car(&w).health, 500 - Weapon::Pistol.stats().damage as u16);
+        assert_eq!(car(&w).health, 500 - Weapon::Pistol.stats().damage);
         assert_eq!(w.player(0).unwrap().health, MAX_HEALTH);
     }
 
@@ -2346,38 +2346,44 @@ weapon 0 0 9 rifle
         place(&mut w, 2, [0.0, 0.0, -13.0]);
         w.drain_events();
         let rocket = || Rocket { id: 7, owner: Some(0), origin: [0.0; 3], dir: [0.0, 0.0, -1.0], fired: 0 };
-        // Player 1's nearest point is (0.4, 1, -10.4), sqrt(5.21) m away, so
-        // 1 - 2.28 / 3.5 of the damage. Player 2's is as far, but the wall
-        // is in the way of it and of their middle.
-        w.explode(rocket(), [2.4, 1.0, -11.5], None);
-        assert_eq!(w.drain_events(), [GameEvent::RocketExploded { rocket: 7, pos: [2.4, 1.0, -11.5], hit: true }]);
+        // Player 1's nearest point is (0.4, 1, -10.4), sqrt(10.21) m away, so
+        // 1 - 3.2 / 3.5 of the damage. Player 2's is as far, but the wall is
+        // in the way of it and of their middle.
+        w.explode(rocket(), [3.4, 1.0, -11.5], None);
+        assert_eq!(w.drain_events(), [GameEvent::RocketExploded { rocket: 7, pos: [3.4, 1.0, -11.5], hit: true }]);
         let health = |w: &World, id| w.player(id).unwrap().health;
-        assert_eq!((health(&w, 0), health(&w, 1), health(&w, 2)), (100, 100 - 35, 100));
-        // Nothing during intermission, though it still counts as a hit.
+        assert_eq!((health(&w, 0), health(&w, 1), health(&w, 2)), (100, 100 - 44, 100));
+        // From the open side, 2.5 m off kills player 2 outright, but not
+        // during intermission, though it still counts as a hit.
+        let open_side = [-2.9, 1.0, -13.0];
         w.damage_enabled = false;
-        w.explode(rocket(), [0.0, 1.0, -9.0], None);
-        assert_eq!(w.drain_events(), [GameEvent::RocketExploded { rocket: 7, pos: [0.0, 1.0, -9.0], hit: true }]);
-        assert_eq!(health(&w, 1), 100 - 35);
+        w.explode(rocket(), open_side, None);
+        assert_eq!(w.drain_events(), [GameEvent::RocketExploded { rocket: 7, pos: open_side, hit: true }]);
+        assert_eq!(health(&w, 2), 100);
+        w.damage_enabled = true;
+        w.explode(rocket(), open_side, None);
+        assert!(w.drain_events().contains(&GameEvent::Killed { killer: 0, victim: 2, cause: KillCause::Rocket }));
+        assert_eq!(health(&w, 1), 100 - 44);
     }
 
     #[test]
     fn rockets_hurt_whoever_fired_them() {
-        // Facing a wall 1 m away, which the rocket reaches on its second
-        // tick: the blast is 0.55 m from the front of their box, so it does
-        // 1 - 0.55 / 3.5 of the damage.
-        let mut w = map_world(&format!("{OPEN_MAP}box -1 0 -1.5 1 3 -1\n"));
+        // Facing a wall 3.4 m away, which the rocket reaches on its fifth
+        // tick: the blast is 2.95 m from the front of their box, so it does
+        // 1 - 2.95 / 3.5 of the damage. Any nearer than 2.8 m kills.
+        let mut w = map_world(&format!("{OPEN_MAP}box -1 0 -3.9 1 3 -3.4\n"));
         w.add_player(0, "a".into());
         place(&mut w, 0, [0.0; 3]);
         arm(&mut w, 0, Weapon::Rocket);
         fire(&mut w, 1);
-        let (pos, hit, _) = fly(&mut w, 2);
-        assert!((pos[2] + 1.0 - BLAST_STANDOFF).abs() < 1e-4, "{pos:?}");
+        let (pos, hit, _) = fly(&mut w, 5);
+        assert!((pos[2] + 3.4 - BLAST_STANDOFF).abs() < 1e-4, "{pos:?}");
         assert!(!hit);
-        assert_eq!(w.player(0).unwrap().health, 100 - 84);
+        assert_eq!(w.player(0).unwrap().health, 100 - 79);
         // The next one kills them, and the kill is theirs.
         w.players[0].as_mut().unwrap().cooldowns = [0; 2];
         fire(&mut w, 2);
-        let (_, _, events) = fly(&mut w, 2);
+        let (_, _, events) = fly(&mut w, 5);
         assert!(events.contains(&GameEvent::Killed { killer: 0, victim: 0, cause: KillCause::Rocket }), "{events:?}");
     }
 
@@ -2414,19 +2420,29 @@ weapon 0 0 9 rifle
     }
 
     #[test]
-    fn rockets_damage_vehicles_but_not_who_is_inside() {
+    fn rockets_destroy_vehicles_in_one_hit() {
         let mut w = garage();
         drive_off(&mut w);
-        // Player 1 is in front of the car, facing it, aiming at its nose.
+        w.drain_events();
+        // A blast 1 m beside the car takes 1 - 1 / 3.5 of the damage off it,
+        // and nothing off who's inside.
+        let beside = add(car(&w).model.body().pos, [2.0, 0.0, 0.0]);
+        w.explode(Rocket { id: 7, owner: Some(1), origin: [0.0; 3], dir: [1.0, 0.0, 0.0], fired: 0 }, beside, None);
+        assert_eq!(w.drain_events(), [GameEvent::RocketExploded { rocket: 7, pos: beside, hit: false }]);
+        assert_eq!(car(&w).health, 500 - 357);
+        assert_eq!(w.player(0).unwrap().health, MAX_HEALTH);
+        // Player 1 is in front of the car, facing it, aiming at its nose. A
+        // direct hit does all 500, so the car blows up with them inside.
         place(&mut w, 1, [0.0, 0.0, -2.0]);
         arm(&mut w, 1, Weapon::Rocket);
         let pitch = ((0.75 - EYE_HEIGHT) / 6.0f32).atan();
         w.push_input(1, Input { seq: 1, yaw: std::f32::consts::PI, pitch, buttons: BTN_FIRE, ..Default::default() });
         w.step();
-        let (pos, hit, _) = fly(&mut w, 10);
+        let (pos, hit, events) = fly(&mut w, 10);
         assert!((pos[2] - 3.9).abs() < 0.1 && !hit, "{pos:?}");
-        assert_eq!(car(&w).health, 500 - Weapon::Rocket.stats().damage as u16);
-        assert_eq!(w.player(0).unwrap().health, MAX_HEALTH);
+        assert_eq!(Weapon::Rocket.stats().damage, VehicleKind::Car.stats().health);
+        assert!(events.iter().any(|e| matches!(e, GameEvent::VehicleDestroyed { vehicle: 0, .. })), "{events:?}");
+        assert!(events.contains(&GameEvent::Killed { killer: 1, victim: 0, cause: KillCause::Explosion }), "{events:?}");
     }
 
     #[test]

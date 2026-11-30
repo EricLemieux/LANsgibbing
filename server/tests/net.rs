@@ -273,7 +273,7 @@ fn shoot_until_killed() {
     let yaw = (-(pb[0] - pa[0])).atan2(-(pb[2] - pa[2]));
 
     // Level shots from eye height go at the head.
-    let shots_to_kill = MAX_HEALTH.div_ceil(Weapon::Pistol.stats().headshot_damage) as usize;
+    let shots_to_kill = u16::from(MAX_HEALTH).div_ceil(Weapon::Pistol.stats().headshot_damage) as usize;
     let killed = ServerMsg::Killed { killer: a_id, victim: b_id, cause: KillCause::Shot };
     a.play(0, click_at(yaw), |c| c.inbox.contains(&killed));
     let hits: Vec<(bool, Weapon)> = a

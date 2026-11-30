@@ -89,12 +89,14 @@ than itself.
 | pistol | 50 | 100 | once per click, as fast as you can click |
 | rifle | 20 | 40 | twice a second while held |
 | sniper | 100 | 200 | once per click, then waits 2 s |
-| rocket | 100 | 100 | once a second while held |
+| rocket | 500 | 500 | once a second while held |
 
 The rocket launcher fires rockets that fly at 25 m/s and blow up on whatever
-they hit. A direct hit does 100, which kills. The blast hurts everyone within
-3.5 m, you included, from 100 at its heart down to nothing at the edge, unless
-a wall is in the way. It damages cars too, but not the people inside them.
+they hit. A direct hit does 500, enough to destroy a car and everyone in it.
+The blast hurts everyone within 3.5 m, you included, from 500 at its heart
+down to nothing at the edge, unless a wall is in the way. That kills anyone
+within 2.8 m, so a near miss is enough. People inside a car are safe from
+the blast itself; the car takes the damage.
 Arena, ramps and duel each have one launcher.
 
 Players hold two weapons and spawn with a pistol. Weapons lie on pads around

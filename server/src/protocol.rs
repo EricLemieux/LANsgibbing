@@ -78,15 +78,16 @@ pub enum Weapon {
 pub struct WeaponStats {
     /// Used in map files, server options and the client's HUD.
     pub name: &'static str,
-    pub damage: u8,
-    pub headshot_damage: u8,
+    pub damage: u16,
+    pub headshot_damage: u16,
     /// Fires every time it can while fire is held. Otherwise each shot needs
     /// a new press.
     pub automatic: bool,
     /// Simulated inputs after a shot before this weapon can fire again.
     pub fire_interval: u8,
     /// Fires a rocket instead of a hitscan shot. It does `damage` to what it
-    /// hits and to anything at the heart of its blast.
+    /// hits and to anything at the heart of its blast: enough to destroy a
+    /// car, and to kill a player 2.8 m from the blast.
     pub rocket: bool,
 }
 
@@ -94,7 +95,7 @@ const WEAPON_STATS: [WeaponStats; 4] = [
     WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 0, rocket: false },
     WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 15, rocket: false },
     WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 60, rocket: false },
-    WeaponStats { name: "rocket", damage: 100, headshot_damage: 100, automatic: true, fire_interval: 30, rocket: true },
+    WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 30, rocket: true },
 ];
 
 impl Weapon {

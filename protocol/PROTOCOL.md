@@ -71,11 +71,11 @@ packet it can't decode.
 | 1 | `pistol` | 50 | 100 | once per press | 0 |
 | 2 | `rifle` | 20 | 40 | while held | 15 (2 shots/s) |
 | 3 | `sniper` | 100 | 200 | once per press | 60 (2 s) |
-| 4 | `rocket` | 100 | 100 | while held | 30 (1 s) |
+| 4 | `rocket` | 500 | 500 | while held | 30 (1 s) |
 
 Body and Head are damage per hit. The rocket launcher fires rockets rather
-than hitscan shots (see Rockets); its damage is what a direct hit does. ID 0
-on the wire means no weapon. A
+than hitscan shots (see Rockets); its damage is what a direct hit does,
+enough to destroy a car. ID 0 on the wire means no weapon. A
 weapon's `fire_interval` is how many simulated inputs it waits after firing
 before it can fire again; 0 means the next press can fire.
 
@@ -323,8 +323,8 @@ are on that tick.
 
 A rocket's blast hurts every living player on foot and every vehicle near
 it, the shooter included. What the rocket hit directly takes the weapon's
-full damage (100). Everything else takes
-`round(100 × (1 - d / SPLASH_RADIUS))`, nothing at `SPLASH_RADIUS` or
+full damage (500). Everything else takes
+`round(500 × (1 - d / SPLASH_RADIUS))`, nothing at `SPLASH_RADIUS` or
 beyond, where `d` is the distance from the blast to:
 
 - for a player, the nearest point of their collision box
@@ -333,7 +333,8 @@ beyond, where `d` is the distance from the blast to:
 The map shields a player if a map box or the floor is in the way of both
 the line from the blast to that nearest point and the line to the middle
 of their collision box. It shields a vehicle if one is in the way of the
-line to its centre. A kill is cause rocket, credited to the shooter, or to
+line to its centre. So a blast kills a player at full health out to 2.8 m,
+and destroys a whole car only with a direct hit. A kill is cause rocket, credited to the shooter, or to
 the victim if the shooter has left. During intermission blasts do no
 damage. Players inside vehicles are safe; their vehicle takes the damage.
 
