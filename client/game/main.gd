@@ -20,62 +20,18 @@ const Rockets := preload("res://game/rockets.gd")
 const Hud := preload("res://game/hud.gd")
 const Menu := preload("res://game/menu.gd")
 const Level := preload("res://game/level.gd")
+const CameraRig := preload("res://game/camera_rig.gd")
 
 const MOUSE_SENSITIVITY := 0.0025
 ## Radians per second with the right stick all the way over.
 const STICK_LOOK_SPEED := 3.0
-## Holding zoom on foot narrows the field of view to ZOOM_FOV degrees over
-## ZOOM_SECONDS. Looking slows to match, so the view crosses the screen at
-## the same speed, and your gun slides under the crosshair (see ADS_GRIP_Z).
-const ZOOM_FOV := 30.0
-const ZOOM_SECONDS := 0.12
-## At full recoil your gun jumps RECOIL_KICK metres back with its barrel
-## tipped up RECOIL_RISE radians, and the view tips up RECOIL_PUNCH degrees.
-## Only what's drawn moves, not where you aim. The fraction of the kick left
-## after one second is exp(-RECOIL_RETURN).
-const RECOIL_KICK := 0.12
-const RECOIL_RISE := 0.35
-const RECOIL_PUNCH := 1.5
-const RECOIL_RETURN := 12.0
-## Taking SHAKE_DAMAGE or more in one go shakes the view by up to
-## SHAKE_DEGREES (pitch, yaw, roll) for SHAKE_SECONDS. Smaller hits shake
-## less, for less time. The shake wobbles about SHAKE_SPEED times a second.
-const SHAKE_DAMAGE := 40.0
-const SHAKE_DEGREES := Vector3(3.0, 3.0, 5.0)
-const SHAKE_SECONDS := 0.5
-const SHAKE_SPEED := 18.0
-## Your own gun: where its grip sits relative to the camera, and its size.
-const VIEWMODEL_GRIP := Vector3(0.2, -0.22, -0.45)
-const VIEWMODEL_SCALE := 0.6
-## Zoomed in, the gun slides below the middle of the view, this far in
-## front of the camera, with the top of its box ADS_DROP metres below the
-## crosshair: low enough to see past, close enough that its back runs off
-## the bottom of the screen.
-## Both are as they'd look unzoomed: the gun stays the same size on screen
-## however far the view narrows. Recoil kicks it back ADS_KICK as far as at
-## the hip, so it doesn't come through the camera.
-const ADS_GRIP_Z := -0.17
-const ADS_DROP := 0.05
-const ADS_KICK := 0.3
-## In a vehicle the camera follows it from CHASE_DISTANCE away, looking at a
-## point CHASE_LOOK_HEIGHT above its centre, from CHASE_ELEVATION radians
-## above level when the mouse hasn't tilted it.
-const CHASE_DISTANCE := 7.0
-const CHASE_LOOK_HEIGHT := 1.0
-const CHASE_ELEVATION := 0.35
 
+## Where we aim. The camera adds recoil and shake on top only as drawn.
 var _yaw := 0.0
 var _pitch := 0.0
-## The camera's field of view in degrees when not zoomed.
-var _fov := 75.0
 var _prediction := Prediction.new()
 var _interp := Interpolation.new()
 var _health := P.MAX_HEALTH
-## The kick from our last shot, times the weapon's `recoil`, easing to 0.
-var _recoil := 0.0
-## How shaken the view is from 0 to 1, falling to 0 over SHAKE_SECONDS.
-var _trauma := 0.0
-var _shake_noise := FastNoiseLite.new()
 var _names := {}  # player_id -> String
 var _colours := {}  # player_id -> 0xRRGGBB, from the server
 var _models := {}  # player_id -> Node3D
@@ -92,13 +48,12 @@ var _last_tick := 0
 var _last_ack := 0
 var _has_snapshot := false
 
-var _camera: Camera3D
+var _camera: CameraRig
 var _effects: Effects
 var _rockets: Rockets
 var _hud: Hud
 var _menu: Menu
 var _level: Level
-var _viewmodel: Node3D
 
 
 func _ready() -> void:
@@ -131,7 +86,7 @@ func _unhandled_input(event: InputEvent) -> void:
         return
     var captured := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
     if event is InputEventMouseMotion and captured:
-        var turn: Vector2 = event.relative * MOUSE_SENSITIVITY * _look_scale()
+        var turn: Vector2 = event.relative * MOUSE_SENSITIVITY * _camera.look_scale()
         _yaw = wrapf(_yaw - turn.x, -PI, PI)
         _pitch = clampf(_pitch - turn.y, -P.MAX_PITCH, P.MAX_PITCH)
     elif event.is_action_pressed("ui_cancel"):
@@ -162,7 +117,7 @@ func _physics_process(_delta: float) -> void:
     var seq := Net.send_input(move, _yaw, _pitch, buttons, _interp.render_tick)
     var fired := _prediction.apply(seq, move, _yaw, buttons)
     if fired != P.WEAPON_NONE:
-        _recoil = Models.WEAPON_LOOKS[fired].recoil
+        _camera.kick(fired)
         if not P.WEAPONS[fired].rocket:
             _local_tracer(fired)
 
@@ -171,23 +126,19 @@ func _process(delta: float) -> void:
     if Net.state == Net.State.JOINED and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
         var look := Input.get_vector("look_left", "look_right", "look_up", "look_down")
         # Squared, so small stick movements aim finely.
-        look *= look.length() * STICK_LOOK_SPEED * delta * _look_scale()
+        look *= look.length() * STICK_LOOK_SPEED * delta * _camera.look_scale()
         _yaw = wrapf(_yaw - look.x, -PI, PI)
         _pitch = clampf(_pitch - look.y, -P.MAX_PITCH, P.MAX_PITCH)
     _interp.advance(delta)
     var mine := _prediction.state
     var riding := _interp.sample_vehicle(mine.vehicle) if mine.vehicle >= 0 else {}
     if riding.is_empty():
-        _camera.position = _prediction.render_pos() + Vector3.UP * P.EYE_HEIGHT
-        _camera.rotation = Vector3(_pitch, _yaw, 0.0)
+        _camera.first_person(_prediction.render_pos() + Vector3.UP * P.EYE_HEIGHT, _yaw, _pitch)
     else:
-        _chase(riding)
-    _jolt_camera(delta)
+        _camera.chase(riding, _yaw, _pitch)
     var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty()
     var zoomed := armed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("zoom")
-    _camera.fov = move_toward(_camera.fov, ZOOM_FOV if zoomed else _fov, (_fov - ZOOM_FOV) / ZOOM_SECONDS * delta)
-    Models.show_gun(_viewmodel, mine.weapon() if armed else P.WEAPON_NONE)
-    _aim_gun()
+    _camera.update(delta, mine.weapon() if armed else P.WEAPON_NONE, zoomed)
     _hud.show_crosshair(riding.is_empty())
 
     for id in _models:
@@ -325,8 +276,7 @@ func _on_disconnected() -> void:
     _vehicle_models.clear()
     _latest_entities.clear()
     _riding = -1
-    _recoil = 0.0
-    _trauma = 0.0
+    _camera.reset()
     Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
@@ -343,9 +293,8 @@ func _local_tracer(weapon: int) -> void:
     var dist: float = Net.map.raycast(eye, dir, P.WEAPON_RANGE)
     var aim := Basis.from_euler(Vector3(_pitch, _yaw, 0.0))
     var look: Dictionary = Models.WEAPON_LOOKS[weapon]
-    # From the end of the viewmodel's barrel, so it isn't a dot.
-    var muzzle := _viewmodel.transform * Vector3(0, 0, Models.GRIP_BACK - look.size.z)
-    _effects.tracer(eye + aim * muzzle, eye + dir * dist, look.tracer.lightened(0.3), look.tracer_seconds)
+    # From the end of the gun in hand, so it isn't a dot.
+    _effects.tracer(eye + aim * _camera.muzzle(weapon), eye + dir * dist, look.tracer.lightened(0.3), look.tracer_seconds)
 
 
 ## What an interact press would do, the way the server decides
@@ -422,40 +371,6 @@ func _interact_prompt() -> String:
     return ""
 
 
-## Places your gun between the hip and the middle of the view, by how far
-## the camera has zoomed, with the recoil on top.
-func _aim_gun() -> void:
-    var weapon: int = _viewmodel.get_meta("weapon")
-    if weapon == P.WEAPON_NONE:
-        return
-    var zoom := clampf(inverse_lerp(_fov, ZOOM_FOV, _camera.fov), 0.0, 1.0) if _fov > ZOOM_FOV else 0.0
-    var sights := Vector3(0.0, -Models.WEAPON_LOOKS[weapon].size.y / 2 * VIEWMODEL_SCALE - ADS_DROP, ADS_GRIP_Z)
-    var grip := VIEWMODEL_GRIP.lerp(sights, zoom) + Vector3.BACK * _recoil * RECOIL_KICK * lerpf(1.0, ADS_KICK, zoom)
-    var hip := Transform3D(Basis(Vector3.RIGHT, _recoil * RECOIL_RISE).scaled_local(Vector3.ONE * VIEWMODEL_SCALE), grip)
-    # Squeezing camera space across but not in depth undoes the zoom on
-    # screen without moving the gun out into walls.
-    var shrink := _look_scale()
-    _viewmodel.transform = Transform3D(Basis.from_scale(Vector3(shrink, shrink, 1.0)), Vector3.ZERO) * hip
-
-
-## Scales mouse and stick looking by how far the camera is zoomed in.
-func _look_scale() -> float:
-    return tan(deg_to_rad(_camera.fov) / 2) / tan(deg_to_rad(_fov) / 2)
-
-
-## Places the camera behind and above a vehicle, turned by the mouse, and
-## pulls it in front of any wall in the way.
-func _chase(v: Dictionary) -> void:
-    var target: Vector3 = v.pos + Vector3.UP * CHASE_LOOK_HEIGHT
-    var up := clampf(CHASE_ELEVATION - _pitch, -0.2, 1.4)
-    var back := Vector3(sin(_yaw) * cos(up), sin(up), cos(_yaw) * cos(up))
-    var room: float = Net.map.raycast(target, back, CHASE_DISTANCE) if Net.map != null else CHASE_DISTANCE
-    var at := target + back * maxf(room - 0.3, 1.0)
-    at.y = maxf(at.y, 0.3)
-    _camera.position = at
-    _camera.look_at(target)
-
-
 ## Returns the model for a player, creating it on first use. Remote models
 ## stay hidden until _process places them; your own is never shown because
 ## the camera sits inside it.
@@ -517,21 +432,7 @@ func _on_vehicle_destroyed(id: int, pos: Vector3) -> void:
 ## Flashes the screen red and shakes the view, harder for a bigger hit.
 func _hurt(damage: int) -> void:
     _hud.flash(Hud.HURT_FLASH)
-    _trauma = minf(_trauma + damage / SHAKE_DAMAGE, 1.0)
-
-
-## Tips the view up by the recoil and shakes it by the trauma, on top of
-## where _process pointed it this frame, and eases both off. Turning the
-## camera this way leaves _yaw and _pitch, our aim, alone.
-func _jolt_camera(delta: float) -> void:
-    _recoil *= exp(-RECOIL_RETURN * delta)
-    _trauma = move_toward(_trauma, 0.0, delta / SHAKE_SECONDS)
-    var shake := SHAKE_DEGREES * _trauma
-    var t := Time.get_ticks_msec() / 1000.0 * SHAKE_SPEED
-    # Each axis reads its own row of the noise, so they wobble separately.
-    _camera.rotate_object_local(Vector3.UP, deg_to_rad(shake.y * _shake_noise.get_noise_2d(t, 10.0)))
-    _camera.rotate_object_local(Vector3.RIGHT, deg_to_rad(shake.x * _shake_noise.get_noise_2d(t, 0.0) + _recoil * RECOIL_PUNCH))
-    _camera.rotate_object_local(Vector3.BACK, deg_to_rad(shake.z * _shake_noise.get_noise_2d(t, 20.0)))
+    _camera.shake(damage)
 
 
 func _build_world() -> void:
@@ -559,15 +460,9 @@ func _build_world() -> void:
     sun.shadow_enabled = true
     add_child(sun)
 
-    _camera = Camera3D.new()
-    _camera.fov = _fov
+    _camera = CameraRig.new()
+    _camera.name = "Camera"
     add_child(_camera)
-    # One wobble per unit, so SHAKE_SPEED sets how fast the view shakes.
-    _shake_noise.frequency = 1.0
-    _viewmodel = Models.gun()
-    _viewmodel.position = VIEWMODEL_GRIP
-    _viewmodel.scale = Vector3.ONE * VIEWMODEL_SCALE
-    _camera.add_child(_viewmodel)
 
 
 func _build_ui() -> void:
