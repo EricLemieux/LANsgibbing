@@ -208,6 +208,8 @@ pub struct Brain {
     route: Route,
     /// Times in a row it got stuck on the way to the goal.
     stuck: u32,
+    /// Weapon spawners it found no way to, and the tick it'll try again.
+    out_of_reach: Vec<(usize, u32)>,
     /// -1, 0 or 1: strafing left, standing or strafing right, until the
     /// tick after.
     strafe: f32,
@@ -241,6 +243,7 @@ impl Brain {
             goal: None,
             route: Route::default(),
             stuck: 0,
+            out_of_reach: Vec::new(),
             strafe: 0.0,
             strafe_until: 0,
             buttons: 0,
@@ -590,6 +593,13 @@ impl Brain {
         // been looked into.
         match goal.why {
             Why::Pickup(i) if map.weapons.get(i).is_some_and(|w| len(sub(w.pos, me.pos)) <= PICKUP_RADIUS) => {}
+            // Somewhere a spawn leads but nowhere from here does, like a
+            // ledge too high to climb: leave it be for a while.
+            Why::Pickup(i) => {
+                self.out_of_reach.retain(|&(_, until)| self.tick < until);
+                self.out_of_reach.push((i, self.tick + PICKUP_TICKS));
+                self.goal = None;
+            }
             Why::Heal(i) if let Some(&pack) = map.health_packs.get(i) => {
                 let (dx, dz) = (pack[0] - me.pos[0], pack[2] - me.pos[2]);
                 let d = dx.hypot(dz);
@@ -725,6 +735,7 @@ impl Brain {
         }
         (0..self.pickups.len().min(map.weapons.len()))
             .filter(|&i| self.pickup_gain(me, i) > 0.25)
+            .filter(|&i| !self.out_of_reach.iter().any(|&(j, until)| j == i && self.tick < until))
             .map(|i| (len(sub(map.weapons[i].pos, me.pos)), i))
             .filter(|&(d, _)| d < PICKUP_RANGE)
             .min_by(|a, b| a.0.total_cmp(&b.0))

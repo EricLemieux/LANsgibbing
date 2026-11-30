@@ -124,6 +124,24 @@ weapon 0 2 0 sniper
 }
 
 #[test]
+fn bots_give_up_on_weapons_they_cant_reach() {
+    // The spawn up on the ledge makes it somewhere a bot can be, but nobody
+    // on the floor can climb up there.
+    let ledge = "\
+lansgibbing-map 1
+name ledge
+bounds -10 -10 10 10
+box -10 0 -10 10 2 -6
+spawn 0 0 5 0
+spawn 0 2 -8 0
+weapon 0 2 -8 sniper
+";
+    let p = play(Arc::new(Map::parse(ledge).unwrap()), WeaponRules::default(), &[6], 20);
+    let walked: f32 = p.trail[0].windows(2).map(|w| super::nav::flat_dist(w[0], w[1])).sum();
+    assert!(walked > 20.0, "walked {walked} m");
+}
+
+#[test]
 fn hurt_bots_fetch_health_from_behind_a_wall() {
     let clinic = "\
 lansgibbing-map 1
