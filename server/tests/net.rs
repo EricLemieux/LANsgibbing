@@ -4,20 +4,20 @@
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
-use lan_fps_server::protocol::{
+use lansgibbing_server::protocol::{
     ClientMsg, Input, KillCause, RejectReason, ServerMsg, Weapon, BTN_FIRE, CHANNEL_COUNT, DEFAULT_COLOURS, CH_RELIABLE,
     CH_UNRELIABLE, MOVE_SPEED, PROTOCOL_VERSION,
 };
-use lan_fps_server::game::Game;
-use lan_fps_server::map::{fnv1a, Map};
-use lan_fps_server::mode::Deathmatch;
-use lan_fps_server::server::Server;
-use lan_fps_server::sim::WeaponRules;
+use lansgibbing_server::game::Game;
+use lansgibbing_server::map::{fnv1a, Map};
+use lansgibbing_server::mode::Deathmatch;
+use lansgibbing_server::server::Server;
+use lansgibbing_server::sim::WeaponRules;
 use rusty_enet::{Event, Host, HostSettings, Packet, PeerID};
 
 /// Open floor, spawns on a 12 m cross.
 const OPEN_MAP: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name open
 bounds -20 -20 20 20
 spawn 12 0 0 1.5708
@@ -55,10 +55,10 @@ fn start_with_rules(
 ) -> (SocketAddr, Option<SocketAddr>) {
     let map = std::sync::Arc::new(Map::parse(map).unwrap());
     let game = Game::new(map, Box::new(Deathmatch { score_limit, time_limit_ticks: 18_000, weapons }), 300);
-    let persist = db.map(|path| lan_fps_server::persist::Persist::open(path).unwrap());
+    let persist = db.map(|path| lansgibbing_server::persist::Persist::open(path).unwrap());
     let mut server = Server::bind("127.0.0.1:0", game, persist).unwrap();
     let http = admin.then(|| {
-        let (http, link) = lan_fps_server::admin::start("127.0.0.1:0", db.map(Into::into), MAPS.into()).unwrap();
+        let (http, link) = lansgibbing_server::admin::start("127.0.0.1:0", db.map(Into::into), MAPS.into()).unwrap();
         server.set_admin(link);
         http
     });
@@ -141,7 +141,7 @@ impl Client {
         seq
     }
 
-    fn latest_snapshot(&self) -> Option<(u32, u32, Vec<lan_fps_server::protocol::EntityState>)> {
+    fn latest_snapshot(&self) -> Option<(u32, u32, Vec<lansgibbing_server::protocol::EntityState>)> {
         self.inbox.iter().rev().find_map(|m| match m {
             ServerMsg::Snapshot { tick, last_input_seq, entities, .. } => Some((*tick, *last_input_seq, entities.clone())),
             _ => None,
@@ -237,7 +237,7 @@ fn rejects_input_before_hello() {
 #[test]
 fn rejects_when_full() {
     let addr = start_server();
-    let mut clients: Vec<_> = (0..lan_fps_server::protocol::MAX_PLAYERS)
+    let mut clients: Vec<_> = (0..lansgibbing_server::protocol::MAX_PLAYERS)
         .map(|i| {
             let mut c = Client::connect(addr);
             c.hello(&format!("p{i}"));
@@ -258,7 +258,7 @@ fn click_at(yaw: f32) -> impl FnMut(u32) -> Input {
 
 #[test]
 fn shoot_until_killed() {
-    use lan_fps_server::protocol::MAX_HEALTH;
+    use lansgibbing_server::protocol::MAX_HEALTH;
     let addr = start_server();
     let mut a = Client::connect(addr);
     let a_id = a.hello("a");
@@ -295,7 +295,7 @@ fn shoot_until_killed() {
 #[test]
 fn large_map_arrives_intact() {
     // ~2000 boxes is about 50 KB, so ENet has to fragment the MapData packet.
-    let mut src = String::from("lan-fps-map 1\nname big\nbounds -100 -100 100 100\nspawn 0 0 0 0\n");
+    let mut src = String::from("lansgibbing-map 1\nname big\nbounds -100 -100 100 100\nspawn 0 0 0 0\n");
     for i in 0..2000 {
         let x = 2 + (i % 40) * 2;
         let z = 2 + (i / 40) * 2;
@@ -330,7 +330,7 @@ struct TempDb(std::path::PathBuf);
 impl TempDb {
     fn new(tag: &str) -> Self {
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        Self(std::env::temp_dir().join(format!("lan-fps-net-{tag}-{}-{n}.db", std::process::id())))
+        Self(std::env::temp_dir().join(format!("lansgibbing-net-{tag}-{}-{n}.db", std::process::id())))
     }
 }
 
@@ -715,7 +715,7 @@ fn loadout(c: &Client, id: u8) -> Option<([Option<Weapon>; 2], u8)> {
 
 #[test]
 fn weapon_rules_pickups_and_swaps() {
-    use lan_fps_server::protocol::{BTN_INTERACT, BTN_SWAP};
+    use lansgibbing_server::protocol::{BTN_INTERACT, BTN_SWAP};
     use Weapon::*;
     // The lone player spawns at (12, 0, 0), a metre from the rifle.
     let map = format!("{OPEN_MAP}weapon 12 0 1 rifle\nweapon 0 0 0 sniper\nweapon 0 0 5\n");
@@ -743,7 +743,7 @@ fn weapon_rules_pickups_and_swaps() {
     });
 }
 
-fn vehicles(c: &Client) -> Option<Vec<lan_fps_server::protocol::VehicleState>> {
+fn vehicles(c: &Client) -> Option<Vec<lansgibbing_server::protocol::VehicleState>> {
     c.inbox.iter().rev().find_map(|m| match m {
         ServerMsg::Snapshot { vehicles, .. } => Some(vehicles.clone()),
         _ => None,
@@ -758,7 +758,7 @@ fn seat(c: &Client, id: u8) -> Option<(Option<u8>, u8)> {
 
 #[test]
 fn getting_in_driving_and_getting_out() {
-    use lan_fps_server::protocol::{VehicleKind, BTN_INTERACT, VEHICLE_COLOUR};
+    use lansgibbing_server::protocol::{VehicleKind, BTN_INTERACT, VEHICLE_COLOUR};
     // The lone player spawns at (12, 0, 0), just behind a car facing -Z.
     let (addr, _) = start_with_rules(&format!("{OPEN_MAP}vehicle 12 0 -3 0\n"), 20, None, false, WeaponRules::default());
     let mut c = Client::connect(addr);

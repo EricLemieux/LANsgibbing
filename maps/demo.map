@@ -1,4 +1,4 @@
-lan-fps-map 1
+lansgibbing-map 1
 # The stage for `just demo`: client/demo/demo.gd walks its players to marks
 # here, so moving anything means moving the marks in that script too.
 #

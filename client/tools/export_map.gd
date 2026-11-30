@@ -62,7 +62,7 @@ func _initialize() -> void:
 	for b in boxes:
 		extent = extent.merge(b.aabb)
 	var lines: Array[String] = [
-		"lan-fps-map 1",
+		"lansgibbing-map 1",
 		"# Exported from %s. Edit the scene and re-export rather than editing this file." % args[0],
 		"name %s" % args[1].get_file().get_basename(),
 		"bounds %s" % _nums([extent.position.x, extent.position.z, extent.end.x, extent.end.z]),

@@ -1360,7 +1360,7 @@ func _build_ui() -> void:
     var title := Label.new()
     # Release builds stamp application/config/version (see `just release`).
     var version: String = ProjectSettings.get_setting("application/config/version", "")
-    title.text = "lan-fps %s" % version if not version.is_empty() else "lan-fps"
+    title.text = "LANsgibbing %s" % version if not version.is_empty() else "LANsgibbing"
     title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
     box.add_child(title)
     _address = LineEdit.new()

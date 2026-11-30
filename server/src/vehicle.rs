@@ -546,7 +546,7 @@ mod tests {
 
     /// A big empty floor.
     const FLAT: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name flat
 bounds -200 -200 200 200
 spawn 0 0 0 0
@@ -664,7 +664,7 @@ spawn 0 0 0 0
     /// A 3 m wall across the car's path at z -20..-19.5, and an 18 degree
     /// ramp at x = 40 up to the edge of a 2 m drop.
     const WALLS: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name walls
 bounds -100 -100 100 100
 box -10 0 -20 10 3 -19.5

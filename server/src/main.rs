@@ -1,17 +1,17 @@
 use std::process::exit;
 use std::sync::Arc;
 
-use lan_fps_server::admin;
-use lan_fps_server::game::Game;
-use lan_fps_server::map::Map;
-use lan_fps_server::mode::Deathmatch;
-use lan_fps_server::persist::Persist;
-use lan_fps_server::protocol::{Weapon, TICK_RATE};
-use lan_fps_server::server::Server;
-use lan_fps_server::sim::WeaponRules;
+use lansgibbing_server::admin;
+use lansgibbing_server::game::Game;
+use lansgibbing_server::map::Map;
+use lansgibbing_server::mode::Deathmatch;
+use lansgibbing_server::persist::Persist;
+use lansgibbing_server::protocol::{Weapon, TICK_RATE};
+use lansgibbing_server::server::Server;
+use lansgibbing_server::sim::WeaponRules;
 
 const USAGE: &str = "\
-usage: lan-fps-server [options]
+usage: lansgibbing-server [options]
   --bind ADDR          UDP address to listen on (default 0.0.0.0:7777)
   --map PATH           map file (default maps/arena.map)
   --maps DIR           folder of .map files the web admin can switch to
@@ -25,7 +25,7 @@ usage: lan-fps-server [options]
   --spawn-weapon NAME  what players spawn holding: one of --weapons, or none
                        (default the first of --weapons)
   --db PATH            SQLite file for players, ratings and results
-                       (default data/lan-fps.db; created if missing)
+                       (default data/lansgibbing.db; created if missing)
   --no-db              run without a database: no ratings, nothing saved
   --admin ADDR         web admin address (default 127.0.0.1:7780). It has
                        no login, so only bind it beyond loopback on a
@@ -42,7 +42,7 @@ fn main() {
     let mut intermission: u32 = 10;
     let mut weapons = Weapon::ALL.to_vec();
     let mut spawn_weapon: Option<Option<Weapon>> = None;
-    let mut db_path = Some("data/lan-fps.db".to_string());
+    let mut db_path = Some("data/lansgibbing.db".to_string());
     let mut admin_addr = Some("127.0.0.1:7780".to_string());
 
     let mut args = std::env::args().skip(1);
@@ -68,7 +68,7 @@ fn main() {
             "--admin" => admin_addr = Some(value()),
             "--no-admin" => admin_addr = None,
             "-V" | "--version" => {
-                println!("lan-fps-server {}", lan_fps_server::VERSION);
+                println!("lansgibbing-server {}", lansgibbing_server::VERSION);
                 return;
             }
             "-h" | "--help" => {
@@ -121,7 +121,7 @@ fn main() {
             eprintln!("warning: the admin has no login; anyone who can reach {local} can kick players");
         }
     }
-    eprintln!("lan-fps server {} listening on {}", lan_fps_server::VERSION, server.local_addr().map_or(bind, |a| a.to_string()));
+    eprintln!("LANsgibbing server {} listening on {}", lansgibbing_server::VERSION, server.local_addr().map_or(bind, |a| a.to_string()));
     server.run();
 }
 

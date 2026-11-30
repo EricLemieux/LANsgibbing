@@ -1,13 +1,17 @@
-# lan-fps
+# LANsgibbing
 
-A small multiplayer FPS for playing over a LAN. The Godot 4 client talks to an
-authoritative Rust server over ENet. `protocol/PROTOCOL.md` is the wire format
-and the simulation rules both sides follow.
+A small multiplayer FPS for playing over a LAN. The name mashes up LANsgiving,
+a LAN party over Thanksgiving, and gibbing, which is what old-school shooters
+call blowing a player into chunks.
+
+The Godot 4 client talks to an authoritative Rust server over ENet.
+`protocol/PROTOCOL.md` is the wire format and the simulation rules both sides
+follow.
 
 ## Running
 
 ```
-just server                      # 0.0.0.0:7777, maps/arena.map, data/lan-fps.db,
+just server                      # 0.0.0.0:7777, maps/arena.map, data/lansgibbing.db,
                                  # admin at http://127.0.0.1:7780/
 just client 192.168.1.20:7777 ada
 just dev                         # local playtest: server + 2 tiled client windows
@@ -38,7 +42,7 @@ just release 1.2.3               # or VERSION=1.2.3 just release
 
 This builds `dist/1.2.3/` with a Linux `.tar.gz`, a Windows `.zip` and
 `SHA256SUMS`. Each archive has the client, the server, `maps/` and this README.
-The version goes into the server (`lan-fps-server --version`, the admin page,
+The version goes into the server (`lansgibbing-server --version`, the admin page,
 match records), the client's menu title, and the Windows exe's file version.
 Building needs `mingw-w64-gcc` and the Rust `x86_64-pc-windows-gnu` target for
 the Windows server. There's no web build: browsers can't use ENet's UDP.
@@ -72,7 +76,7 @@ Players are a box body with a ball head, and those are also the hitboxes. A
 head hit does twice a body hit's damage. White eyes on the head show which way
 a player faces; they're only drawn, so shots pass through them.
 
-The server keeps a SQLite database (`--db`, default `data/lan-fps.db`; `--no-db`
+The server keeps a SQLite database (`--db`, default `data/lansgibbing.db`; `--no-db`
 turns it off). A worker thread owns the connection, so the game loop never waits
 on it. The database holds:
 

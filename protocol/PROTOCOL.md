@@ -1,4 +1,4 @@
-# lan-fps wire protocol
+# LANsgibbing wire protocol
 
 Version **11**. This file is the source of truth. `server/src/protocol.rs` and
 `client/net/protocol.gd` mirror it by hand, so change all three together and
@@ -33,7 +33,7 @@ packet it can't decode.
 
 | Name | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 10 | |
+| `PROTOCOL_VERSION` | 12 | |
 | `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
@@ -110,7 +110,7 @@ A map is UTF-8 text, one statement per line. `#` starts a comment; blank
 lines are ignored. Numbers are decimal floats.
 
 ```
-lan-fps-map 1                       first non-blank line, exactly
+lansgibbing-map 1                       first non-blank line, exactly
 name arena                          1-32 of [A-Za-z0-9_-]
 bounds MIN_X MIN_Z MAX_X MAX_Z      play area; the floor is y = 0
 box MIN_X MIN_Y MIN_Z MAX_X MAX_Y MAX_Z [YAW PITCH ROLL]

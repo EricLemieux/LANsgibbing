@@ -5,7 +5,7 @@ extends RefCounted
 ## Rust versions. See map.rs for how rotated boxes collide.
 
 const P := preload("res://net/protocol.gd")
-const MAGIC := "lan-fps-map 1"
+const MAGIC := "lansgibbing-map 1"
 ## Slack for touching surfaces. Same value as COLLISION_EPS in map.rs.
 const COLLISION_EPS := 1e-4
 ## Below this two directions count as parallel. Same as PARALLEL in map.rs.

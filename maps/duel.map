@@ -1,4 +1,4 @@
-lan-fps-map 1
+lansgibbing-map 1
 # Small open room for the shooter/victim bot test: nothing blocks the line of
 # sight between the two spawns. The weapons are off to the sides, so the
 # bots' walk from one spawn toward the other passes none of them.

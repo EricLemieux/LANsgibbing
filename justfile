@@ -19,7 +19,7 @@ dev clients="2" *args:
     cargo build -q --manifest-path server/Cargo.toml
     pids=()
     trap 'kill "${pids[@]}" 2>/dev/null; wait 2>/dev/null' EXIT
-    server/target/debug/lan-fps-server --bind 127.0.0.1:7777 {{args}} & server=$!
+    server/target/debug/lansgibbing-server --bind 127.0.0.1:7777 {{args}} & server=$!
     pids+=($server)
     # Wait for the admin page, which comes up just before the game port.
     for _ in $(seq 50); do
@@ -51,7 +51,7 @@ test:
 e2e:
     #!/usr/bin/env bash
     set -euo pipefail
-    srv=server/target/debug/lan-fps-server
+    srv=server/target/debug/lansgibbing-server
     cargo build -q --manifest-path server/Cargo.toml
     pids=()
     trap 'kill "${pids[@]}" 2>/dev/null; rm -f "$big" "$db" "$db-wal" "$db-shm" "$kicklog" "$maplog"' EXIT
@@ -61,7 +61,7 @@ e2e:
     kicklog=$(mktemp)
     maplog=$(mktemp)
     {
-        printf 'lan-fps-map 1\nname big\nbounds -100 -100 100 100\nspawn 0 0 0 0\n'
+        printf 'lansgibbing-map 1\nname big\nbounds -100 -100 100 100\nspawn 0 0 0 0\n'
         for i in $(seq 0 1999); do
             x=$((2 + i % 40 * 2)); z=$((2 + i / 40 * 2))
             echo "box $x 0 $z $x.5 1.25 $z.5"
@@ -175,7 +175,7 @@ demo out="dist/demo.mp4":
     cargo build -q --manifest-path server/Cargo.toml
     out=$(realpath -m '{{out}}')
     work=$(mktemp -d)
-    server/target/debug/lan-fps-server --bind 127.0.0.1:7788 --map maps/demo.map --weapons sniper,rocket \
+    server/target/debug/lansgibbing-server --bind 127.0.0.1:7788 --map maps/demo.map --weapons sniper,rocket \
         --no-db --no-admin 2>/dev/null & server=$!
     trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
     sleep 0.3
@@ -236,16 +236,16 @@ release version=env_var_or_default("VERSION", ""):
     # Export from a copy with the version stamped in, so the tree stays clean.
     cp -r client "$work/client"
     rm -rf "$work/client/.godot"
-    sed -i "s|^config/name=\"lan-fps\"|&\nconfig/version=\"$version\"|" "$work/client/project.godot"
+    sed -i "s|^config/name=\"LANsgibbing\"|&\nconfig/version=\"$version\"|" "$work/client/project.godot"
     sed -i "s|^application/file_version=.*|application/file_version=\"$file_version\"|; s|^application/product_version=.*|application/product_version=\"$file_version\"|" "$work/client/export_presets.cfg"
     godot --headless --path "$work/client" --import >/dev/null 2>&1
     for platform in linux windows; do
-        name="lan-fps-$version-$platform-x86_64"
+        name="lansgibbing-$version-$platform-x86_64"
         mkdir -p "$work/$name"
         if [[ $platform == linux ]]; then
-            preset=Linux; client=lan-fps; server=server/target/x86_64-unknown-linux-gnu/release/lan-fps-server
+            preset=Linux; client=lansgibbing; server=server/target/x86_64-unknown-linux-gnu/release/lansgibbing-server
         else
-            preset=Windows; client=lan-fps.exe; server=server/target/x86_64-pc-windows-gnu/release/lan-fps-server.exe
+            preset=Windows; client=lansgibbing.exe; server=server/target/x86_64-pc-windows-gnu/release/lansgibbing-server.exe
         fi
         log="$work/export-$platform.log"
         if ! godot --headless --path "$work/client" --export-release "$preset" "$work/$name/$client" >"$log" 2>&1 \
@@ -262,7 +262,7 @@ release version=env_var_or_default("VERSION", ""):
             (cd "$work" && bsdtar -a -cf "$out/$name.zip" "$name")
         fi
     done
-    (cd "$out" && sha256sum lan-fps-* > SHA256SUMS)
+    (cd "$out" && sha256sum lansgibbing-* > SHA256SUMS)
     echo "== dist/$version"
     ls -lh "$out"
 

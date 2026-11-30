@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-LAN-only multiplayer FPS: a Godot 4 client (`client/`) talks to an authoritative Rust server (`server/`) over ENet. There are no accounts, auth or anti-cheat by design; a player's name (ignoring ASCII case) is their identity.
+LANsgibbing is a LAN-only multiplayer FPS: a Godot 4 client (`client/`) talks to an authoritative Rust server (`server/`) over ENet. There are no accounts, auth or anti-cheat by design; a player's name (ignoring ASCII case) is their identity.
 
 ## Commands
 
@@ -56,7 +56,7 @@ The installed Rust/Cargo is 1.77, which can't parse crates that use edition 2024
 
 **Client:** `net/net.gd` is the `Net` autoload (connection, decode, signals). `game/main.gd` builds the scene, HUD and scoreboard and drives `game/prediction.gd` (replays unacked inputs on each snapshot) and `game/interpolation.gd` (remote players 2 ticks behind; its `render_tick` is sent with each input for lag compensation).
 
-**Maps** are a text format (`lan-fps-map 1`; see PROTOCOL.md) in `maps/`: axis-aligned or rotated boxes, spawns and weapon spawners. Axis-aligned boxes keep their own fast collision path. Rotated boxes (`Obb` in map.rs) are convex regions of up to 15 face pairs, so they cost more per box, and only maps that use them pay for it. The server sends the full text in `MapData` with an FNV-1a hash, and again to everyone when the admin switches maps; the client parses and builds geometry from it each time.
+**Maps** are a text format (`lansgibbing-map 1`; see PROTOCOL.md) in `maps/`: axis-aligned or rotated boxes, spawns and weapon spawners. Axis-aligned boxes keep their own fast collision path. Rotated boxes (`Obb` in map.rs) are convex regions of up to 15 face pairs, so they cost more per box, and only maps that use them pay for it. The server sends the full text in `MapData` with an FNV-1a hash, and again to everyone when the admin switches maps; the client parses and builds geometry from it each time.
 
 ## Gotchas
 
@@ -65,5 +65,5 @@ The installed Rust/Cargo is 1.77, which can't parse crates that use edition 2024
 - `client/game/main.gd` is indented with spaces; the other `.gd` files use tabs.
 - In GDScript, don't use `:=` on the result of an untyped function (e.g. `_get_str`); Godot can't infer the type.
 - Integration tests (`server/tests/net.rs`) start real servers on `127.0.0.1:0` and drive them with rusty_enet clients and a raw HTTP helper. Bans never record loopback IPs, so tests only exercise name bans.
-- The default server run creates `data/lan-fps.db` (gitignored); use `--no-db` for throwaway runs.
+- The default server run creates `data/lansgibbing.db` (gitignored); use `--no-db` for throwaway runs.
 - `client/demo/demo.gd` extends `game/main.gd` and sets its `_yaw`, `_pitch` and `_camera` directly, so renaming main.gd's members can break `just demo`, which no test runs.

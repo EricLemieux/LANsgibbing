@@ -1,4 +1,4 @@
-lan-fps-map 1
+lansgibbing-map 1
 # A long empty room with a car, for the driving bot tests. The first player
 # in spawns at the north end, and the second at the south end, just behind
 # the car, which points north up the room at the first. Both spawns face the

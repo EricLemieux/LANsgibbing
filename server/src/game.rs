@@ -207,7 +207,7 @@ mod tests {
     /// Two spawns 10 m apart on the Z axis, facing each other, and a rifle
     /// next to the first.
     const DUEL_MAP: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name duel
 bounds -20 -20 20 20
 spawn 0 0 5 0
@@ -318,7 +318,7 @@ weapon 0 0 4 rifle
 
     /// Spawns 20 m apart on the X axis, a sniper and a random spawner.
     const OTHER_MAP: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name other
 bounds -20 -20 20 20
 spawn 10 0 0 1.5708

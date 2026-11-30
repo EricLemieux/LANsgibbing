@@ -299,7 +299,7 @@ mod tests {
     impl TempDb {
         pub fn new(tag: &str) -> Self {
             let n = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            Self(std::env::temp_dir().join(format!("lan-fps-{tag}-{}-{n}.db", std::process::id())))
+            Self(std::env::temp_dir().join(format!("lansgibbing-{tag}-{}-{n}.db", std::process::id())))
         }
     }
 

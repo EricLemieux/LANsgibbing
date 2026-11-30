@@ -20,7 +20,7 @@ pub const MAX_SPAWNS: usize = 64;
 pub const MAX_WEAPON_SPAWNERS: usize = 64;
 /// Few enough that every vehicle fits in a snapshot with every player.
 pub const MAX_VEHICLE_SPAWNERS: usize = 16;
-const MAGIC: &str = "lan-fps-map 1";
+const MAGIC: &str = "lansgibbing-map 1";
 /// Slack for touching surfaces, so landing exactly on a box top or sliding
 /// along a wall never counts as overlapping it.
 pub const COLLISION_EPS: f32 = 1e-4;
@@ -754,7 +754,7 @@ pub mod tests {
     /// Open 40 x 40 m floor with one 2 m cube at the origin and spawns on
     /// either side of it.
     pub const TEST_MAP: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name test
 bounds -20 -20 20 20
 box -1 0 -1 1 2 1   # cube
@@ -785,23 +785,23 @@ vehicle -8 0 8 0.5   # a car, the default
     fn rejects_bad_maps() {
         let cases = [
             ("name x\n", "first line"),
-            ("lan-fps-map 1\nbounds 0 0 1 1\nspawn 0.5 0 0.5 0\n", "missing name"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\n", "no spawn"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1\nspawn 5 0 5 0\n", "takes 6 or 9"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1 1 0.5\nspawn 5 0 5 0\n", "takes 6 or 9"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nbox 2 0 0 1 1 1\nspawn 5 0 5 0\n", "below max"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nbox 4 0 4 6 1 6\nspawn 5 0 5 0\n", "overlaps a box"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 20 0 5 0\n", "outside"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 nan 0\n", "bad number"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nwall 1\n", "unknown keyword"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nweapon 1 0 1 bow\n", "unknown weapon \"bow\""),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nweapon 1 0\n", "takes 3 numbers"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nweapon 11 0 1\n", "weapon spawner is outside"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nbox 0 0 0 2 2 2\nweapon 1 0 1 rifle\n", "weapon spawner overlaps"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 2 0 2 0 tank\n", "unknown vehicle \"tank\""),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 2 0 2\n", "takes 4 numbers"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 5 0 1 0\n", "edge of the bounds"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 1 0 1 0\nbox 3 0 3 7 2 7\nvehicle 5 0 7.5 0 car\n", "vehicle spawner overlaps"),
+            ("lansgibbing-map 1\nbounds 0 0 1 1\nspawn 0.5 0 0.5 0\n", "missing name"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\n", "no spawn"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1\nspawn 5 0 5 0\n", "takes 6 or 9"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1 1 0.5\nspawn 5 0 5 0\n", "takes 6 or 9"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 2 0 0 1 1 1\nspawn 5 0 5 0\n", "below max"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 4 0 4 6 1 6\nspawn 5 0 5 0\n", "overlaps a box"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 20 0 5 0\n", "outside"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 nan 0\n", "bad number"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nwall 1\n", "unknown keyword"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nweapon 1 0 1 bow\n", "unknown weapon \"bow\""),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nweapon 1 0\n", "takes 3 numbers"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nweapon 11 0 1\n", "weapon spawner is outside"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nbox 0 0 0 2 2 2\nweapon 1 0 1 rifle\n", "weapon spawner overlaps"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 2 0 2 0 tank\n", "unknown vehicle \"tank\""),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 2 0 2\n", "takes 4 numbers"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 5 0 1 0\n", "edge of the bounds"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 1 0 1 0\nbox 3 0 3 7 2 7\nvehicle 5 0 7.5 0 car\n", "vehicle spawner overlaps"),
         ];
         for (src, want) in cases {
             let e = Map::parse(src).unwrap_err();
@@ -852,7 +852,7 @@ vehicle -8 0 8 0.5   # a car, the default
     /// A 2 m cube at the origin turned 45 degrees about Y: a diamond whose
     /// corners point along X and Z, 1.414 m out.
     const DIAMOND_MAP: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name diamond
 bounds -20 -20 20 20
 box -1 0 -1 1 2 1 0.785398 0 0
@@ -906,7 +906,7 @@ spawn 0 0 5 0
     /// A 0.5 m thick slab tilted 0.3 rad (17 degrees) about X, rising
     /// toward -Z, and a 1 rad (57 degree) one off to the side.
     const SLOPES_MAP: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name slopes
 bounds -20 -20 20 20
 box -2 -0.25 -3 2 0.25 3 0 0.3 0

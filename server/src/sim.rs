@@ -1174,7 +1174,7 @@ mod tests {
 
     /// No boxes, spawns on a 12 m cross facing the centre.
     const OPEN_MAP: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name open
 bounds -20 -20 20 20
 spawn 12 0 0 1.5708
@@ -1598,7 +1598,7 @@ spawn 0 0 -12 3.1416
     /// A 1 m step at z -7..-1 running up to a 3 m wall at z -8..-7, in
     /// front of a player at the origin facing -Z.
     const STEP_AND_WALL: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name steps
 bounds -20 -20 20 20
 box -5 0 -7 5 1 -1
@@ -1635,7 +1635,7 @@ spawn 0 0 0 0
     /// - x = 10: a 60 degree slab, rising out of the floor at z = 0.23.
     /// - x = -10: three 0.25 m stairs at z -1..0, -2..-1 and -3..-2.
     const SLOPES_MAP: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name slopes
 bounds -20 -20 20 20
 box -3 0 -10 3 2 -6
@@ -1717,7 +1717,7 @@ spawn 0 0 4 0
     /// A 12 m wall at z = -5, turned 30 degrees about Y so its right end is
     /// farther away.
     const ANGLED_WALL: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name wall
 bounds -20 -20 20 20
 box -6 0 -5.25 6 3 -4.75 0.5236 0 0
@@ -1768,7 +1768,7 @@ spawn 0 0 0 0
     /// A spawn at the origin with weapons around it, and a random spawner
     /// out of reach.
     const ARMORY_MAP: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name armory
 bounds -20 -20 20 20
 spawn 0 0 0 0
@@ -1884,7 +1884,7 @@ weapon 10 0 10
 
     /// Shooter at z = 10 facing -Z, target at the origin.
     const LANE_MAP: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name lane
 bounds -20 -20 20 20
 spawn 0 0 10 0
@@ -1977,7 +1977,7 @@ spawn 0 0 0 0
     /// Player 0 spawns 1.3 m behind a car facing -Z, with a rifle lying
     /// 0.4 m in front of them. Player 1 spawns 16 m ahead of the car.
     const GARAGE_MAP: &str = "\
-lan-fps-map 1
+lansgibbing-map 1
 name garage
 bounds -30 -30 30 30
 spawn 0 0 9.4 0

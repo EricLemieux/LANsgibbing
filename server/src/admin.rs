@@ -748,12 +748,12 @@ fn page(title: &str, body: &str) -> Html<String> {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · lan-fps admin</title>
+<title>{title} · LANsgibbing admin</title>
 <style>{CSS}</style>
 <script src="/htmx.min.js"></script>
 </head>
 <body>
-<nav><b>lan-fps</b> <a href="/">Live</a> <a href="/leaderboard">Leaderboard</a> <a href="/matches">Rounds</a> <a href="/bans">Bans</a> <span class="muted version">{version}</span></nav>
+<nav><b>LANsgibbing</b> <a href="/">Live</a> <a href="/leaderboard">Leaderboard</a> <a href="/matches">Rounds</a> <a href="/bans">Bans</a> <span class="muted version">{version}</span></nav>
 <main>
 {body}
 </main>
