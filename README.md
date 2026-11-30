@@ -59,7 +59,8 @@ The server saves each name's colour too, so a player on a new machine who
 hasn't picked one gets their saved colour back.
 
 Players are a box body with a ball head, and those are also the hitboxes. A
-head hit does twice a body hit's damage.
+head hit does twice a body hit's damage. White eyes on the head show which way
+a player faces; they're only drawn, so shots pass through them.
 
 The server keeps a SQLite database (`--db`, default `data/lan-fps.db`; `--no-db`
 turns it off). A worker thread owns the connection, so the game loop never waits

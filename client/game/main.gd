@@ -266,7 +266,6 @@ func _set_colour(id: int, colour: int) -> void:
 func _paint(model: Node3D, colour: int) -> void:
     var c := _int_to_colour(colour)
     model.get_node("Body").material_override.albedo_color = c
-    model.get_node("Nose").material_override.albedo_color = c
     model.get_node("Head").material_override.albedo_color = c.lightened(0.35)
 
 
@@ -903,8 +902,9 @@ func _flash_damage() -> void:
 
 
 ## Returns the model for a player, creating it on first use: a box body and
-## a ball head, matching the server's hitboxes. Your own model is hidden
-## because the camera sits inside it.
+## a ball head, matching the server's hitboxes, with eyes and a gun that
+## are only drawn. Your own model is hidden because the camera sits
+## inside it.
 func _model(id: int) -> Node3D:
     if _models.has(id):
         return _models[id]
@@ -929,15 +929,19 @@ func _model(id: int) -> Node3D:
     head.material_override = StandardMaterial3D.new()
     root.add_child(head)
 
-    # A nose so you can see which way remote players face (-Z).
-    var nose := MeshInstance3D.new()
-    nose.name = "Nose"
-    var nose_box := BoxMesh.new()
-    nose_box.size = Vector3(0.08, 0.08, 0.12)
-    nose.mesh = nose_box
-    nose.position = Vector3(0, P.PLAYER_HEIGHT - P.HEAD_RADIUS, -P.HEAD_RADIUS)
-    nose.material_override = StandardMaterial3D.new()
-    root.add_child(nose)
+    # White eyes so you can see which way remote players face (-Z). Drawn
+    # only, never hit.
+    var eye_ball := SphereMesh.new()
+    eye_ball.radius = 0.05
+    eye_ball.height = 0.1
+    var eye_white := StandardMaterial3D.new()
+    eye_white.albedo_color = Color.WHITE
+    for x in [-0.085, 0.085]:
+        var eye := MeshInstance3D.new()
+        eye.mesh = eye_ball
+        eye.material_override = eye_white
+        eye.position = head.position + Vector3(x, 0.08, -0.155)
+        root.add_child(eye)
 
     var label := Label3D.new()
     label.name = "Label"
