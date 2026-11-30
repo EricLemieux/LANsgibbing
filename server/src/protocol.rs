@@ -1,6 +1,6 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
-pub const PROTOCOL_VERSION: u16 = 17;
+pub const PROTOCOL_VERSION: u16 = 0;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -485,10 +485,6 @@ impl<'a> Reader<'a> {
     }
 
     /// Trailing bytes mean the sender and receiver disagree on the layout.
-    fn is_empty(&self) -> bool {
-        self.buf.is_empty()
-    }
-
     fn finish(self) -> Result<(), DecodeError> {
         if self.buf.is_empty() { Ok(()) } else { Err(DecodeError) }
     }
@@ -545,12 +541,7 @@ impl ClientMsg {
         let mut r = Reader { buf };
         let msg = match r.u8()? {
             ID_HELLO => {
-                let (version, name) = (r.u16()?, r.str()?);
-                // Colour is absent in Hellos from before version 7, and flags
-                // before 14, so those still get a VersionMismatch rather than
-                // a ProtocolError.
-                let colour = if r.is_empty() { NO_COLOUR } else { r.u32()? };
-                let flags = if r.is_empty() { 0 } else { r.u8()? };
+                let (version, name, colour, flags) = (r.u16()?, r.str()?, r.u32()?, r.u8()?);
                 let (colour, bot) = ((colour <= 0xff_ffff).then_some(colour), flags & HELLO_BOT != 0);
                 ClientMsg::Hello { version, name, colour, bot }
             }
@@ -995,6 +986,8 @@ mod tests {
         let mut hello = ClientMsg::Hello { version: 1, name: "a".into(), colour: None, bot: false }.encode();
         hello.push(0);
         assert!(ClientMsg::decode(&hello).is_err(), "trailing byte");
+        hello.truncate(hello.len() - 2);
+        assert!(ClientMsg::decode(&hello).is_err(), "no flags");
         let mut input = ClientMsg::Input(Input::default()).encode();
         input[5..9].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(ClientMsg::decode(&input).is_err(), "NaN");
@@ -1023,21 +1016,6 @@ mod tests {
         }
         assert_eq!(VehicleKind::from_u8(0), None);
         assert_eq!(VehicleKind::Car.stats().health, 500);
-    }
-
-    #[test]
-    fn hello_without_colour_is_no_choice() {
-        // Version 6 and earlier Hellos end after the name.
-        let old = [ID_HELLO, 6, 0, 1, b'a'];
-        let hello = ClientMsg::Hello { version: 6, name: "a".into(), colour: None, bot: false };
-        assert_eq!(ClientMsg::decode(&old), Ok(hello));
-        assert!(ClientMsg::decode(&[ID_HELLO, 7, 0, 1, b'a', 1, 2]).is_err(), "partial colour");
-        // Version 13 and earlier end after the colour.
-        let v13 = [ID_HELLO, 13, 0, 1, b'a', 0x56, 0x34, 0x12, 0];
-        assert_eq!(
-            ClientMsg::decode(&v13),
-            Ok(ClientMsg::Hello { version: 13, name: "a".into(), colour: Some(0x123456), bot: false })
-        );
     }
 
     #[test]

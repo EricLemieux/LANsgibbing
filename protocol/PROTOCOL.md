@@ -1,8 +1,9 @@
 # LANsgibbing wire protocol
 
-Version **17**. This file is the source of truth. `server/src/protocol.rs` and
-`client/net/protocol.gd` mirror it by hand, so change all three together and
-bump `PROTOCOL_VERSION` when the wire format changes.
+Version **0**. This file is the source of truth. `server/src/protocol.rs` and
+`client/net/protocol.gd` mirror it by hand, so change all three together.
+`PROTOCOL_VERSION` stays 0 until the first release. After that, bump it when
+the wire format changes.
 
 ## Transport
 
@@ -33,7 +34,7 @@ packet it can't decode.
 
 | Name | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 17 | |
+| `PROTOCOL_VERSION` | 0 | |
 | `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
@@ -541,10 +542,7 @@ Colours are `0x00RRGGBB`. `Hello.colour` is the player's chosen model colour,
 or `0xFFFFFFFF` for "no choice". The server saves a chosen colour for the
 name. With no choice it starts the player on a default (a fixed palette
 indexed by player ID), then switches to the saved colour, if there is one,
-with `PlayerColour` once the database answers. The server reads a `Hello`
-that ends after the name (as from clients before version 7) as "no
-choice", and one that ends after the colour (before version 14) as flags
-0, so those clients get `Reject(VersionMismatch)`. `flags` bit 0 says the
+with `PlayerColour` once the database answers. `flags` bit 0 says the
 client is a bot (see Bots).
 
 The client sends one `Input` per client tick, with `seq` starting at 1 and

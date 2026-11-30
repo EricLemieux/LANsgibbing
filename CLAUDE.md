@@ -42,7 +42,7 @@ The project tracks the latest stable Rust, locally (rustup `stable`) and in `rel
 
 ## Architecture
 
-**The protocol is mirrored by hand in three places.** `protocol/PROTOCOL.md` is the source of truth (wire format, constants, movement, collision, rounds, lag compensation). `server/src/protocol.rs` and `client/net/protocol.gd` mirror it. Change all three together and bump `PROTOCOL_VERSION` on any wire change.
+**The protocol is mirrored by hand in three places.** `protocol/PROTOCOL.md` is the source of truth (wire format, constants, movement, collision, rounds, lag compensation). `server/src/protocol.rs` and `client/net/protocol.gd` mirror it. Change all three together. `PROTOCOL_VERSION` stays 0 until the first release; after that, bump it on any wire change.
 
 **Simulation is also mirrored for client prediction.** `server/src/sim.rs` (`step_player`, movement (`move_on_foot`, which AI bots also use) plus weapon swaps, cooldowns and firing) ↔ `client/net/movement.gd`, and `server/src/map.rs` (parse, `sweep_axis`, `walk_axis`, `snap_down`, `on_ground`, `raycast`, `fnv1a`) ↔ `client/net/map.gd`. Both use f32 and `COLLISION_EPS = 1e-4`. Prediction error is currently exactly 0 and the bots fail if it exceeds 1 mm, so any movement or collision change must land identically on both sides. The server skips players with no queued input entirely (not even gravity) so prediction stays exact.
 
