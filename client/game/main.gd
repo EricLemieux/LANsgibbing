@@ -27,7 +27,7 @@ const MOUSE_SENSITIVITY := 0.0025
 const STICK_LOOK_SPEED := 3.0
 ## Holding zoom on foot narrows the field of view to ZOOM_FOV degrees over
 ## ZOOM_SECONDS. Looking slows to match, so the view crosses the screen at
-## the same speed.
+## the same speed, and your gun slides under the crosshair (see ADS_GRIP_Z).
 const ZOOM_FOV := 30.0
 const ZOOM_SECONDS := 0.12
 const KILL_FEED_SECONDS := 4.0
@@ -63,6 +63,16 @@ const GRIP_BACK := 0.08
 ## Your own gun: where its grip sits relative to the camera, and its size.
 const VIEWMODEL_GRIP := Vector3(0.2, -0.22, -0.45)
 const VIEWMODEL_SCALE := 0.6
+## Zoomed in, the gun slides below the middle of the view, this far in
+## front of the camera, with the top of its box ADS_DROP metres below the
+## crosshair: low enough to see past, close enough that its back runs off
+## the bottom of the screen.
+## Both are as they'd look unzoomed: the gun stays the same size on screen
+## however far the view narrows. Recoil kicks it back ADS_KICK as far as at
+## the hip, so it doesn't come through the camera.
+const ADS_GRIP_Z := -0.17
+const ADS_DROP := 0.05
+const ADS_KICK := 0.3
 ## In a vehicle the camera follows it from CHASE_DISTANCE away, looking at a
 ## point CHASE_LOOK_HEIGHT above its centre, from CHASE_ELEVATION radians
 ## above level when the mouse hasn't tilted it.
@@ -252,10 +262,8 @@ func _process(delta: float) -> void:
     var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty()
     var zoomed := armed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("zoom")
     _camera.fov = move_toward(_camera.fov, ZOOM_FOV if zoomed else _fov, (_fov - ZOOM_FOV) / ZOOM_SECONDS * delta)
-    # Your own gun would fill the narrower view.
-    _show_gun(_viewmodel, mine.weapon() if armed and not zoomed else P.WEAPON_NONE)
-    _viewmodel.position = VIEWMODEL_GRIP + Vector3.BACK * _recoil * RECOIL_KICK
-    _viewmodel.rotation.x = _recoil * RECOIL_RISE
+    _show_gun(_viewmodel, mine.weapon() if armed else P.WEAPON_NONE)
+    _aim_gun()
     _crosshair.visible = riding.is_empty()
     for node in _pickup_nodes:
         node.get_node("Gun").rotation.y += delta * 1.5
@@ -488,7 +496,7 @@ func _local_tracer(weapon: int) -> void:
     var aim := Basis.from_euler(Vector3(_pitch, _yaw, 0.0))
     var look: Dictionary = WEAPON_LOOKS[weapon]
     # From the end of the viewmodel's barrel, so it isn't a dot.
-    var muzzle := VIEWMODEL_GRIP + Vector3(0, 0, GRIP_BACK - look.size.z) * VIEWMODEL_SCALE
+    var muzzle := _viewmodel.transform * Vector3(0, 0, GRIP_BACK - look.size.z)
     _spawn_tracer(eye + aim * muzzle, eye + dir * dist, look.tracer.lightened(0.3), look.tracer_seconds)
 
 
@@ -803,6 +811,22 @@ func _update_vehicle_hud(riding: Dictionary) -> void:
     var seat := "driving" if not inside.is_empty() and inside[0] == Net.player_id else "passenger"
     _vehicle_label.text = "%s %d HP   %d km/h   %s" % [
         P.VEHICLES[riding.kind].name, riding.health, roundi(riding.vel.length() * 3.6), seat]
+
+
+## Places your gun between the hip and the middle of the view, by how far
+## the camera has zoomed, with the recoil on top.
+func _aim_gun() -> void:
+    var weapon: int = _viewmodel.get_meta("weapon")
+    if weapon == P.WEAPON_NONE:
+        return
+    var zoom := clampf(inverse_lerp(_fov, ZOOM_FOV, _camera.fov), 0.0, 1.0) if _fov > ZOOM_FOV else 0.0
+    var sights := Vector3(0.0, -WEAPON_LOOKS[weapon].size.y / 2 * VIEWMODEL_SCALE - ADS_DROP, ADS_GRIP_Z)
+    var grip := VIEWMODEL_GRIP.lerp(sights, zoom) + Vector3.BACK * _recoil * RECOIL_KICK * lerpf(1.0, ADS_KICK, zoom)
+    var hip := Transform3D(Basis(Vector3.RIGHT, _recoil * RECOIL_RISE).scaled_local(Vector3.ONE * VIEWMODEL_SCALE), grip)
+    # Squeezing camera space across but not in depth undoes the zoom on
+    # screen without moving the gun out into walls.
+    var shrink := _look_scale()
+    _viewmodel.transform = Transform3D(Basis.from_scale(Vector3(shrink, shrink, 1.0)), Vector3.ZERO) * hip
 
 
 ## Scales mouse and stick looking by how far the camera is zoomed in.
