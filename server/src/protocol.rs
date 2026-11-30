@@ -1,6 +1,6 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 9;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -27,20 +27,73 @@ pub const BODY_HALF_WIDTH: f32 = 0.3;
 pub const BODY_HALF_DEPTH: f32 = 0.2;
 pub const HEAD_RADIUS: f32 = 0.2;
 pub const MAX_HEALTH: u8 = 100;
-/// Damage for a body hit (4 to kill) and a head hit (2 to kill).
-pub const WEAPON_DAMAGE: u8 = 25;
-pub const HEADSHOT_DAMAGE: u8 = 50;
+/// Every weapon's shots stop here.
 pub const WEAPON_RANGE: f32 = 100.0;
-pub const FIRE_INTERVAL_TICKS: u8 = 8;
+/// A player can pick up a weapon this close to their position.
+pub const PICKUP_RADIUS: f32 = 1.5;
+/// Server ticks from a weapon being picked up to its spawner refilling (10 s).
+pub const WEAPON_RESPAWN_TICKS: u32 = 300;
 /// Lag compensation rewinds other players at most this far (~333 ms).
 pub const MAX_REWIND_TICKS: u32 = 10;
 pub const RESPAWN_TICKS: u32 = 90;
 
 pub const BTN_JUMP: u8 = 1 << 0;
 pub const BTN_FIRE: u8 = 1 << 1;
+pub const BTN_PICKUP: u8 = 1 << 2;
+pub const BTN_SWAP: u8 = 1 << 3;
 
 pub const FLAG_ALIVE: u8 = 1 << 0;
+/// The player has their second weapon slot in hand.
+pub const FLAG_SECOND_SLOT: u8 = 1 << 1;
 const NO_PLAYER: u8 = 0xff;
+const NO_WEAPON: u8 = 0;
+
+/// The weapons, by wire ID. 0 on the wire means no weapon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Weapon {
+    Pistol = 1,
+    Rifle = 2,
+    Sniper = 3,
+}
+
+pub struct WeaponStats {
+    /// Used in map files, server options and the client's HUD.
+    pub name: &'static str,
+    pub damage: u8,
+    pub headshot_damage: u8,
+    /// Fires every time it can while fire is held. Otherwise each shot needs
+    /// a new press.
+    pub automatic: bool,
+    /// Simulated inputs after a shot before this weapon can fire again.
+    pub fire_interval: u8,
+}
+
+const WEAPON_STATS: [WeaponStats; 3] = [
+    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 0 },
+    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 15 },
+    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 60 },
+];
+
+impl Weapon {
+    pub const ALL: [Weapon; 3] = [Weapon::Pistol, Weapon::Rifle, Weapon::Sniper];
+
+    pub fn stats(self) -> &'static WeaponStats {
+        &WEAPON_STATS[self as usize - 1]
+    }
+
+    pub fn name(self) -> &'static str {
+        self.stats().name
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|w| w.name() == name)
+    }
+
+    pub fn from_u8(v: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|&w| w as u8 == v)
+    }
+}
 
 /// Colours are 0x00RRGGBB. In `Hello`, NO_COLOUR means "no choice": use the
 /// colour saved for this name, or a default.
@@ -71,6 +124,7 @@ const ID_SPAWNED: u8 = 0x09;
 const ID_SCOREBOARD: u8 = 0x0a;
 const ID_MATCH_STATE: u8 = 0x0b;
 const ID_PLAYER_COLOUR: u8 = 0x0c;
+const ID_PICKUPS: u8 = 0x0d;
 const ID_INPUT: u8 = 0x10;
 const ID_SNAPSHOT: u8 = 0x20;
 
@@ -140,6 +194,11 @@ pub struct EntityState {
     pub pitch: f32,
     pub health: u8,
     pub alive: bool,
+    /// What's in the player's two weapon slots, and which one is in hand.
+    pub weapons: [Option<Weapon>; 2],
+    pub active_slot: u8,
+    /// Per slot, simulated inputs until that weapon can fire again.
+    pub cooldowns: [u8; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,12 +221,15 @@ pub enum ServerMsg {
     /// colour saved for their name.
     PlayerColour { player_id: u8, colour: u32 },
     PlayerLeft { player_id: u8 },
-    ShotFired { shooter: u8, origin: [f32; 3], end: [f32; 3], hit: Option<u8>, headshot: bool },
+    ShotFired { shooter: u8, origin: [f32; 3], end: [f32; 3], hit: Option<u8>, headshot: bool, weapon: Weapon },
     Killed { killer: u8, victim: u8 },
     MapData { name: String, mode: String, hash: u32, source: String },
     Spawned { player_id: u8, pos: [f32; 3], yaw: f32 },
     Scoreboard(Vec<ScoreEntry>),
     MatchState { phase: u8, ends_at_tick: u32, score_limit: i16, winner: Option<u8> },
+    /// What each of the map's weapon spawners holds now, in map order. None
+    /// while it waits to refill, or if this game doesn't use its weapon.
+    Pickups(Vec<Option<Weapon>>),
     Snapshot { tick: u32, last_input_seq: u32, entities: Vec<EntityState> },
 }
 
@@ -206,6 +268,13 @@ impl<'a> Reader<'a> {
 
     fn player(&mut self) -> Result<Option<u8>, DecodeError> {
         Ok(Some(self.u8()?).filter(|&p| p != NO_PLAYER))
+    }
+
+    fn weapon(&mut self) -> Result<Option<Weapon>, DecodeError> {
+        match self.u8()? {
+            NO_WEAPON => Ok(None),
+            v => Weapon::from_u8(v).map(Some).ok_or(DecodeError),
+        }
     }
 
     /// u32 byte length, then UTF-8.
@@ -264,6 +333,10 @@ impl Writer {
 
     fn i16(&mut self, v: i16) {
         self.u16(v as u16);
+    }
+
+    fn weapon(&mut self, v: Option<Weapon>) {
+        self.u8(v.map_or(NO_WEAPON, |w| w as u8));
     }
 
     fn long_str(&mut self, v: &str) {
@@ -360,6 +433,7 @@ impl ServerMsg {
                 end: r.vec3()?,
                 hit: r.player()?,
                 headshot: r.u8()? != 0,
+                weapon: r.weapon()?.ok_or(DecodeError)?,
             },
             ID_KILLED => ServerMsg::Killed { killer: r.u8()?, victim: r.u8()? },
             ID_MAP_DATA => ServerMsg::MapData { name: r.str()?, mode: r.str()?, hash: r.u32()?, source: r.long_str()? },
@@ -384,20 +458,29 @@ impl ServerMsg {
                 score_limit: r.i16()?,
                 winner: r.player()?,
             },
+            ID_PICKUPS => {
+                let count = r.u8()?;
+                ServerMsg::Pickups((0..count).map(|_| r.weapon()).collect::<Result<_, _>>()?)
+            }
             ID_SNAPSHOT => {
                 let tick = r.u32()?;
                 let last_input_seq = r.u32()?;
                 let count = r.u8()?;
                 let mut entities = Vec::with_capacity(count as usize);
                 for _ in 0..count {
+                    let (player_id, pos, vel_y, yaw, pitch, health, flags) =
+                        (r.u8()?, r.vec3()?, r.f32()?, r.f32()?, r.f32()?, r.u8()?, r.u8()?);
                     entities.push(EntityState {
-                        player_id: r.u8()?,
-                        pos: r.vec3()?,
-                        vel_y: r.f32()?,
-                        yaw: r.f32()?,
-                        pitch: r.f32()?,
-                        health: r.u8()?,
-                        alive: r.u8()? & FLAG_ALIVE != 0,
+                        player_id,
+                        pos,
+                        vel_y,
+                        yaw,
+                        pitch,
+                        health,
+                        alive: flags & FLAG_ALIVE != 0,
+                        weapons: [r.weapon()?, r.weapon()?],
+                        active_slot: (flags & FLAG_SECOND_SLOT != 0) as u8,
+                        cooldowns: [r.u8()?, r.u8()?],
                     });
                 }
                 ServerMsg::Snapshot { tick, last_input_seq, entities }
@@ -436,13 +519,14 @@ impl ServerMsg {
                 w.u8(ID_PLAYER_LEFT);
                 w.u8(*player_id);
             }
-            ServerMsg::ShotFired { shooter, origin, end, hit, headshot } => {
+            ServerMsg::ShotFired { shooter, origin, end, hit, headshot, weapon } => {
                 w.u8(ID_SHOT_FIRED);
                 w.u8(*shooter);
                 w.vec3(*origin);
                 w.vec3(*end);
                 w.u8(hit.unwrap_or(NO_PLAYER));
                 w.u8(*headshot as u8);
+                w.weapon(Some(*weapon));
             }
             ServerMsg::Killed { killer, victim } => {
                 w.u8(ID_KILLED);
@@ -480,6 +564,11 @@ impl ServerMsg {
                 w.i16(*score_limit);
                 w.u8(winner.unwrap_or(NO_PLAYER));
             }
+            ServerMsg::Pickups(weapons) => {
+                w.u8(ID_PICKUPS);
+                w.u8(u8::try_from(weapons.len()).expect("over 255 pickups"));
+                weapons.iter().for_each(|&v| w.weapon(v));
+            }
             ServerMsg::Snapshot { tick, last_input_seq, entities } => {
                 w.u8(ID_SNAPSHOT);
                 w.u32(*tick);
@@ -492,7 +581,10 @@ impl ServerMsg {
                     w.f32(e.yaw);
                     w.f32(e.pitch);
                     w.u8(e.health);
-                    w.u8(if e.alive { FLAG_ALIVE } else { 0 });
+                    let second = if e.active_slot == 1 { FLAG_SECOND_SLOT } else { 0 };
+                    w.u8(if e.alive { FLAG_ALIVE } else { 0 } | second);
+                    e.weapons.iter().for_each(|&v| w.weapon(v));
+                    e.cooldowns.iter().for_each(|&c| w.u8(c));
                 }
             }
         }
@@ -543,8 +635,22 @@ mod tests {
             ServerMsg::PlayerJoined { player_id: 1, name: "bob".into(), colour: 0x4363d8 },
             ServerMsg::PlayerColour { player_id: 1, colour: 0x123456 },
             ServerMsg::PlayerLeft { player_id: 1 },
-            ServerMsg::ShotFired { shooter: 1, origin: [0.0, 1.6, 0.0], end: [0.0, 1.6, -100.0], hit: None, headshot: false },
-            ServerMsg::ShotFired { shooter: 1, origin: [0.0, 1.6, 0.0], end: [0.0, 1.6, -3.0], hit: Some(2), headshot: true },
+            ServerMsg::ShotFired {
+                shooter: 1,
+                origin: [0.0, 1.6, 0.0],
+                end: [0.0, 1.6, -100.0],
+                hit: None,
+                headshot: false,
+                weapon: Weapon::Pistol,
+            },
+            ServerMsg::ShotFired {
+                shooter: 1,
+                origin: [0.0, 1.6, 0.0],
+                end: [0.0, 1.6, -3.0],
+                hit: Some(2),
+                headshot: true,
+                weapon: Weapon::Sniper,
+            },
             ServerMsg::Killed { killer: 1, victim: 2 },
             ServerMsg::MapData { name: "arena".into(), mode: "deathmatch".into(), hash: 7, source: "x\n".repeat(40_000) },
             ServerMsg::Spawned { player_id: 3, pos: [1.0, 0.0, 2.0], yaw: 1.5 },
@@ -554,6 +660,8 @@ mod tests {
             ]),
             ServerMsg::MatchState { phase: PHASE_PLAYING, ends_at_tick: 9000, score_limit: 20, winner: None },
             ServerMsg::MatchState { phase: PHASE_INTERMISSION, ends_at_tick: 9300, score_limit: 20, winner: Some(4) },
+            ServerMsg::Pickups(vec![Some(Weapon::Rifle), None, Some(Weapon::Sniper)]),
+            ServerMsg::Pickups(vec![]),
             ServerMsg::Snapshot {
                 tick: 5,
                 last_input_seq: 4,
@@ -566,8 +674,22 @@ mod tests {
                         pitch: 0.2,
                         health: 75,
                         alive: true,
+                        weapons: [Some(Weapon::Pistol), Some(Weapon::Sniper)],
+                        active_slot: 1,
+                        cooldowns: [0, 42],
                     },
-                    EntityState { player_id: 1, pos: [0.0; 3], vel_y: 0.0, yaw: 0.0, pitch: 0.0, health: 0, alive: false },
+                    EntityState {
+                        player_id: 1,
+                        pos: [0.0; 3],
+                        vel_y: 0.0,
+                        yaw: 0.0,
+                        pitch: 0.0,
+                        health: 0,
+                        alive: false,
+                        weapons: [None; 2],
+                        active_slot: 0,
+                        cooldowns: [0; 2],
+                    },
                 ],
             },
         ];
@@ -586,6 +708,18 @@ mod tests {
         let mut input = ClientMsg::Input(Input::default()).encode();
         input[5..9].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(ClientMsg::decode(&input).is_err(), "NaN");
+        assert!(ServerMsg::decode(&[ID_PICKUPS, 1, 4]).is_err(), "unknown weapon");
+    }
+
+    #[test]
+    fn weapon_names_and_ids() {
+        for w in Weapon::ALL {
+            assert_eq!(Weapon::from_name(w.name()), Some(w));
+            assert_eq!(Weapon::from_u8(w as u8), Some(w));
+        }
+        assert_eq!(Weapon::from_u8(NO_WEAPON), None);
+        assert_eq!(Weapon::from_name("Rifle"), None);
+        assert_eq!((Weapon::Rifle.stats().damage, Weapon::Rifle.stats().fire_interval), (20, 15));
     }
 
     #[test]

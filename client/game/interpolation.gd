@@ -44,8 +44,9 @@ func advance(delta: float) -> void:
 	render_tick = minf(render_tick + delta * P.TICK_RATE, _snaps[-1].tick)
 
 
-## Returns {pos, yaw, pitch, alive, health} for a player at `render_tick`, or
-## an empty Dictionary if no buffered snapshot has them.
+## Returns {pos, yaw, pitch, alive, health, weapon} for a player at
+## `render_tick`, or an empty Dictionary if no buffered snapshot has them.
+## `weapon` is the one in hand.
 func sample(player_id: int) -> Dictionary:
 	var before: Dictionary = {}
 	var after: Dictionary = {}
@@ -72,4 +73,5 @@ func sample(player_id: int) -> Dictionary:
 		"pitch": lerpf(before.pitch, after.pitch, t),
 		"alive": before.alive if t < 0.5 else after.alive,
 		"health": before.health if t < 0.5 else after.health,
+		"weapon": before.weapon if t < 0.5 else after.weapon,
 	}

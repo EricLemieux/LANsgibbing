@@ -1,7 +1,7 @@
 ## Wire format. Mirrors protocol/PROTOCOL.md and server/src/protocol.rs; keep
 ## all three in sync.
 
-const PROTOCOL_VERSION := 8
+const PROTOCOL_VERSION := 9
 const TICK_RATE := 30
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
@@ -21,15 +21,18 @@ const BODY_HALF_WIDTH := 0.3
 const BODY_HALF_DEPTH := 0.2
 const HEAD_RADIUS := 0.2
 const MAX_HEALTH := 100
-const WEAPON_DAMAGE := 25
-const HEADSHOT_DAMAGE := 50
 const WEAPON_RANGE := 100.0
-const FIRE_INTERVAL_TICKS := 8
+const PICKUP_RADIUS := 1.5
+const WEAPON_RESPAWN_TICKS := 300
 const RESPAWN_TICKS := 90
 
 const BTN_JUMP := 1 << 0
 const BTN_FIRE := 1 << 1
+const BTN_PICKUP := 1 << 2
+const BTN_SWAP := 1 << 3
 const FLAG_ALIVE := 1 << 0
+## The player has their second weapon slot in hand.
+const FLAG_SECOND_SLOT := 1 << 1
 const NO_PLAYER := 0xff
 const PHASE_PLAYING := 1
 const PHASE_INTERMISSION := 2
@@ -51,8 +54,23 @@ const ID_SPAWNED := 0x09
 const ID_SCOREBOARD := 0x0a
 const ID_MATCH_STATE := 0x0b
 const ID_PLAYER_COLOUR := 0x0c
+const ID_PICKUPS := 0x0d
 const ID_INPUT := 0x10
 const ID_SNAPSHOT := 0x20
+
+## Weapon IDs as on the wire. WEAPON_NONE is an empty slot or spawner.
+const WEAPON_NONE := 0
+const WEAPON_PISTOL := 1
+const WEAPON_RIFLE := 2
+const WEAPON_SNIPER := 3
+## Stats by weapon ID; see protocol.rs. `automatic` weapons fire whenever
+## they can while fire is held; the others need a new press per shot.
+## `fire_interval` is the simulated inputs after a shot before the next.
+const WEAPONS := {
+	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 0},
+	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 15},
+	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 60},
+}
 
 ## Colours are 0xRRGGBB ints. NO_COLOUR in Hello means "no choice": the
 ## server uses the colour saved for the name, or a default.
@@ -67,7 +85,7 @@ const REJECT_KICKED := 6
 const REJECT_BANNED := 7
 
 const SNAPSHOT_HEADER_BYTES := 10
-const SNAPSHOT_ENTITY_BYTES := 27
+const SNAPSHOT_ENTITY_BYTES := 31
 
 
 static func reject_text(reason: int) -> String:
@@ -80,6 +98,14 @@ static func reject_text(reason: int) -> String:
 		REJECT_KICKED: return "an admin kicked you"
 		REJECT_BANNED: return "you are banned from this server"
 	return "unknown reason %d" % reason
+
+
+## A weapon's ID from its name, or -1 if there's no such weapon.
+static func weapon_id(weapon_name: String) -> int:
+	for id in WEAPONS:
+		if WEAPONS[id].name == weapon_name:
+			return id
+	return -1
 
 
 static func encode_hello(version: int, player_name: String, colour: int = NO_COLOUR) -> PackedByteArray:
@@ -151,7 +177,7 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				return {}
 			msg.player_id = b.get_u8()
 		ID_SHOT_FIRED:
-			if n != 28:
+			if n != 29:
 				return {}
 			msg.shooter = b.get_u8()
 			msg.origin = _get_vec3(b)
@@ -159,6 +185,9 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			var hit := b.get_u8()
 			msg.hit = -1 if hit == NO_PLAYER else hit
 			msg.headshot = b.get_u8() != 0
+			msg.weapon = b.get_u8()
+			if not WEAPONS.has(msg.weapon):
+				return {}
 		ID_KILLED:
 			if n != 3:
 				return {}
@@ -205,6 +234,18 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			msg.score_limit = b.get_16()
 			var winner := b.get_u8()
 			msg.winner = -1 if winner == NO_PLAYER else winner
+		ID_PICKUPS:
+			if n < 2:
+				return {}
+			var count := b.get_u8()
+			if n != 2 + count:
+				return {}
+			msg.weapons = []
+			for i in count:
+				var w := b.get_u8()
+				if w != WEAPON_NONE and not WEAPONS.has(w):
+					return {}
+				msg.weapons.append(w)
 		ID_SNAPSHOT:
 			if n < SNAPSHOT_HEADER_BYTES:
 				return {}
@@ -222,7 +263,16 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				e.yaw = b.get_float()
 				e.pitch = b.get_float()
 				e.health = b.get_u8()
-				e.alive = b.get_u8() & FLAG_ALIVE != 0
+				var flags := b.get_u8()
+				e.alive = flags & FLAG_ALIVE != 0
+				e.active_slot = 1 if flags & FLAG_SECOND_SLOT else 0
+				e.weapons = [b.get_u8(), b.get_u8()]
+				e.cooldowns = [b.get_u8(), b.get_u8()]
+				for w in e.weapons:
+					if w != WEAPON_NONE and not WEAPONS.has(w):
+						return {}
+				# The weapon in hand.
+				e.weapon = e.weapons[e.active_slot]
 				entities.append(e)
 			msg.entities = entities
 		_:

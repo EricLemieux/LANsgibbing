@@ -1,5 +1,5 @@
-//! Map data: boxes, play-area bounds and spawn points, parsed from the text
-//! format in PROTOCOL.md. The client parses the same text, so collision code
+//! Map data: boxes, play-area bounds, spawn points and weapon spawners,
+//! parsed from the text format in PROTOCOL.md. The client parses the same text, so collision code
 //! here and in client/net/map.gd must agree.
 //!
 //! Collision treats the player as the point `pos` between their feet. Each
@@ -9,7 +9,7 @@
 //! box it's a convex shape with up to 15 pairs of faces (see `Obb::new`),
 //! which costs more to test, so only rotated boxes go that way.
 
-use crate::protocol::{PLAYER_HEIGHT, PLAYER_HALF_WIDTH, STEP_HEIGHT, WALKABLE_NORMAL_Y};
+use crate::protocol::{Weapon, PLAYER_HEIGHT, PLAYER_HALF_WIDTH, STEP_HEIGHT, WALKABLE_NORMAL_Y};
 
 pub type Vec3 = [f32; 3];
 
@@ -17,6 +17,7 @@ pub const MAX_MAP_BYTES: usize = 64 * 1024;
 /// Axis-aligned and rotated boxes together.
 pub const MAX_BOXES: usize = 2048;
 pub const MAX_SPAWNS: usize = 64;
+pub const MAX_WEAPON_SPAWNERS: usize = 64;
 const MAGIC: &str = "lan-fps-map 1";
 /// Slack for touching surfaces, so landing exactly on a box top or sliding
 /// along a wall never counts as overlapping it.
@@ -61,6 +62,14 @@ pub struct Spawn {
     pub yaw: f32,
 }
 
+/// Where a weapon appears. `weapon` None picks a random one each time the
+/// spawner fills.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeaponSpawner {
+    pub pos: Vec3,
+    pub weapon: Option<Weapon>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Map {
     pub name: String,
@@ -72,6 +81,7 @@ pub struct Map {
     /// Rotated boxes, kept apart so axis-aligned ones stay on the fast path.
     pub obbs: Vec<Obb>,
     pub spawns: Vec<Spawn>,
+    pub weapons: Vec<WeaponSpawner>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,12 +130,14 @@ impl Map {
         let mut boxes = Vec::new();
         let mut obbs = Vec::new();
         let mut spawns = Vec::new();
+        let mut weapons = Vec::new();
         for (n, line) in lines.filter(|(_, l)| !l.is_empty()) {
             let mut words = line.split_whitespace();
             let keyword = words.next().unwrap();
             let rest: Vec<&str> = words.collect();
-            let nums = || -> Result<Vec<f32>, MapError> {
-                rest.iter()
+            let nums = |words: &[&str]| -> Result<Vec<f32>, MapError> {
+                words
+                    .iter()
                     .map(|w| w.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(|| err(n, format!("bad number {w:?}"))))
                     .collect()
             };
@@ -141,14 +153,14 @@ impl Map {
                     name = Some(word.to_string());
                 }
                 "bounds" => {
-                    let v = expect(nums()?, 4)?;
+                    let v = expect(nums(&rest)?, 4)?;
                     if v[0] >= v[2] || v[1] >= v[3] {
                         return Err(err(n, "bounds min must be below max".into()));
                     }
                     bounds = Some([v[0], v[1], v[2], v[3]]);
                 }
                 "box" => {
-                    let v = nums()?;
+                    let v = nums(&rest)?;
                     if v.len() != 6 && v.len() != 9 {
                         return Err(err(n, format!("box takes 6 or 9 numbers, got {}", v.len())));
                     }
@@ -165,11 +177,26 @@ impl Map {
                     }
                 }
                 "spawn" => {
-                    let v = expect(nums()?, 4)?;
+                    let v = expect(nums(&rest)?, 4)?;
                     if spawns.len() == MAX_SPAWNS {
                         return Err(err(n, format!("more than {MAX_SPAWNS} spawns")));
                     }
                     spawns.push((n, Spawn { pos: [v[0], v[1], v[2]], yaw: v[3] }));
+                }
+                "weapon" => {
+                    let (coords, name) = match rest[..] {
+                        [.., name] if rest.len() == 4 => (&rest[..3], Some(name)),
+                        _ => (&rest[..], None),
+                    };
+                    let v = expect(nums(coords)?, 3)?;
+                    let weapon = match name {
+                        Some(name) => Some(Weapon::from_name(name).ok_or_else(|| err(n, format!("unknown weapon {name:?}")))?),
+                        None => None,
+                    };
+                    if weapons.len() == MAX_WEAPON_SPAWNERS {
+                        return Err(err(n, format!("more than {MAX_WEAPON_SPAWNERS} weapon spawners")));
+                    }
+                    weapons.push((n, WeaponSpawner { pos: [v[0], v[1], v[2]], weapon }));
                 }
                 other => return Err(err(n, format!("unknown keyword {other:?}"))),
             }
@@ -180,16 +207,22 @@ impl Map {
         if spawns.is_empty() {
             return Err(err(0, "no spawn points".into()));
         }
-        let map = Map { name, source: source.to_string(), bounds, boxes, obbs, spawns: Vec::new() };
-        for (n, s) in &spawns {
-            if s.pos[1] < 0.0 || map.clamp_to_bounds(s.pos) != s.pos {
-                return Err(err(*n, "spawn is outside the bounds".into()));
+        let map = Map { name, source: source.to_string(), bounds, boxes, obbs, spawns: Vec::new(), weapons: Vec::new() };
+        // A player has to be able to stand at both.
+        let points = spawns.iter().map(|(n, s)| (*n, s.pos, "spawn"));
+        for (n, pos, what) in points.chain(weapons.iter().map(|(n, w)| (*n, w.pos, "weapon spawner"))) {
+            if pos[1] < 0.0 || map.clamp_to_bounds(pos) != pos {
+                return Err(err(n, format!("{what} is outside the bounds")));
             }
-            if map.boxes.iter().any(|b| overlaps(&player_box(s.pos), b)) || map.obbs.iter().any(|o| o.contains(s.pos)) {
-                return Err(err(*n, "spawn overlaps a box".into()));
+            if map.boxes.iter().any(|b| overlaps(&player_box(pos), b)) || map.obbs.iter().any(|o| o.contains(pos)) {
+                return Err(err(n, format!("{what} overlaps a box")));
             }
         }
-        Ok(Map { spawns: spawns.into_iter().map(|(_, s)| s).collect(), ..map })
+        Ok(Map {
+            spawns: spawns.into_iter().map(|(_, s)| s).collect(),
+            weapons: weapons.into_iter().map(|(_, w)| w).collect(),
+            ..map
+        })
     }
 
     /// Clamps a player position so their collision box stays in bounds.
@@ -627,6 +660,8 @@ bounds -20 -20 20 20
 box -1 0 -1 1 2 1   # cube
 spawn 10 0 0 1.5708
 spawn -10 0 0 -1.5708
+weapon 0 2 0 sniper # on the cube
+weapon 5 0 5
 ";
 
     #[test]
@@ -635,6 +670,13 @@ spawn -10 0 0 -1.5708
         assert_eq!(m.name, "test");
         assert_eq!(m.boxes, vec![Aabb { min: [-1.0, 0.0, -1.0], max: [1.0, 2.0, 1.0] }]);
         assert_eq!(m.spawns.len(), 2);
+        assert_eq!(
+            m.weapons,
+            vec![
+                WeaponSpawner { pos: [0.0, 2.0, 0.0], weapon: Some(Weapon::Sniper) },
+                WeaponSpawner { pos: [5.0, 0.0, 5.0], weapon: None },
+            ]
+        );
     }
 
     #[test]
@@ -650,6 +692,10 @@ spawn -10 0 0 -1.5708
             ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 20 0 5 0\n", "outside"),
             ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 nan 0\n", "bad number"),
             ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nwall 1\n", "unknown keyword"),
+            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nweapon 1 0 1 bow\n", "unknown weapon \"bow\""),
+            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nweapon 1 0\n", "takes 3 numbers"),
+            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nweapon 11 0 1\n", "weapon spawner is outside"),
+            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nbox 0 0 0 2 2 2\nweapon 1 0 1 rifle\n", "weapon spawner overlaps"),
         ];
         for (src, want) in cases {
             let e = Map::parse(src).unwrap_err();

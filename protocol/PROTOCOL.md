@@ -1,6 +1,6 @@
 # lan-fps wire protocol
 
-Version **8**. This file is the source of truth. `server/src/protocol.rs` and
+Version **9**. This file is the source of truth. `server/src/protocol.rs` and
 `client/net/protocol.gd` mirror it by hand, so change all three together and
 bump `PROTOCOL_VERSION` when the wire format changes.
 
@@ -33,7 +33,7 @@ packet it can't decode.
 
 | Name | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 8 | |
+| `PROTOCOL_VERSION` | 9 | |
 | `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
@@ -50,13 +50,42 @@ packet it can't decode.
 | `BODY_HALF_DEPTH` | 0.2 | Body hitbox, half its depth front to back |
 | `HEAD_RADIUS` | 0.2 | Head hitbox: a sphere centred `PLAYER_HEIGHT - HEAD_RADIUS` (= `EYE_HEIGHT`) up |
 | `MAX_HEALTH` | 100 | |
-| `WEAPON_DAMAGE` | 25 | Per body hit, so 4 kill |
-| `HEADSHOT_DAMAGE` | 50 | Per head hit, so 2 kill |
-| `WEAPON_RANGE` | 100.0 | m |
-| `FIRE_INTERVAL_TICKS` | 8 | Simulated inputs between shots (~3.75 shots/s) |
+| `WEAPON_RANGE` | 100.0 | m, for every weapon |
+| `PICKUP_RADIUS` | 1.5 | m from a player's position to a weapon they can pick up |
+| `WEAPON_RESPAWN_TICKS` | 300 | Server ticks from a weapon being picked up to its spawner filling again (10 s) |
 | `RESPAWN_TICKS` | 90 | Server ticks from death to respawn (3 s) |
 | `MAX_REWIND_TICKS` | 10 | Lag compensation rewinds at most this far (~333 ms) |
 | `HELLO_TIMEOUT_MS` | 5000 | Server drops connections that don't say `Hello` in time |
+
+## Weapons
+
+| ID | Name | Body | Head | Fires | `fire_interval` |
+|---|---|---|---|---|---|
+| 1 | `pistol` | 50 | 100 | once per press | 0 |
+| 2 | `rifle` | 20 | 40 | while held | 15 (2 shots/s) |
+| 3 | `sniper` | 100 | 200 | once per press | 60 (2 s) |
+
+Body and Head are damage per hit. ID 0 on the wire means no weapon. A
+weapon's `fire_interval` is how many simulated inputs it waits after firing
+before it can fire again; 0 means the next press can fire.
+
+Each player has two weapon slots and holds one of them. They spawn with the
+game's spawn weapon (see Rounds) in the first slot, in hand, and the second
+slot empty. Each slot has its own cooldown, and both count down on every
+simulated input, so swapping to the other weapon and back doesn't skip a
+wait. Swap moves to the other slot if it holds a weapon.
+
+Pickup takes the nearest weapon lying within `PICKUP_RADIUS` that the player
+isn't already holding. It goes into an empty slot if there is one, or
+replaces the weapon in hand, and it's in hand afterwards with no cooldown.
+A replaced weapon is gone. Dead players can't pick up.
+
+Weapons lie at weapon spawners (see Maps). A spawner that's been emptied
+fills again `WEAPON_RESPAWN_TICKS` later. A spawner that names a weapon
+fills with it, or stays empty if the game doesn't use that weapon. One
+without a name picks one of the game's weapons at random each time it
+fills. Every spawner fills when the server starts and at the start of each
+round.
 
 ## Coordinates
 
@@ -76,6 +105,9 @@ bounds MIN_X MIN_Z MAX_X MAX_Z      play area; the floor is y = 0
 box MIN_X MIN_Y MIN_Z MAX_X MAX_Y MAX_Z [YAW PITCH ROLL]
                                     solid, up to 2048
 spawn X Y Z YAW                     up to 64; at least one
+weapon X Y Z [NAME]                 weapon spawner, up to 64; NAME is a
+                                    weapon from the table in Weapons, or
+                                    leave it out for a random one
 ```
 
 A box runs from MIN to MAX. With three more numbers (radians) it's rotated
@@ -85,12 +117,16 @@ Positive pitch raises the box's -Z end, so a tilted box makes a ramp. All
 three zero is the same as leaving them out.
 
 The server rejects maps over 64 KiB, boxes with min not below max, and
-spawns outside the bounds or overlapping a box. It loads one map at
+spawns or weapon spawners outside the bounds or where a player standing
+there would overlap a box. It loads one map at
 startup (`--map`) and sends its text to each client in `MapData`, so
 clients never need their own copy. `client/tools/export_map.gd` writes this
 format from a Godot scene (`just export-map NAME`): `CSGBox3D` nodes, or
 `MeshInstance3D` nodes with a `BoxMesh`, become boxes, and `Marker3D` nodes
-named `Spawn*` become spawns that face along their Y rotation. Rotated
+named `Spawn*` become spawns that face along their Y rotation. `Marker3D`
+nodes named `Weapon*` become weapon spawners: the rest of the name, ignoring
+case and trailing digits, names the weapon (`WeaponRifle2` is a rifle), and
+`Weapon`, `Weapon2` or `WeaponRandom` pick at random. Rotated
 nodes become rotated boxes, except that a box turned only by quarter turns
 is written axis-aligned.
 
@@ -166,7 +202,8 @@ has X right and Y forward, normalized if its length is over 1.
 
 ```
 yaw, pitch = input (pitch clamped to ±MAX_PITCH)
-fire_cooldown = max(fire_cooldown - 1, 0)
+cooldown[slot] = max(cooldown[slot] - 1, 0), for both slots
+pressed = buttons held now that weren't on the previous simulated input
 if dead: stop
 resting = (vel_y == 0)
 step = (right * move_x + forward * move_y) * MOVE_SPEED * dt
@@ -179,17 +216,24 @@ sweep(Y, vel_y * dt); if a box stopped it: vel_y = 0
 if pos.y <= 0: pos.y = 0, vel_y = 0
 else if resting, not jumped, and no box stopped it:
     if snap_down lands: pos = there, vel_y = 0
-if fire held and fire_cooldown == 0: fire, fire_cooldown = FIRE_INTERVAL_TICKS
+if swap pressed and the other slot has a weapon: switch to it
+weapon = the one in hand; if there's none: stop
+if (automatic ? fire held : fire pressed) and cooldown[in hand] == 0:
+    fire weapon, cooldown[in hand] = fire_interval
+pickup = pickup pressed (the server resolves it after shots; see Server tick)
 ```
 
-`vel_y` is exactly 0 only after an input that ended with the player
+The previous input's buttons are remembered even while dead, so fire held
+through a respawn isn't a press. `vel_y` is exactly 0 only after an input that ended with the player
 standing on something or bumping a ceiling, or after spawning, so
 `resting` needs no extra state.
 
 ## Server tick
 
-1. Respawn players whose `RESPAWN_TICKS` are up, at full health, at the
-   map spawn farthest from other living players, facing the spawn's yaw.
+1. Respawn players whose `RESPAWN_TICKS` are up, at full health with the
+   spawn loadout, at the map spawn farthest from other living players,
+   facing the spawn's yaw. Then fill weapon spawners whose
+   `WEAPON_RESPAWN_TICKS` are up.
 2. Each player with a queued input pops one and runs the per-input
    simulation. A player with no queued input isn't simulated at all that
    tick, so their state depends only on which inputs arrived. Prediction
@@ -203,12 +247,16 @@ standing on something or bumping a ceiling, or after spawning, so
    they are now, but other players are rewound to the input's view time
    (see Lag compensation). During intermission shots fire but do no damage.
 
-   Each player has two hitboxes (see Hitboxes). A hit on the head does
-   `HEADSHOT_DAMAGE`, on the body `WEAPON_DAMAGE`.
-4. Count kills and deaths, let the game mode score them, and check whether
+   Each player has two hitboxes (see Hitboxes). A hit does the weapon's
+   head or body damage (see Weapons).
+4. Players who pressed pickup and are still alive pick up (see Weapons),
+   lowest player ID first, so if two reach for one weapon the lower ID
+   gets it.
+5. Count kills and deaths, let the game mode score them, and check whether
    the round is over (see Rounds).
-5. Send `ShotFired`, `Killed`, `Spawned` and `MatchState` events, one
-   `Scoreboard` if any score changed, then a `Snapshot` to each client.
+6. Send `ShotFired`, `Killed`, `Spawned` and `MatchState` events, one
+   `Scoreboard` if any score changed, one `Pickups` if any weapon spawner
+   changed, then a `Snapshot` to each client.
 
 ## Hitboxes
 
@@ -243,7 +291,10 @@ the view time and now. Map boxes don't move and aren't rewound.
 ## Rounds
 
 The server runs one game mode (`server/src/mode.rs`, `trait GameMode`). The
-mode scores kills and decides when a round ends. There is one mode so far:
+mode scores kills, decides when a round ends, and says which weapons are in
+the game and which one players spawn with. The server sets them with
+`--weapons` (default `pistol,rifle,sniper`) and `--spawn-weapon` (default
+the first of `--weapons`, or `none`). There is one mode so far:
 
 - `deathmatch`: each kill scores 1. The round ends when a player reaches
   the score limit (`--score-limit`, default 20, 0 for none), or at the time
@@ -252,7 +303,8 @@ mode scores kills and decides when a round ends. There is one mode so far:
 
 After a round comes an intermission (`--intermission`, default 10 s).
 Players can move and shoot, but nothing does damage. Then scores reset to
-zero, everyone respawns, and the next round starts on the same map.
+zero, everyone respawns with the spawn loadout, every weapon spawner fills,
+and the next round starts on the same map.
 
 ## Client → server
 
@@ -276,8 +328,11 @@ The client sends one `Input` per client tick, with `seq` starting at 1 and
 going up by 1 each time. The server queues them per player and simulates one
 per server tick, so every input is simulated once. It keeps at most 4 queued
 and drops the oldest past that. Inputs with `seq` at or below the last one
-queued are dropped. `buttons`: bit 0 jump, bit 1 fire, both meaning "held
-this tick". `view_tick` and `view_frac` are for lag compensation.
+queued are dropped. `buttons`: bit 0 jump, bit 1 fire, bit 2 pickup, bit 3
+swap, all meaning "held this tick". A press is a bit that's set and wasn't
+on the previous input the server simulated, so a tap shorter than a tick
+must still be sent as one input with the bit set. `view_tick` and
+`view_frac` are for lag compensation.
 
 Each connection gets a packet allowance of 60 packets, refilled at 60 per
 second (twice the input rate). The server drops packets past it. If it drops
@@ -293,16 +348,23 @@ after a frame hitch, stays well inside the allowance.
 | 0x03 | `Reject` | 1 | `u8 reason` |
 | 0x04 | `PlayerJoined` | 1 | `u8 player_id`, `str name`, `u32 colour` |
 | 0x05 | `PlayerLeft` | 1 | `u8 player_id` |
-| 0x06 | `ShotFired` | 1 | `u8 shooter`, `f32×3 origin`, `f32×3 end`, `u8 hit` (0xff = miss), `u8 headshot` (1 if `hit` was in the head) |
+| 0x06 | `ShotFired` | 1 | `u8 shooter`, `f32×3 origin`, `f32×3 end`, `u8 hit` (0xff = miss), `u8 headshot` (1 if `hit` was in the head), `u8 weapon` |
 | 0x07 | `Killed` | 1 | `u8 killer`, `u8 victim` |
 | 0x08 | `MapData` | 1 | `str map_name`, `str mode`, `u32 hash`, `u32 length`, then `length` bytes of map text |
 | 0x09 | `Spawned` | 1 | `u8 player_id`, `f32×3 pos`, `f32 yaw` |
 | 0x0A | `Scoreboard` | 1 | `u8 count`, then `count` × (`u8 player_id`, `i16 score`, `u16 kills`, `u16 deaths`, `u16 rating`) |
 | 0x0B | `MatchState` | 1 | `u8 phase` (1 playing, 2 intermission), `u32 ends_at_tick`, `i16 score_limit`, `u8 winner` (0xff = none or draw) |
 | 0x0C | `PlayerColour` | 1 | `u8 player_id`, `u32 colour` |
-| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`) |
+| 0x0D | `Pickups` | 1 | `u8 count`, then `count` × `u8 weapon` (0 = empty) |
+| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`) |
 
-Snapshot `flags`: bit 0 alive.
+Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand.
+`weapons` are the two slots' weapon IDs (0 = empty) and `cooldowns` each
+slot's inputs left before it can fire.
+
+`Pickups` lists what each of the map's weapon spawners holds, in the order
+they appear in the map text. A client drops one whose count doesn't match
+its own parse of the map.
 
 `Reject` reasons: 1 version mismatch, 2 server full, 3 bad name, 4 protocol
 error, 5 name taken (someone in the game has the same name, ignoring ASCII
@@ -318,12 +380,14 @@ The server checks bans on `Hello`.
 It's 0 while the server is still looking it up, or when the server runs
 without a database. It changes at the end of each round.
 
-After `Welcome`, the server sends `MapData`, `MatchState`, then
+After `Welcome`, the server sends `MapData`, `MatchState`, `Pickups`, then
 `PlayerJoined` for every player already in the game, including the new
 player. It broadcasts the new player's `PlayerJoined` to the others. On the
 next tick everyone gets the new player's `Spawned` and a `Scoreboard`.
 `PlayerLeft` goes to everyone when a player disconnects. `PlayerColour` goes
-to everyone when a player's colour changes after `PlayerJoined`.
+to everyone when a player's colour changes after `PlayerJoined`. `Pickups`
+goes to everyone at the end of any tick in which a weapon was picked up or
+a spawner filled.
 
 `MapData.hash` is 32-bit FNV-1a over the map text with `\r` bytes removed.
 The client checks it and its own parse of the text, and disconnects if
@@ -341,7 +405,11 @@ has simulated, or 0 if none yet.
 
 The client applies each input to its own player as it sends it, and keeps
 the inputs the server hasn't acked yet. On each snapshot it resets to the
-server's `pos` and `vel_y`, drops inputs up to `last_input_seq`, and replays
-the rest. Remote players render 2 ticks (~67 ms) behind the newest snapshot,
+server's `pos`, `vel_y`, weapons, slot in hand and cooldowns, drops inputs
+up to `last_input_seq`, and replays the rest. It tells presses from holds
+in the replay using the buttons of input `last_input_seq`, which is the
+input the server last simulated. Swaps and shots are predicted this way;
+pickups aren't, since they depend on other players, so a picked-up weapon
+shows up with the snapshot that acks the press. Remote players render 2 ticks (~67 ms) behind the newest snapshot,
 interpolated between the two snapshots around that time. A jump over 3 m
 between snapshots is treated as a respawn and not interpolated.

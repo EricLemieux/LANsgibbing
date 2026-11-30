@@ -100,18 +100,26 @@ e2e:
 
     # Lag compensation: shots aimed 0.2 m behind a strafing target's centre
     # (the body is 0.3 m to each side), as the shooter sees it, all hit.
-    # Without rewinding, most miss.
+    # Without rewinding, most miss. The rifle takes five hits to kill.
     {{bot}} --server 127.0.0.1:7795 --name strafer --victim --strafe &
     victim=$!
     sleep 1.5
-    {{bot}} --server 127.0.0.1:7795 --name sniper --shoot --trail 0.2 --accuracy 100
+    {{bot}} --server 127.0.0.1:7795 --name tracker --pickup rifle --shoot --trail 0.2 --accuracy 100
     wait $victim
 
-    # Headshots: two kill, and every hit reports as one.
+    # Headshots: a pistol one kills, and every hit reports as one.
     {{bot}} --server 127.0.0.1:7795 --name target2 --victim &
     victim=$!
     sleep 1.5
     {{bot}} --server 127.0.0.1:7795 --name headhunter --shoot --headshots
+    wait $victim
+
+    # Weapons: fetch the rifle, swap to the pistol and back, then hold fire:
+    # five 20-damage body hits, two a second.
+    {{bot}} --server 127.0.0.1:7795 --name target3 --victim &
+    victim=$!
+    sleep 1.5
+    {{bot}} --server 127.0.0.1:7795 --name rifleman --pickup rifle --shoot
     wait $victim
 
     # Kick a Godot client from the web admin. It's the only player, so ID 0.

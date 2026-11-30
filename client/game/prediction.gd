@@ -2,7 +2,8 @@ extends RefCounted
 ## Client-side prediction for the local player. Each sent input is applied
 ## right away and kept until the server acks it. When a snapshot arrives, the
 ## state restarts from the server's copy and the unacked inputs are replayed
-## on top of it.
+## on top of it. Weapons are predicted the same way, so swaps and shots
+## happen as you press, but pickups wait for the server.
 
 const Movement := preload("res://net/movement.gd")
 ## Inputs normally clear within a round trip. This only bounds memory if the
@@ -23,37 +24,43 @@ var mispredictions := 0
 var map
 
 var _pending: Array[Dictionary] = []
+## Buttons of the newest acked input. The server tells presses from holds
+## by the last input it simulated, which is that one.
+var _acked_buttons := 0
 
 
-func reset(pos: Vector3, alive: bool) -> void:
-	state = Movement.State.new()
-	state.pos = pos
-	state.alive = alive
+## Starts over from a snapshot entity (see protocol.gd), dropping any
+## unacked inputs.
+func reset(e: Dictionary) -> void:
+	state = _from_snapshot(e)
 	prev_state = state.copy()
 	_pending.clear()
+	_acked_buttons = 0
 
 
-func apply(seq: int, move: Vector2, yaw: float, buttons: int) -> void:
+## Applies one input as it's sent. Returns the weapon it fired, or
+## P.WEAPON_NONE.
+func apply(seq: int, move: Vector2, yaw: float, buttons: int) -> int:
 	prev_state = state.copy()
-	Movement.step(state, move, yaw, buttons, map)
+	var fired := Movement.step(state, move, yaw, buttons, map)
 	_pending.append({"seq": seq, "move": move, "yaw": yaw, "buttons": buttons, "pos": state.pos})
 	if _pending.size() > MAX_PENDING:
 		_pending.pop_front()
+	return fired
 
 
-func reconcile(server_pos: Vector3, server_vel_y: float, alive: bool, ack: int) -> void:
+func reconcile(e: Dictionary, ack: int) -> void:
 	while not _pending.is_empty() and _pending[0].seq <= ack:
 		var done: Dictionary = _pending.pop_front()
 		if done.seq == ack:
-			last_error = server_pos.distance_to(done.pos)
+			_acked_buttons = done.buttons
+			last_error = e.pos.distance_to(done.pos)
 			max_error = maxf(max_error, last_error)
 			if last_error > 0.001:
 				mispredictions += 1
 
-	var s := Movement.State.new()
-	s.pos = server_pos
-	s.vel_y = server_vel_y
-	s.alive = alive
+	var s := _from_snapshot(e)
+	s.prev_buttons = _acked_buttons
 	for input in _pending:
 		Movement.step(s, input.move, input.yaw, input.buttons, map)
 		input.pos = s.pos
@@ -66,3 +73,14 @@ func reconcile(server_pos: Vector3, server_vel_y: float, alive: bool, ack: int) 
 
 func render_pos() -> Vector3:
 	return prev_state.pos.lerp(state.pos, Engine.get_physics_interpolation_fraction())
+
+
+static func _from_snapshot(e: Dictionary) -> Movement.State:
+	var s := Movement.State.new()
+	s.pos = e.pos
+	s.vel_y = e.vel_y
+	s.alive = e.alive
+	s.weapons.assign(e.weapons)
+	s.active_slot = e.active_slot
+	s.cooldowns.assign(e.cooldowns)
+	return s

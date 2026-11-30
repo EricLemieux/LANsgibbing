@@ -16,7 +16,7 @@ just test                        # Rust tests, then Godot bots against live serv
 ```
 
 `just server --help` lists the server options: map, score and time limits,
-intermission length, the database path and the admin address.
+intermission length, weapons, the database path and the admin address.
 
 ## Releases
 
@@ -58,7 +58,7 @@ The server saves each name's colour too, so a player on a new machine who
 hasn't picked one gets their saved colour back.
 
 Players are a box body with a ball head, and those are also the hitboxes. A
-body hit does 25 damage and a head hit 50, so two headshots kill.
+head hit does twice a body hit's damage.
 
 The server keeps a SQLite database (`--db`, default `data/lan-fps.db`; `--no-db`
 turns it off). A worker thread owns the connection, so the game loop never waits
@@ -79,6 +79,40 @@ Players who leave before a round ends aren't recorded for it.
 The schema version lives in SQLite's `user_version`. Migrations in
 `server/src/persist.rs` run at startup, and the server refuses a database newer
 than itself.
+
+## Weapons
+
+| Weapon | Body | Head | Fires |
+|---|---|---|---|
+| pistol | 50 | 100 | once per click, as fast as you can click |
+| rifle | 20 | 40 | twice a second while held |
+| sniper | 100 | 200 | once per click, then waits 2 s |
+
+Players hold two weapons and spawn with a pistol. Weapons lie on pads around
+the map and come back 10 s after someone takes one. Walk up to one and press
+E to pick it up. It fills your empty slot, or replaces the weapon in your
+hand, which is lost. You can't pick up a weapon you already have. Q or the
+mouse wheel swaps between your two. Each weapon keeps its own wait, so
+swapping away from the sniper and back doesn't reload it any faster.
+
+On a gamepad the left stick moves, the right stick looks, the right trigger
+fires, A jumps, X picks up, Y swaps and Back shows the scores.
+
+Maps place weapons with `weapon X Y Z [NAME]` lines. A line without a name
+gives a random weapon each time it fills. In the map scenes they're
+`Marker3D` nodes named `WeaponRifle`, `WeaponSniper` and so on, or plain
+`Weapon` for a random one.
+
+The server picks the weapons in a game:
+
+```
+just server --weapons rifle,sniper           # spawn with a rifle, the first listed
+just server --weapons sniper --spawn-weapon none
+```
+
+Random spawners pick from `--weapons`, and spawners for any other weapon
+stay empty. Players spawn holding `--spawn-weapon`, which defaults to the
+first of `--weapons`.
 
 ## Web admin
 
@@ -117,8 +151,8 @@ POST waits for that, so the page you see afterwards already reflects the kick.
   at 60 a second (twice the input rate). Extra packets are dropped, and a
   client that keeps sending at 4x the input rate or more is disconnected.
 - **Bans** by name and IP, from the admin (see above).
-- **No delta snapshots.** A full 16-player snapshot is 442 bytes. That's
-  about 1.7 Mbit/s for the whole server at 30 Hz, nothing on a LAN, so
+- **No delta snapshots.** A full 16-player snapshot is 506 bytes. That's
+  about 1.9 Mbit/s for the whole server at 30 Hz, nothing on a LAN, so
   snapshots stay full and simple.
 
 ## Toolchain note

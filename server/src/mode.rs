@@ -1,7 +1,10 @@
-//! Game modes. A mode decides how kills score and when a round ends; `Game`
-//! runs the rounds. New modes are new `GameMode` implementations.
+//! Game modes. A mode decides how kills score, when a round ends and which
+//! weapons are in play; `Game` runs the rounds. New modes are new `GameMode`
+//! implementations.
 
 use std::collections::BTreeMap;
+
+use crate::sim::WeaponRules;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScoreRow {
@@ -24,6 +27,7 @@ pub trait GameMode: Send {
     /// Shown to clients; 0 means no score limit.
     fn score_limit(&self) -> i16;
     fn time_limit_ticks(&self) -> u32;
+    fn weapons(&self) -> &WeaponRules;
     /// Called after `Game` has counted the kill and death.
     fn on_kill(&mut self, scores: &mut Scores, killer: u8, victim: u8);
     /// Checked every tick while a round is being played.
@@ -36,6 +40,7 @@ pub trait GameMode: Send {
 pub struct Deathmatch {
     pub score_limit: i16,
     pub time_limit_ticks: u32,
+    pub weapons: WeaponRules,
 }
 
 impl GameMode for Deathmatch {
@@ -49,6 +54,10 @@ impl GameMode for Deathmatch {
 
     fn time_limit_ticks(&self) -> u32 {
         self.time_limit_ticks
+    }
+
+    fn weapons(&self) -> &WeaponRules {
+        &self.weapons
     }
 
     fn on_kill(&mut self, scores: &mut Scores, killer: u8, victim: u8) {
@@ -93,11 +102,13 @@ mod tests {
         rows.iter().map(|&(id, score)| (id, ScoreRow { score, ..Default::default() })).collect()
     }
 
-    const DM: Deathmatch = Deathmatch { score_limit: 3, time_limit_ticks: 100 };
+    fn dm() -> Deathmatch {
+        Deathmatch { score_limit: 3, time_limit_ticks: 100, weapons: WeaponRules::default() }
+    }
 
     #[test]
     fn kill_scores_one() {
-        let mut dm = Deathmatch { ..DM };
+        let mut dm = dm();
         let mut s = scores(&[(0, 0), (1, 0)]);
         dm.on_kill(&mut s, 0, 1);
         assert_eq!(s[&0].score, 1);
@@ -106,14 +117,14 @@ mod tests {
 
     #[test]
     fn score_limit_ends_round() {
-        assert_eq!(DM.round_end(&scores(&[(0, 2), (1, 1)]), 10), None);
-        assert_eq!(DM.round_end(&scores(&[(0, 2), (1, 3)]), 10), Some(RoundEnd::Winner(1)));
+        assert_eq!(dm().round_end(&scores(&[(0, 2), (1, 1)]), 10), None);
+        assert_eq!(dm().round_end(&scores(&[(0, 2), (1, 3)]), 10), Some(RoundEnd::Winner(1)));
     }
 
     #[test]
     fn time_limit_picks_leader_or_draw() {
-        assert_eq!(DM.round_end(&scores(&[(0, 2), (1, 1)]), 100), Some(RoundEnd::Winner(0)));
-        assert_eq!(DM.round_end(&scores(&[(0, 1), (1, 1)]), 100), Some(RoundEnd::Draw));
-        assert_eq!(DM.round_end(&Scores::new(), 100), Some(RoundEnd::Draw));
+        assert_eq!(dm().round_end(&scores(&[(0, 2), (1, 1)]), 100), Some(RoundEnd::Winner(0)));
+        assert_eq!(dm().round_end(&scores(&[(0, 1), (1, 1)]), 100), Some(RoundEnd::Draw));
+        assert_eq!(dm().round_end(&Scores::new(), 100), Some(RoundEnd::Draw));
     }
 }

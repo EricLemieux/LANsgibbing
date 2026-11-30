@@ -6,8 +6,9 @@ use lan_fps_server::game::Game;
 use lan_fps_server::map::Map;
 use lan_fps_server::mode::Deathmatch;
 use lan_fps_server::persist::Persist;
-use lan_fps_server::protocol::TICK_RATE;
+use lan_fps_server::protocol::{Weapon, TICK_RATE};
 use lan_fps_server::server::Server;
+use lan_fps_server::sim::WeaponRules;
 
 const USAGE: &str = "\
 usage: lan-fps-server [options]
@@ -16,6 +17,11 @@ usage: lan-fps-server [options]
   --score-limit N      kills to win a round, 0 for none (default 20)
   --time-limit SECS    round length (default 600)
   --intermission SECS  pause between rounds (default 10)
+  --weapons LIST       weapons in the game, comma-separated (default
+                       pistol,rifle,sniper). Random weapon spawners pick from
+                       these; spawners for other weapons stay empty
+  --spawn-weapon NAME  what players spawn holding: one of --weapons, or none
+                       (default the first of --weapons)
   --db PATH            SQLite file for players, ratings and results
                        (default data/lan-fps.db; created if missing)
   --no-db              run without a database: no ratings, nothing saved
@@ -31,6 +37,8 @@ fn main() {
     let mut score_limit: i16 = 20;
     let mut time_limit: u32 = 600;
     let mut intermission: u32 = 10;
+    let mut weapons = Weapon::ALL.to_vec();
+    let mut spawn_weapon: Option<Option<Weapon>> = None;
     let mut db_path = Some("data/lan-fps.db".to_string());
     let mut admin_addr = Some("127.0.0.1:7780".to_string());
 
@@ -43,6 +51,14 @@ fn main() {
             "--score-limit" => score_limit = parse(&flag, &value()),
             "--time-limit" => time_limit = parse(&flag, &value()),
             "--intermission" => intermission = parse(&flag, &value()),
+            "--weapons" => weapons = parse_weapons(&value()),
+            "--spawn-weapon" => {
+                let name = value();
+                spawn_weapon = Some(match name.as_str() {
+                    "none" => None,
+                    _ => Some(weapon(&name)),
+                });
+            }
             "--db" => db_path = Some(value()),
             "--no-db" => db_path = None,
             "--admin" => admin_addr = Some(value()),
@@ -61,8 +77,26 @@ fn main() {
 
     let map = Map::load(map_path.as_ref()).unwrap_or_else(|e| fail(&format!("can't load map {map_path}: {e}")));
     let boxes = map.boxes.len() + map.obbs.len();
-    eprintln!("map {:?}: {boxes} boxes ({} rotated), {} spawns", map.name, map.obbs.len(), map.spawns.len());
-    let mode = Deathmatch { score_limit, time_limit_ticks: time_limit * TICK_RATE as u32 };
+    eprintln!(
+        "map {:?}: {boxes} boxes ({} rotated), {} spawns, {} weapon spawners",
+        map.name,
+        map.obbs.len(),
+        map.spawns.len(),
+        map.weapons.len()
+    );
+    let spawn_weapon = spawn_weapon.unwrap_or(Some(weapons[0]));
+    if let Some(w) = spawn_weapon.filter(|w| !weapons.contains(w)) {
+        fail(&format!("--spawn-weapon {} isn't one of --weapons", w.name()));
+    }
+    eprintln!("weapons: {}; players spawn with {}", names(&weapons), spawn_weapon.map_or("none", Weapon::name));
+    let empty = map.weapons.iter().filter(|s| s.weapon.is_some_and(|w| !weapons.contains(&w))).count();
+    if empty > 0 {
+        let unused: Vec<_> =
+            Weapon::ALL.into_iter().filter(|&w| !weapons.contains(&w) && map.weapons.iter().any(|s| s.weapon == Some(w))).collect();
+        eprintln!("warning: {empty} weapon spawners stay empty: {} not in --weapons", names(&unused));
+    }
+    let weapons = WeaponRules { available: weapons, spawn_weapon };
+    let mode = Deathmatch { score_limit, time_limit_ticks: time_limit * TICK_RATE as u32, weapons };
     let game = Game::new(Arc::new(map), Box::new(mode), intermission * TICK_RATE as u32);
     let persist = db_path.clone().map(|path| {
         let path = std::path::PathBuf::from(path);
@@ -85,6 +119,26 @@ fn main() {
     }
     eprintln!("lan-fps server {} listening on {}", lan_fps_server::VERSION, server.local_addr().map_or(bind, |a| a.to_string()));
     server.run();
+}
+
+fn weapon(name: &str) -> Weapon {
+    Weapon::from_name(name).unwrap_or_else(|| fail(&format!("unknown weapon {name}")))
+}
+
+fn names(weapons: &[Weapon]) -> String {
+    weapons.iter().map(|w| w.name()).collect::<Vec<_>>().join(", ")
+}
+
+/// A comma-separated list of weapon names, at least one, no repeats.
+fn parse_weapons(list: &str) -> Vec<Weapon> {
+    let mut weapons = Vec::new();
+    for w in list.split(',').map(|name| weapon(name.trim())) {
+        if weapons.contains(&w) {
+            fail(&format!("--weapons lists {} twice", w.name()));
+        }
+        weapons.push(w);
+    }
+    weapons
 }
 
 fn parse<T: std::str::FromStr>(flag: &str, value: &str) -> T {

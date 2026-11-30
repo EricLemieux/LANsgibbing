@@ -14,7 +14,7 @@ signal player_colour(player_id: int, colour: int)
 signal player_left(player_id: int)
 signal snapshot_received(tick: int, last_input_seq: int, entities: Array)
 ## `hit` is the victim's player ID, or -1 for a miss.
-signal shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool)
+signal shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int)
 signal killed(killer: int, victim: int)
 ## `map` is a net/map.gd instance, already parsed and hash-checked.
 signal map_loaded(map, mode: String)
@@ -23,6 +23,9 @@ signal spawned(player_id: int, pos: Vector3, yaw: float)
 signal scoreboard(rows: Array)
 ## `winner` is -1 for none or a draw.
 signal match_state(phase: int, ends_at_tick: int, score_limit: int, winner: int)
+## What each of the map's weapon spawners holds, in map order (P.WEAPON_NONE
+## when empty). Comes after `map_loaded`.
+signal pickups(weapons: Array)
 signal disconnected
 
 enum State { DISCONNECTED, CONNECTING, JOINED }
@@ -128,7 +131,7 @@ func _on_packet(data: PackedByteArray) -> void:
 		P.ID_PLAYER_LEFT:
 			player_left.emit(msg.player_id)
 		P.ID_SHOT_FIRED:
-			shot_fired.emit(msg.shooter, msg.origin, msg.end, msg.hit, msg.headshot)
+			shot_fired.emit(msg.shooter, msg.origin, msg.end, msg.hit, msg.headshot, msg.weapon)
 		P.ID_KILLED:
 			killed.emit(msg.killer, msg.victim)
 		P.ID_MAP_DATA:
@@ -139,6 +142,11 @@ func _on_packet(data: PackedByteArray) -> void:
 			scoreboard.emit(msg.rows)
 		P.ID_MATCH_STATE:
 			match_state.emit(msg.phase, msg.ends_at_tick, msg.score_limit, msg.winner)
+		P.ID_PICKUPS:
+			if map == null or msg.weapons.size() != map.weapons.size():
+				push_warning("dropping Pickups for %d spawners" % msg.weapons.size())
+				return
+			pickups.emit(msg.weapons)
 		P.ID_SNAPSHOT:
 			if map != null:
 				snapshot_received.emit(msg.tick, msg.last_input_seq, msg.entities)

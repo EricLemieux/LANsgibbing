@@ -1,6 +1,7 @@
-## Movement rule from PROTOCOL.md, mirrored from `step_player` in
-## server/src/sim.rs. Client prediction runs it, so any drift from the
-## server shows up as corrections. Keep the two in sync.
+## Movement and weapon rules from PROTOCOL.md, mirrored from `step_player`
+## in server/src/sim.rs. Client prediction runs it, so any drift from the
+## server shows up as corrections. Keep the two in sync. Picking up weapons
+## isn't here: the server decides that, and snapshots bring the result.
 
 const P := preload("res://net/protocol.gd")
 const DT := 1.0 / P.TICK_RATE
@@ -10,18 +11,38 @@ class State:
 	var pos := Vector3.ZERO
 	var vel_y := 0.0
 	var alive := true
+	## Weapon IDs in the two slots (P.WEAPON_NONE if empty), the slot in
+	## hand, and per slot the inputs until that weapon can fire again.
+	var weapons: Array[int] = [P.WEAPON_NONE, P.WEAPON_NONE]
+	var active_slot := 0
+	var cooldowns: Array[int] = [0, 0]
+	## Buttons held on the previous input, to tell presses from holds.
+	var prev_buttons := 0
 
 	func copy() -> State:
 		var s := State.new()
 		s.pos = pos
 		s.vel_y = vel_y
 		s.alive = alive
+		s.weapons = weapons.duplicate()
+		s.active_slot = active_slot
+		s.cooldowns = cooldowns.duplicate()
+		s.prev_buttons = prev_buttons
 		return s
 
+	## The weapon in hand, or P.WEAPON_NONE.
+	func weapon() -> int:
+		return weapons[active_slot]
 
-static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> void:
+
+## Runs one input. Returns the weapon it fired, or P.WEAPON_NONE.
+static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
+	for i in 2:
+		s.cooldowns[i] = maxi(s.cooldowns[i] - 1, 0)
+	var pressed := buttons & ~s.prev_buttons
+	s.prev_buttons = buttons
 	if not s.alive:
-		return
+		return P.WEAPON_NONE
 	# Standing on something, or just bumped a ceiling, after the last input.
 	var resting := s.vel_y == 0.0
 	if move.length() > 1.0:
@@ -52,6 +73,19 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> void
 		if snapped != null:
 			s.pos = snapped
 			s.vel_y = 0.0
+
+	var other := 1 - s.active_slot
+	if pressed & P.BTN_SWAP and s.weapons[other] != P.WEAPON_NONE:
+		s.active_slot = other
+	var weapon := s.weapon()
+	if weapon == P.WEAPON_NONE:
+		return P.WEAPON_NONE
+	var stats: Dictionary = P.WEAPONS[weapon]
+	var trigger := buttons if stats.automatic else pressed
+	if trigger & P.BTN_FIRE and s.cooldowns[s.active_slot] == 0:
+		s.cooldowns[s.active_slot] = stats.fire_interval
+		return weapon
+	return P.WEAPON_NONE
 
 
 ## Unit view vector. yaw 0 / pitch 0 looks down -Z; positive pitch looks up.

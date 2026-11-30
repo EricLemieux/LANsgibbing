@@ -40,7 +40,7 @@ pub struct Game {
 impl Game {
     pub fn new(map: Arc<Map>, mode: Box<dyn GameMode>, intermission_ticks: u32) -> Self {
         Self {
-            world: World::new(map),
+            world: World::new(map, mode.weapons().clone()),
             scores: Scores::new(),
             mode,
             phase: Phase::Playing,
@@ -108,6 +108,7 @@ impl Game {
                     self.scores.values_mut().for_each(|row| *row = ScoreRow::default());
                     self.events.push(MatchEvent::Scores);
                     self.world.respawn_all();
+                    self.world.reset_pickups();
                     self.forward_world_events();
                     self.world.damage_enabled = true;
                     self.set_phase(Phase::Playing);
@@ -170,33 +171,37 @@ impl Game {
 mod tests {
     use super::*;
     use crate::mode::Deathmatch;
-    use crate::protocol::{Input, BTN_FIRE, FIRE_INTERVAL_TICKS, MAX_HEALTH, RESPAWN_TICKS, WEAPON_DAMAGE};
+    use crate::protocol::{Input, Weapon, BTN_FIRE, BTN_PICKUP, MAX_HEALTH, RESPAWN_TICKS};
+    use crate::sim::WeaponRules;
 
-    /// Two spawns 10 m apart on the Z axis, facing each other.
+    /// Two spawns 10 m apart on the Z axis, facing each other, and a rifle
+    /// next to the first.
     const DUEL_MAP: &str = "\
 lan-fps-map 1
 name duel
 bounds -20 -20 20 20
 spawn 0 0 5 0
 spawn 0 0 -5 3.14159265
+weapon 0 0 4 rifle
 ";
 
     /// Intermission outlasts RESPAWN_TICKS so tests can respawn inside it.
     fn game(score_limit: i16, time_limit_ticks: u32) -> Game {
         let map = Arc::new(Map::parse(DUEL_MAP).unwrap());
-        let mut g = Game::new(map, Box::new(Deathmatch { score_limit, time_limit_ticks }), RESPAWN_TICKS * 2);
+        let mode = Deathmatch { score_limit, time_limit_ticks, weapons: WeaponRules::default() };
+        let mut g = Game::new(map, Box::new(mode), RESPAWN_TICKS * 2);
         g.add_player(0, "a".into());
         g.add_player(1, "b".into());
         g.drain_events();
         g
     }
 
-    /// Player 0 shoots player 1 until they die.
+    /// Player 0 clicks their pistol at player 1 until they die.
     fn kill(g: &mut Game, seq: &mut u32) {
-        let shots = (MAX_HEALTH as u32).div_ceil(WEAPON_DAMAGE as u32);
-        for _ in 0..(shots + 1) * FIRE_INTERVAL_TICKS as u32 {
+        for i in 0..20 {
             *seq += 1;
-            g.push_input(0, Input { seq: *seq, buttons: BTN_FIRE, ..Default::default() });
+            let buttons = if i % 2 == 0 { BTN_FIRE } else { 0 };
+            g.push_input(0, Input { seq: *seq, buttons, ..Default::default() });
             g.step();
             if !g.world.player(1).unwrap().alive {
                 return;
@@ -236,11 +241,12 @@ spawn 0 0 -5 3.14159265
         // No damage during intermission.
         wait_for_respawn(&mut g);
         assert_eq!(g.phase(), Phase::Intermission { winner: Some(0) }, "intermission ended before the respawn");
-        for _ in 0..FIRE_INTERVAL_TICKS {
+        for buttons in [BTN_FIRE, 0, BTN_FIRE, 0] {
             seq += 1;
-            g.push_input(0, Input { seq, buttons: BTN_FIRE, ..Default::default() });
+            g.push_input(0, Input { seq, buttons, ..Default::default() });
             g.step();
         }
+        assert!(g.drain_events().iter().any(|e| matches!(e, MatchEvent::World(GameEvent::Shot { shooter: 0, .. }))));
         assert_eq!(g.world.player(1).unwrap().health, MAX_HEALTH);
     }
 
@@ -262,6 +268,22 @@ spawn 0 0 -5 3.14159265
         let spawned = events.iter().filter(|e| matches!(e, MatchEvent::World(GameEvent::Spawned { .. }))).count();
         assert_eq!(spawned, 2);
         assert!(g.world.damage_enabled);
+    }
+
+    #[test]
+    fn new_round_refills_weapon_spawners() {
+        let mut g = game(10, 10_000);
+        g.push_input(0, Input { seq: 1, buttons: BTN_PICKUP, ..Default::default() });
+        g.step();
+        assert_eq!(g.world.pickups(), vec![None]);
+        assert_eq!(g.world.player(0).unwrap().weapons, [Some(Weapon::Pistol), Some(Weapon::Rifle)]);
+        g.end_round();
+        while matches!(g.phase(), Phase::Intermission { .. }) {
+            g.step();
+        }
+        assert_eq!(g.world.pickups(), vec![Some(Weapon::Rifle)]);
+        assert_eq!(g.world.player(0).unwrap().weapons, [Some(Weapon::Pistol), None]);
+        assert!(g.drain_events().contains(&MatchEvent::World(GameEvent::Pickups)));
     }
 
     #[test]

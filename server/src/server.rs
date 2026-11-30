@@ -250,6 +250,7 @@ impl Server {
         self.send(peer, &ServerMsg::Welcome { player_id, tick_rate: TICK_RATE, server_tick: self.game.world.tick });
         self.send(peer, &self.map_data.clone());
         self.send(peer, &self.match_state());
+        self.send(peer, &ServerMsg::Pickups(self.game.world.pickups()));
         let roster: Vec<_> = self
             .game
             .world
@@ -333,14 +334,20 @@ impl Server {
 
         let peers: Vec<_> = self.joined_peers().collect();
         let mut scores_changed = self.poll_persist();
+        let mut pickups_changed = false;
         for event in self.game.drain_events() {
             let msg = match event {
-                MatchEvent::World(GameEvent::Shot { shooter, origin, end, hit, headshot }) => {
-                    ServerMsg::ShotFired { shooter, origin, end, hit, headshot }
+                MatchEvent::World(GameEvent::Shot { shooter, weapon, origin, end, hit, headshot }) => {
+                    ServerMsg::ShotFired { shooter, origin, end, hit, headshot, weapon }
                 }
                 MatchEvent::World(GameEvent::Killed { killer, victim }) => ServerMsg::Killed { killer, victim },
                 MatchEvent::World(GameEvent::Spawned { player, pos, yaw }) => {
                     ServerMsg::Spawned { player_id: player, pos, yaw }
+                }
+                // Like scores, pickups go out once per tick at most.
+                MatchEvent::World(GameEvent::Pickups) => {
+                    pickups_changed = true;
+                    continue;
                 }
                 MatchEvent::Phase => {
                     if self.game.phase() == Phase::Playing {
@@ -366,6 +373,12 @@ impl Server {
             let board = self.scoreboard();
             for &peer in &peers {
                 self.send(peer, &board);
+            }
+        }
+        if pickups_changed {
+            let pickups = ServerMsg::Pickups(self.game.world.pickups());
+            for &peer in &peers {
+                self.send(peer, &pickups);
             }
         }
 

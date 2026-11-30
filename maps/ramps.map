@@ -27,3 +27,8 @@ spawn -15.0 0.0 15.0 -0.785
 spawn 15.0 0.0 -15.0 2.356
 spawn -15.0 0.0 -15.0 -2.356
 spawn 17.0 1.5 0.0 1.571
+weapon 0.0 2.0 0.0 sniper
+weapon 17.0 1.5 -2.0 rifle
+weapon -11.0 0.0 0.0 rifle
+weapon 10.0 0.0 10.0
+weapon -10.0 0.0 12.0

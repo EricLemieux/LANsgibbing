@@ -5,13 +5,14 @@ use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use lan_fps_server::protocol::{
-    ClientMsg, Input, RejectReason, ServerMsg, CHANNEL_COUNT, DEFAULT_COLOURS, CH_RELIABLE, CH_UNRELIABLE, MOVE_SPEED,
-    PROTOCOL_VERSION,
+    ClientMsg, Input, RejectReason, ServerMsg, Weapon, BTN_FIRE, CHANNEL_COUNT, DEFAULT_COLOURS, CH_RELIABLE,
+    CH_UNRELIABLE, MOVE_SPEED, PROTOCOL_VERSION,
 };
 use lan_fps_server::game::Game;
 use lan_fps_server::map::{fnv1a, Map};
 use lan_fps_server::mode::Deathmatch;
 use lan_fps_server::server::Server;
+use lan_fps_server::sim::WeaponRules;
 use rusty_enet::{Event, Host, HostSettings, Packet, PeerID};
 
 /// Open floor, spawns on a 12 m cross.
@@ -39,8 +40,18 @@ fn start_server_full(map: &str, score_limit: i16, db: Option<&std::path::Path>) 
 
 /// Returns the game address, and the admin's HTTP address if `admin` is set.
 fn start(map: &str, score_limit: i16, db: Option<&std::path::Path>, admin: bool) -> (SocketAddr, Option<SocketAddr>) {
+    start_with_rules(map, score_limit, db, admin, WeaponRules::default())
+}
+
+fn start_with_rules(
+    map: &str,
+    score_limit: i16,
+    db: Option<&std::path::Path>,
+    admin: bool,
+    weapons: WeaponRules,
+) -> (SocketAddr, Option<SocketAddr>) {
     let map = std::sync::Arc::new(Map::parse(map).unwrap());
-    let game = Game::new(map, Box::new(Deathmatch { score_limit, time_limit_ticks: 18_000 }), 300);
+    let game = Game::new(map, Box::new(Deathmatch { score_limit, time_limit_ticks: 18_000, weapons }), 300);
     let persist = db.map(|path| lan_fps_server::persist::Persist::open(path).unwrap());
     let mut server = Server::bind("127.0.0.1:0", game, persist).unwrap();
     let http = admin.then(|| {
@@ -113,6 +124,18 @@ impl Client {
 
     fn take(&mut self) -> Vec<ServerMsg> {
         std::mem::take(&mut self.inbox)
+    }
+
+    /// Sends one input per server tick until `done`, which sees every
+    /// message so far. Returns the next seq.
+    fn play(&mut self, mut seq: u32, mut input: impl FnMut(u32) -> Input, mut done: impl FnMut(&Self) -> bool) -> u32 {
+        self.wait_until(|c| {
+            seq += 1;
+            c.send(&ClientMsg::Input(Input { seq, ..input(seq) }));
+            std::thread::sleep(Duration::from_secs_f64(1.0 / 30.0));
+            done(c)
+        });
+        seq
     }
 
     fn latest_snapshot(&self) -> Option<(u32, u32, Vec<lan_fps_server::protocol::EntityState>)> {
@@ -225,9 +248,14 @@ fn rejects_when_full() {
     clients.iter_mut().for_each(Client::pump);
 }
 
+/// Fire on odd seqs only, so every one is a new press of the pistol.
+fn click_at(yaw: f32) -> impl FnMut(u32) -> Input {
+    move |seq| Input { yaw, buttons: if seq % 2 == 1 { BTN_FIRE } else { 0 }, ..Default::default() }
+}
+
 #[test]
 fn shoot_until_killed() {
-    use lan_fps_server::protocol::{BTN_FIRE, HEADSHOT_DAMAGE, MAX_HEALTH};
+    use lan_fps_server::protocol::MAX_HEALTH;
     let addr = start_server();
     let mut a = Client::connect(addr);
     let a_id = a.hello("a");
@@ -242,24 +270,20 @@ fn shoot_until_killed() {
     let yaw = (-(pb[0] - pa[0])).atan2(-(pb[2] - pa[2]));
 
     // Level shots from eye height go at the head.
-    let shots_to_kill = MAX_HEALTH.div_ceil(HEADSHOT_DAMAGE) as u32;
+    let shots_to_kill = MAX_HEALTH.div_ceil(Weapon::Pistol.stats().headshot_damage) as usize;
     let killed = ServerMsg::Killed { killer: a_id, victim: b_id };
-    let mut seq = 0;
-    a.wait_until(|c| {
-        seq += 1;
-        c.send(&ClientMsg::Input(Input { seq, yaw, buttons: BTN_FIRE, ..Default::default() }));
-        std::thread::sleep(Duration::from_secs_f64(1.0 / 30.0));
-        c.inbox.contains(&killed)
-    });
-    let hits: Vec<bool> = a
+    a.play(0, click_at(yaw), |c| c.inbox.contains(&killed));
+    let hits: Vec<(bool, Weapon)> = a
         .inbox
         .iter()
         .filter_map(|m| match m {
-            ServerMsg::ShotFired { shooter, hit: Some(h), headshot, .. } if *shooter == a_id && *h == b_id => Some(*headshot),
+            ServerMsg::ShotFired { shooter, hit: Some(h), headshot, weapon, .. } if *shooter == a_id && *h == b_id => {
+                Some((*headshot, *weapon))
+            }
             _ => None,
         })
         .collect();
-    assert_eq!(hits, vec![true; shots_to_kill as usize]);
+    assert_eq!(hits, vec![(true, Weapon::Pistol); shots_to_kill]);
 
     b.wait_until(|c| c.inbox.contains(&killed));
     b.wait_until(|c| c.latest_snapshot().is_some_and(|(_, _, e)| e.iter().any(|e| e.player_id == b_id && !e.alive && e.health == 0)));
@@ -324,7 +348,6 @@ fn ratings(c: &Client) -> Option<Vec<(u8, u16)>> {
 
 #[test]
 fn round_result_updates_ratings_and_database() {
-    use lan_fps_server::protocol::BTN_FIRE;
     let db = TempDb::new("rating");
     let addr = start_server_full(OPEN_MAP, 1, Some(&db.0));
     let mut a = Client::connect(addr);
@@ -341,13 +364,7 @@ fn round_result_updates_ratings_and_database() {
     let yaw = (-(pb[0] - pa[0])).atan2(-(pb[2] - pa[2]));
 
     let killed = ServerMsg::Killed { killer: a_id, victim: b_id };
-    let mut seq = 0;
-    a.wait_until(|c| {
-        seq += 1;
-        c.send(&ClientMsg::Input(Input { seq, yaw, buttons: BTN_FIRE, ..Default::default() }));
-        std::thread::sleep(Duration::from_secs_f64(1.0 / 30.0));
-        c.inbox.contains(&killed)
-    });
+    a.play(0, click_at(yaw), |c| c.inbox.contains(&killed));
     // Score limit 1: that kill ends the round, and the saved result moves
     // the ratings by K/2 each way.
     a.wait_until(|c| ratings(c).is_some_and(|r| r.contains(&(a_id, 1016)) && r.contains(&(b_id, 984))));
@@ -613,4 +630,47 @@ fn colours_are_chosen_saved_and_restored() {
     std::thread::sleep(Duration::from_millis(200));
     b.pump();
     assert!(!b.inbox.iter().any(|m| matches!(m, ServerMsg::PlayerColour { player_id, .. } if *player_id != id)));
+}
+
+fn pickups(c: &Client) -> Option<Vec<Option<Weapon>>> {
+    c.inbox.iter().rev().find_map(|m| match m {
+        ServerMsg::Pickups(p) => Some(p.clone()),
+        _ => None,
+    })
+}
+
+/// Our weapons and the slot in hand, from the newest snapshot.
+fn loadout(c: &Client, id: u8) -> Option<([Option<Weapon>; 2], u8)> {
+    let (_, _, entities) = c.latest_snapshot()?;
+    entities.iter().find(|e| e.player_id == id).map(|e| (e.weapons, e.active_slot))
+}
+
+#[test]
+fn weapon_rules_pickups_and_swaps() {
+    use lan_fps_server::protocol::{BTN_PICKUP, BTN_SWAP};
+    use Weapon::*;
+    // The lone player spawns at (12, 0, 0), a metre from the rifle.
+    let map = format!("{OPEN_MAP}weapon 12 0 1 rifle\nweapon 0 0 0 sniper\nweapon 0 0 5\n");
+    let rules = WeaponRules { available: vec![Rifle, Pistol], spawn_weapon: Some(Pistol) };
+    let (addr, _) = start_with_rules(&map, 20, None, false, rules);
+    let mut c = Client::connect(addr);
+    let id = c.hello("ada");
+
+    // The sniper isn't in this game, so its spawner is empty, and the
+    // random one has a pistol or a rifle.
+    c.wait_until(|c| pickups(c).is_some());
+    let first = pickups(&c).unwrap();
+    assert!(first[..2] == [Some(Rifle), None] && matches!(first[2], Some(Rifle | Pistol)), "{first:?}");
+    c.wait_until(|c| loadout(c, id).is_some());
+    assert_eq!(loadout(&c, id), Some(([Some(Pistol), None], 0)));
+
+    let seq = c.play(0, |_| Input { buttons: BTN_PICKUP, ..Default::default() }, |c| {
+        loadout(c, id) == Some(([Some(Pistol), Some(Rifle)], 1))
+    });
+    c.wait_until(|c| pickups(c).is_some_and(|p| p[0].is_none()));
+    // Swap needs a press, so let go of everything first.
+    let seq = c.play(seq, |_| Input::default(), |_| true);
+    c.play(seq, |_| Input { buttons: BTN_SWAP, ..Default::default() }, |c| {
+        loadout(c, id) == Some(([Some(Pistol), Some(Rifle)], 0))
+    });
 }

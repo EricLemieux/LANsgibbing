@@ -11,10 +11,15 @@
 #   comes out sheared, which the format can't describe, so that's an error.
 # - Every Marker3D whose name starts with "Spawn" is a spawn point. Its Y
 #   rotation is the direction players face when they spawn there.
+# - Every Marker3D whose name starts with "Weapon" is a weapon spawner. The
+#   rest of the name, ignoring case and trailing digits, says which weapon:
+#   WeaponRifle and WeaponRifle2 are rifles. Weapon, Weapon2 or WeaponRandom
+#   pick a random weapon each time they fill.
 # - The play area is the X/Z extent of all boxes. The floor is y = 0.
 # - The map name is OUT's file name without the extension.
 extends SceneTree
 
+const P := preload("res://net/protocol.gd")
 const DECIMALS := 0.001
 ## Rotations are written in radians to this step: 10 micrometres of error
 ## at 1 m from a box's centre.
@@ -34,8 +39,9 @@ func _initialize() -> void:
 
 	var boxes: Array[Dictionary] = []  # {aabb: AABB in the scene, size, centre, angles: (yaw, pitch, roll)}
 	var spawns: Array[Transform3D] = []
+	var weapons: Array[Dictionary] = []  # {pos: Vector3, name: String}, name "" for random
 	var errors: Array[String] = []
-	_collect(scene, boxes, spawns, errors)
+	_collect(scene, boxes, spawns, weapons, errors)
 	scene.free()
 	if boxes.is_empty():
 		errors.append("no boxes")
@@ -66,6 +72,9 @@ func _initialize() -> void:
 		lines.append(line)
 	for t in spawns:
 		lines.append("spawn %s" % _nums([t.origin.x, t.origin.y, t.origin.z, t.basis.get_euler().y]))
+	for w in weapons:
+		var line := "weapon %s" % _nums([w.pos.x, w.pos.y, w.pos.z])
+		lines.append(line if w.name.is_empty() else "%s %s" % [line, w.name])
 
 	var f := FileAccess.open(args[1], FileAccess.WRITE)
 	if f == null:
@@ -73,11 +82,12 @@ func _initialize() -> void:
 		return
 	f.store_string("\n".join(lines) + "\n")
 	f.close()
-	print("wrote %s: %d boxes (%d rotated), %d spawns" % [args[1], boxes.size(), rotated, spawns.size()])
+	print("wrote %s: %d boxes (%d rotated), %d spawns, %d weapon spawners" % [
+		args[1], boxes.size(), rotated, spawns.size(), weapons.size()])
 	quit(0)
 
 
-func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transform3D], errors: Array[String]) -> void:
+func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transform3D], weapons: Array[Dictionary], errors: Array[String]) -> void:
 	var size := Vector3.ZERO
 	if node is CSGBox3D:
 		size = node.size
@@ -104,8 +114,17 @@ func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transform3D], 
 			boxes.append({"aabb": aabb, "size": size * scale, "centre": t.origin, "angles": Vector3(e.y, e.x, e.z)})
 	elif node is Marker3D and node.name.begins_with("Spawn"):
 		spawns.append(_scene_transform(node))
+	elif node is Marker3D and node.name.begins_with("Weapon"):
+		var weapon_name := String(node.name).trim_prefix("Weapon").to_lower()
+		while not weapon_name.is_empty() and weapon_name[-1].is_valid_int():
+			weapon_name = weapon_name.left(-1)
+		if weapon_name == "random":
+			weapon_name = ""
+		if not weapon_name.is_empty() and P.weapon_id(weapon_name) < 0:
+			errors.append("%s: no weapon called %s" % [node.name, weapon_name])
+		weapons.append({"pos": _scene_transform(node).origin, "name": weapon_name})
 	for child in node.get_children():
-		_collect(child, boxes, spawns, errors)
+		_collect(child, boxes, spawns, weapons, errors)
 
 
 ## The node's transform relative to the scene root. The scene isn't in the

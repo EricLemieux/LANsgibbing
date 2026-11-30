@@ -36,6 +36,9 @@ var slab_n := PackedVector3Array()
 var slab_lo := PackedFloat32Array()
 var slab_hi := PackedFloat32Array()
 var spawns: Array[Dictionary] = []  # {pos: Vector3, yaw: float}
+## Weapon spawners, in map order: {pos: Vector3, weapon: int}. `weapon` is
+## P.WEAPON_NONE for one that picks at random.
+var weapons: Array[Dictionary] = []
 ## Empty if the text parsed.
 var error := ""
 
@@ -57,6 +60,11 @@ static func parse(text: String):
 			saw_magic = true
 			continue
 		var words := line.split(" ", false)
+		# `weapon X Y Z NAME`: the name isn't a number.
+		var weapon_name := ""
+		if words[0] == "weapon" and words.size() == 5:
+			weapon_name = words[4]
+			words = words.slice(0, 4)
 		var nums := []
 		if words[0] != "name":
 			for w in words.slice(1):
@@ -88,6 +96,15 @@ static func parse(text: String):
 					m.error = "line %d: spawn takes 4 numbers" % (i + 1)
 					return m
 				m.spawns.append({"pos": Vector3(nums[0], nums[1], nums[2]), "yaw": nums[3]})
+			"weapon":
+				if nums.size() != 3:
+					m.error = "line %d: weapon takes 3 numbers and an optional weapon name" % (i + 1)
+					return m
+				var id := P.WEAPON_NONE if weapon_name.is_empty() else P.weapon_id(weapon_name)
+				if id < 0:
+					m.error = "line %d: unknown weapon %s" % [i + 1, weapon_name]
+					return m
+				m.weapons.append({"pos": Vector3(nums[0], nums[1], nums[2]), "weapon": id})
 			_:
 				m.error = "line %d: unknown keyword %s" % [i + 1, words[0]]
 				return m

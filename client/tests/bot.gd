@@ -7,9 +7,14 @@
 #   --server HOST:PORT   default 127.0.0.1:7777
 #   --name NAME          default "bot"
 #   --climb METRES       the walk must stand on ground at least METRES up
+#   --pickup WEAPON      then walk straight to the nearest spawner holding
+#                        WEAPON, pick it up, and swap to the other slot and
+#                        back if it holds a weapon (use an open map)
 #   --players N          then wait until a snapshot shows N players
 #   --hold SECONDS       stay connected this long after passing
-#   --shoot              then shoot another player until they die
+#   --shoot              then shoot another player until they die, with
+#                        whatever weapon is in hand, and check the hits it
+#                        took against that weapon's damage
 #   --round-end          with --shoot: also expect that kill to end the round,
 #                        our rating to rise above 1000 (needs a server with a
 #                        database), and the next round to start
@@ -48,7 +53,7 @@ var opts := {
 	"server": "127.0.0.1:%d" % P.DEFAULT_PORT, "name": "bot", "players": 0, "hold": 0.0,
 	"shoot": false, "round_end": false, "victim": false, "bad_version": false,
 	"expect_kick": false, "strafe": false, "accuracy": 0.0, "trail": 0.0, "headshots": false,
-	"colour": P.NO_COLOUR, "expect_colour": -1, "climb": 0.0,
+	"colour": P.NO_COLOUR, "expect_colour": -1, "climb": 0.0, "pickup": "",
 }
 var phase := "connecting"
 var deadline := 20.0
@@ -71,6 +76,15 @@ var spawn_yaw = null
 var phase_seen := []  # MatchState phases received, in order
 var won_round := false
 var my_rating := 0
+## What each weapon spawner holds, from the server.
+var pickups: Array = []
+## The weapons our shots used, from ShotFired.
+var shot_weapons: Array[int] = []
+## Facing while fetching a weapon, kept once we're on top of it.
+var fetch_yaw := 0.0
+## The slot the swap check is swapping to, and how many swaps it has seen.
+var swap_to := -1
+var swaps := 0
 
 
 func _initialize() -> void:
@@ -86,9 +100,11 @@ func _initialize() -> void:
 		if id == net.player_id:
 			my_colour = colour)
 	net.snapshot_received.connect(_on_snapshot)
-	net.shot_fired.connect(func(shooter: int, _o: Vector3, _e: Vector3, hit: int, headshot: bool) -> void:
+	net.shot_fired.connect(func(shooter: int, _o: Vector3, _e: Vector3, hit: int, headshot: bool, weapon: int) -> void:
 		if shooter == net.player_id:
 			shots += 1
+			if not shot_weapons.has(weapon):
+				shot_weapons.append(weapon)
 			if hit >= 0:
 				hits += 1
 				if headshot:
@@ -102,6 +118,7 @@ func _initialize() -> void:
 			if row.player_id == net.player_id:
 				my_rating = row.rating)
 	net.map_loaded.connect(func(m, _mode: String) -> void: prediction.map = m)
+	net.pickups.connect(func(weapons: Array) -> void: pickups = weapons)
 	net.match_state.connect(func(phase: int, _ends: int, _limit: int, winner: int) -> void:
 		phase_seen.append(phase)
 		if phase == P.PHASE_INTERMISSION and winner == net.player_id:
@@ -140,6 +157,12 @@ func _process(delta: float) -> bool:
 		"waiting_players":
 			if latest.size() >= opts.players:
 				_pass()
+		"fetching":
+			if _tick_due():
+				_fetch()
+		"swapping":
+			if _tick_due():
+				_swap()
 		"shooting":
 			if _tick_due():
 				var target := _target()
@@ -162,8 +185,13 @@ func _process(delta: float) -> bool:
 				var d: Vector3 = aim_at + Vector3.UP * height - eye
 				var yaw := atan2(-d.x, -d.z)
 				var pitch := atan2(d.y, Vector2(d.x, d.z).length())
-				var seq: int = net.send_input(Vector2.ZERO, yaw, pitch, P.BTN_FIRE, interp.render_tick)
-				prediction.apply(seq, Vector2.ZERO, yaw, P.BTN_FIRE)
+				# Semi-automatic weapons need a new press for every shot.
+				var buttons := P.BTN_FIRE
+				var weapon := prediction.state.weapon()
+				if weapon != P.WEAPON_NONE and not P.WEAPONS[weapon].automatic and prediction.state.prev_buttons & P.BTN_FIRE:
+					buttons = 0
+				var seq: int = net.send_input(Vector2.ZERO, yaw, pitch, buttons, interp.render_tick)
+				prediction.apply(seq, Vector2.ZERO, yaw, buttons)
 		"round_end":
 			# Intermission, then the next round.
 			if won_round and my_rating > 1000 and phase_seen.back() == P.PHASE_PLAYING:
@@ -204,23 +232,28 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array) -> void:
 		return
 	if start_pos == null:
 		start_pos = me.pos
-		prediction.reset(me.pos, me.alive)
+		prediction.reset(me)
 	else:
-		prediction.reconcile(me.pos, me.vel_y, me.alive, last_input_seq)
+		prediction.reconcile(me, last_input_seq)
 
 
 func _on_killed(killer: int, victim: int) -> void:
 	if opts.shoot and killer == net.player_id and phase == "shooting":
-		var damage := P.HEADSHOT_DAMAGE if opts.headshots else P.WEAPON_DAMAGE
+		if shot_weapons.size() != 1:
+			_finish("shot with weapons %s, expected one" % [shot_weapons])
+			return
+		var stats: Dictionary = P.WEAPONS[shot_weapons[0]]
+		var damage: int = stats.headshot_damage if opts.headshots else stats.damage
 		var needed := ceili(float(P.MAX_HEALTH) / damage)
 		if hits != needed:
-			_finish("killed after %d hits, expected %d" % [hits, needed])
+			_finish("killed after %d %s hits, expected %d" % [hits, stats.name, needed])
 			return
 		if head_hits != (hits if opts.headshots else 0):
 			_finish("%d of %d hits were headshots" % [head_hits, hits])
 			return
 		var accuracy := 100.0 * hits / maxi(shots, 1)
-		print("killed player %d with %d hits (%d headshots) from %d shots (%.0f%%)" % [victim, hits, head_hits, shots, accuracy])
+		print("killed player %d with %d %s hits (%d headshots) from %d shots (%.0f%%)" % [
+			victim, hits, stats.name, head_hits, shots, accuracy])
 		if accuracy < opts.accuracy:
 			_finish("accuracy %.0f%% is under %.0f%%" % [accuracy, opts.accuracy])
 			return
@@ -256,6 +289,14 @@ func _check_walk() -> void:
 		_finish("stood at most %.2f m up, expected %.2f m" % [highest_ground, opts.climb])
 		return
 	print("walked %.2f m to %s, standing up to %.2f m high; prediction max error %.5f m" % [walked, end, highest_ground, prediction.max_error])
+	if opts.pickup.is_empty():
+		_next_phase()
+	else:
+		fetch_yaw = spawn_yaw
+		phase = "fetching"
+
+
+func _next_phase() -> void:
 	if opts.shoot:
 		phase = "shooting"
 	elif opts.victim:
@@ -264,6 +305,63 @@ func _check_walk() -> void:
 		phase = "waiting_players"
 	else:
 		_pass()
+
+
+## One tick of walking to the nearest spawner with the --pickup weapon and
+## pressing pickup on it, until a snapshot puts the weapon in our hands.
+func _fetch() -> void:
+	var want := P.weapon_id(opts.pickup)
+	if want < 0:
+		_finish("no weapon called %s" % opts.pickup)
+		return
+	var me: Dictionary = latest[net.player_id]
+	if me.weapon == want:
+		if prediction.mispredictions > 0:
+			_finish("prediction drifted fetching the %s: %d misses" % [opts.pickup, prediction.mispredictions])
+			return
+		print("picked up the %s: slots %s" % [opts.pickup, me.weapons])
+		if me.weapons[1 - me.active_slot] == P.WEAPON_NONE:
+			_next_phase()
+		else:
+			phase = "swapping"
+		return
+	var to := Vector3.INF
+	for i in pickups.size():
+		var d: Vector3 = prediction.map.weapons[i].pos - prediction.state.pos
+		d.y = 0.0
+		if pickups[i] == want and d.length() < to.length():
+			to = d
+	if to == Vector3.INF:
+		return  # Wait for one to refill.
+	var move := Vector2.ZERO
+	var buttons := 0
+	if to.length() > 0.3:
+		fetch_yaw = atan2(-to.x, -to.z)
+		move = Vector2(0, 1)
+	elif not prediction.state.prev_buttons & P.BTN_PICKUP:
+		buttons = P.BTN_PICKUP
+	var seq: int = net.send_input(move, fetch_yaw, 0.0, buttons)
+	prediction.apply(seq, move, fetch_yaw, buttons)
+
+
+## One tick of swapping to the other weapon and back. Each swap is pressed
+## once, as prediction shows it straight away, then confirmed by a snapshot.
+func _swap() -> void:
+	var me: Dictionary = latest[net.player_id]
+	if swap_to < 0:
+		swap_to = 1 - me.active_slot
+	if me.active_slot == swap_to:
+		swaps += 1
+		print("swapped to the %s" % P.WEAPONS[me.weapon].name)
+		if swaps == 2:
+			_next_phase()
+			return
+		swap_to = 1 - swap_to
+	var buttons := 0
+	if prediction.state.active_slot != swap_to and not prediction.state.prev_buttons & P.BTN_SWAP:
+		buttons = P.BTN_SWAP
+	var seq: int = net.send_input(Vector2.ZERO, fetch_yaw, 0.0, buttons)
+	prediction.apply(seq, Vector2.ZERO, fetch_yaw, buttons)
 
 
 func _pass() -> void:
@@ -353,4 +451,7 @@ func _parse_args() -> void:
 			"--climb":
 				i += 1
 				opts.climb = float(args[i])
+			"--pickup":
+				i += 1
+				opts.pickup = args[i]
 		i += 1

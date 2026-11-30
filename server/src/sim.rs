@@ -2,12 +2,13 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::map::{add, dot, len, ray_aabb, scale, sub, Aabb, Map, Spawn, Vec3};
 use crate::protocol::{
-    EntityState, Input, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_FIRE, BTN_JUMP, EYE_HEIGHT,
-    FIRE_INTERVAL_TICKS, GRAVITY, HEADSHOT_DAMAGE, HEAD_RADIUS, JUMP_SPEED, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS,
-    MAX_REWIND_TICKS, MOVE_SPEED, PLAYER_HEIGHT, RESPAWN_TICKS, TICK_RATE, WEAPON_DAMAGE, WEAPON_RANGE,
+    EntityState, Input, Weapon, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_FIRE, BTN_JUMP, BTN_PICKUP,
+    BTN_SWAP, EYE_HEIGHT, GRAVITY, HEAD_RADIUS, JUMP_SPEED, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS,
+    MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT, RESPAWN_TICKS, TICK_RATE, WEAPON_RANGE, WEAPON_RESPAWN_TICKS,
 };
 
 const MAX_QUEUED_INPUTS: usize = 4;
@@ -16,6 +17,21 @@ const MAX_QUEUED_INPUTS: usize = 4;
 /// TELEPORT_DISTANCE in the client's interpolation.
 const TELEPORT_DISTANCE: f32 = 3.0;
 const DT: f32 = 1.0 / TICK_RATE as f32;
+
+/// Which weapons a game uses. Random weapon spawners pick from `available`,
+/// and spawners for any other weapon stay empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeaponRules {
+    pub available: Vec<Weapon>,
+    /// In the first slot at every spawn. None spawns players empty-handed.
+    pub spawn_weapon: Option<Weapon>,
+}
+
+impl Default for WeaponRules {
+    fn default() -> Self {
+        Self { available: Weapon::ALL.to_vec(), spawn_weapon: Some(Weapon::Pistol) }
+    }
+}
 
 pub struct Player {
     pub name: String,
@@ -26,8 +42,14 @@ pub struct Player {
     pub health: u8,
     pub alive: bool,
     respawn_tick: u32,
-    /// Ticks until the weapon can fire again. Counts down once per tick.
-    fire_cooldown: u8,
+    /// The two weapon slots, and the one in hand (0 or 1).
+    pub weapons: [Option<Weapon>; 2],
+    pub active_slot: usize,
+    /// Per slot, inputs until that weapon can fire again. Both count down
+    /// once per simulated input, so swapping doesn't skip a wait.
+    cooldowns: [u8; 2],
+    /// Buttons held on the last simulated input, to tell presses from holds.
+    prev_buttons: u8,
     queue: VecDeque<Input>,
     last_queued_seq: u32,
     /// Newest input seq that has been simulated; 0 before the first.
@@ -35,7 +57,7 @@ pub struct Player {
 }
 
 impl Player {
-    fn new(name: String, spawn: Spawn) -> Self {
+    fn new(name: String, spawn: Spawn, weapon: Option<Weapon>) -> Self {
         Self {
             name,
             pos: spawn.pos,
@@ -45,7 +67,10 @@ impl Player {
             health: MAX_HEALTH,
             alive: true,
             respawn_tick: 0,
-            fire_cooldown: 0,
+            weapons: [weapon, None],
+            active_slot: 0,
+            cooldowns: [0; 2],
+            prev_buttons: 0,
             queue: VecDeque::new(),
             last_queued_seq: 0,
             last_input_seq: 0,
@@ -60,10 +85,29 @@ impl Player {
 #[derive(Debug, Clone, PartialEq)]
 pub enum GameEvent {
     /// `headshot` is true when `hit` is set and the ray met the head first.
-    Shot { shooter: u8, origin: Vec3, end: Vec3, hit: Option<u8>, headshot: bool },
+    Shot { shooter: u8, weapon: Weapon, origin: Vec3, end: Vec3, hit: Option<u8>, headshot: bool },
     Killed { killer: u8, victim: u8 },
     /// A player appeared at a spawn point, on joining or respawning.
     Spawned { player: u8, pos: Vec3, yaw: f32 },
+    /// Some weapon spawner was emptied or refilled; see `World::pickups`.
+    Pickups,
+}
+
+/// What a player's input did besides moving them.
+#[derive(Debug, Default)]
+struct Action {
+    fired: Option<Weapon>,
+    /// Pickup was pressed.
+    pickup: bool,
+}
+
+/// One weapon spawner's state.
+#[derive(Debug, Clone, Copy)]
+struct Pickup {
+    /// What's lying there now.
+    weapon: Option<Weapon>,
+    /// Set while it's empty and waiting to fill again.
+    refill_tick: Option<u32>,
 }
 
 /// Where a player was at the end of a tick, for lag compensation.
@@ -89,18 +133,41 @@ pub struct World {
     events: Vec<GameEvent>,
     /// The last MAX_REWIND_TICKS frames, oldest first.
     history: VecDeque<Frame>,
+    rules: WeaponRules,
+    /// One per map weapon spawner, in map order.
+    pickups: Vec<Pickup>,
+    /// splitmix64 state, for random weapon spawners.
+    rng: u64,
 }
 
 impl World {
-    pub fn new(map: Arc<Map>) -> Self {
-        Self {
+    pub fn new(map: Arc<Map>, rules: WeaponRules) -> Self {
+        let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        let pickups = vec![Pickup { weapon: None, refill_tick: None }; map.weapons.len()];
+        let mut w = Self {
             tick: 0,
             map,
             damage_enabled: true,
             players: Default::default(),
             events: Vec::new(),
             history: VecDeque::new(),
-        }
+            rules,
+            pickups,
+            rng: seed,
+        };
+        (0..w.pickups.len()).for_each(|i| w.fill(i));
+        w
+    }
+
+    /// What each map weapon spawner holds now, in map order.
+    pub fn pickups(&self) -> Vec<Option<Weapon>> {
+        self.pickups.iter().map(|p| p.weapon).collect()
+    }
+
+    /// Fills every weapon spawner, as at the start of a round.
+    pub fn reset_pickups(&mut self) {
+        (0..self.pickups.len()).for_each(|i| self.fill(i));
+        self.events.push(GameEvent::Pickups);
     }
 
     pub fn player(&self, id: u8) -> Option<&Player> {
@@ -113,7 +180,7 @@ impl World {
 
     pub fn add_player(&mut self, id: u8, name: String) {
         let spawn = self.pick_spawn(id);
-        self.players[id as usize] = Some(Player::new(name, spawn));
+        self.players[id as usize] = Some(Player::new(name, spawn, self.rules.spawn_weapon));
         self.events.push(GameEvent::Spawned { player: id, pos: spawn.pos, yaw: spawn.yaw });
     }
 
@@ -148,9 +215,10 @@ impl World {
         std::mem::take(&mut self.events)
     }
 
-    /// One tick: respawns, then every player's movement, then every shot.
-    /// Each shot is traced against other players as they were at the input's
-    /// view time (see `pose_at`), and against the map as it is.
+    /// One tick: respawns and spawner refills, then every player's input,
+    /// then every shot, then pickups. Each shot is traced against other
+    /// players as they were at the input's view time (see `pose_at`), and
+    /// against the map as it is.
     ///
     /// A player with no queued input isn't simulated at all that tick, not
     /// even gravity. Their state then depends only on the inputs received,
@@ -163,25 +231,46 @@ impl World {
                 self.respawn(id);
             }
         }
+        let mut refilled = false;
+        for i in 0..self.pickups.len() {
+            if self.pickups[i].refill_tick.is_some_and(|t| self.tick >= t) {
+                self.fill(i);
+                refilled = true;
+            }
+        }
+        if refilled {
+            self.events.push(GameEvent::Pickups);
+        }
 
         let mut shooters = Vec::new();
+        let mut grabbers = Vec::new();
         for (id, slot) in self.players.iter_mut().enumerate() {
             let Some(p) = slot else { continue };
             let Some(input) = p.queue.pop_front() else { continue };
             p.last_input_seq = input.seq;
-            if step_player(p, &input, &self.map) {
-                shooters.push((id as u8, input.view_time()));
+            let action = step_player(p, &input, &self.map);
+            if let Some(weapon) = action.fired {
+                shooters.push((id as u8, weapon, input.view_time()));
+            }
+            if action.pickup {
+                grabbers.push(id as u8);
             }
         }
 
         // Trace every shot before applying damage, so two players who fire
         // on the same tick can trade kills.
-        let shots: Vec<_> = shooters.iter().map(|&(id, view)| (id, self.trace_shot(id, view))).collect();
-        for (shooter, (origin, end, hit, headshot)) in shots {
-            self.events.push(GameEvent::Shot { shooter, origin, end, hit, headshot });
+        let shots: Vec<_> = shooters.iter().map(|&(id, weapon, view)| (id, weapon, self.trace_shot(id, view))).collect();
+        for (shooter, weapon, (origin, end, hit, headshot)) in shots {
+            self.events.push(GameEvent::Shot { shooter, weapon, origin, end, hit, headshot });
             if let Some(victim) = hit.filter(|_| self.damage_enabled) {
-                self.damage(shooter, victim, if headshot { HEADSHOT_DAMAGE } else { WEAPON_DAMAGE });
+                let stats = weapon.stats();
+                self.damage(shooter, victim, if headshot { stats.headshot_damage } else { stats.damage });
             }
+        }
+
+        // Lowest player ID first, if two reach for one weapon.
+        for id in grabbers {
+            self.pick_up(id);
         }
 
         self.record_frame();
@@ -246,6 +335,9 @@ impl World {
                 pitch: p.pitch,
                 health: p.health,
                 alive: p.alive,
+                weapons: p.weapons,
+                active_slot: p.active_slot as u8,
+                cooldowns: p.cooldowns,
             })
             .collect()
     }
@@ -297,8 +389,57 @@ impl World {
         p.vel_y = 0.0;
         p.health = MAX_HEALTH;
         p.alive = true;
-        p.fire_cooldown = 0;
+        p.weapons = [self.rules.spawn_weapon, None];
+        p.active_slot = 0;
+        p.cooldowns = [0; 2];
         self.events.push(GameEvent::Spawned { player: id, pos: spawn.pos, yaw: spawn.yaw });
+    }
+
+    /// Puts a weapon in spawner `i`: its own, if this game uses it, or for a
+    /// spawner without one, a random weapon from the game's list.
+    fn fill(&mut self, i: usize) {
+        let weapon = match self.map.weapons[i].weapon {
+            Some(w) => Some(w).filter(|w| self.rules.available.contains(w)),
+            None if self.rules.available.is_empty() => None,
+            None => {
+                let n = self.random() % self.rules.available.len() as u64;
+                Some(self.rules.available[n as usize])
+            }
+        };
+        self.pickups[i] = Pickup { weapon, refill_tick: None };
+    }
+
+    /// Gives a player the nearest weapon within PICKUP_RADIUS that they
+    /// aren't already holding. It goes in an empty slot if they have one,
+    /// or replaces the weapon in hand, and either way is in hand after.
+    fn pick_up(&mut self, id: u8) {
+        let Some(p) = self.player(id).filter(|p| p.alive) else { return };
+        let mut nearest: Option<(f32, usize)> = None;
+        for (i, pickup) in self.pickups.iter().enumerate() {
+            let Some(w) = pickup.weapon else { continue };
+            let d = len(sub(self.map.weapons[i].pos, p.pos));
+            if d <= PICKUP_RADIUS && !p.weapons.contains(&Some(w)) && nearest.map_or(true, |(best, _)| d < best) {
+                nearest = Some((d, i));
+            }
+        }
+        let Some((_, i)) = nearest else { return };
+        let weapon = self.pickups[i].weapon.take();
+        self.pickups[i].refill_tick = Some(self.tick + WEAPON_RESPAWN_TICKS);
+        let p = self.players[id as usize].as_mut().unwrap();
+        let slot = p.weapons.iter().position(Option::is_none).unwrap_or(p.active_slot);
+        p.weapons[slot] = weapon;
+        p.cooldowns[slot] = 0;
+        p.active_slot = slot;
+        self.events.push(GameEvent::Pickups);
+    }
+
+    /// splitmix64.
+    fn random(&mut self) -> u64 {
+        self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
     }
 
     /// The map spawn farthest from every other living player. Ties go to
@@ -320,13 +461,16 @@ impl World {
 }
 
 /// Movement and weapon rules from PROTOCOL.md; the client mirrors this in
-/// net/movement.gd for prediction. Returns true if the player fires.
-fn step_player(p: &mut Player, input: &Input, map: &Map) -> bool {
+/// net/movement.gd for prediction. Picking up needs the world, so it's left
+/// to the caller.
+fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
     p.yaw = input.yaw.rem_euclid(std::f32::consts::TAU);
     p.pitch = input.pitch.clamp(-MAX_PITCH, MAX_PITCH);
-    p.fire_cooldown = p.fire_cooldown.saturating_sub(1);
+    p.cooldowns = p.cooldowns.map(|c| c.saturating_sub(1));
+    let pressed = input.buttons & !p.prev_buttons;
+    p.prev_buttons = input.buttons;
     if !p.alive {
-        return false;
+        return Action::default();
     }
 
     // Standing on something, or just bumped a ceiling, after the last input.
@@ -368,11 +512,20 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> bool {
         }
     }
 
-    if input.buttons & BTN_FIRE != 0 && p.fire_cooldown == 0 {
-        p.fire_cooldown = FIRE_INTERVAL_TICKS;
-        return true;
+    let other = 1 - p.active_slot;
+    if pressed & BTN_SWAP != 0 && p.weapons[other].is_some() {
+        p.active_slot = other;
     }
-    false
+    let mut fired = None;
+    if let Some(weapon) = p.weapons[p.active_slot] {
+        let stats = weapon.stats();
+        let trigger = if stats.automatic { input.buttons } else { pressed };
+        if trigger & BTN_FIRE != 0 && p.cooldowns[p.active_slot] == 0 {
+            p.cooldowns[p.active_slot] = stats.fire_interval;
+            fired = Some(weapon);
+        }
+    }
+    Action { fired, pickup: pressed & BTN_PICKUP != 0 }
 }
 
 /// Unit view vector. yaw 0 / pitch 0 looks down -Z; positive pitch looks up.
@@ -442,11 +595,11 @@ spawn 0 0 -12 3.1416
 ";
 
     fn open_world() -> World {
-        World::new(Arc::new(Map::parse(OPEN_MAP).unwrap()))
+        map_world(OPEN_MAP)
     }
 
     fn map_world(src: &str) -> World {
-        World::new(Arc::new(Map::parse(src).unwrap()))
+        World::new(Arc::new(Map::parse(src).unwrap()), WeaponRules::default())
     }
 
     fn input(seq: u32, move_x: f32, move_y: f32, yaw: f32) -> Input {
@@ -475,9 +628,38 @@ spawn 0 0 -12 3.1416
         w
     }
 
-    fn fire(w: &mut World, seq: u32) {
-        w.push_input(0, Input { seq, buttons: BTN_FIRE, ..Default::default() });
+    /// Player 0 holds `buttons` for one input.
+    fn press(w: &mut World, seq: u32, buttons: u8) {
+        w.push_input(0, Input { seq, buttons, ..Default::default() });
         w.step();
+    }
+
+    fn fire(w: &mut World, seq: u32) {
+        press(w, seq, BTN_FIRE);
+    }
+
+    /// Puts `weapon` in a player's first slot, in hand.
+    fn arm(w: &mut World, id: u8, weapon: Weapon) {
+        let p = w.players[id as usize].as_mut().unwrap();
+        p.weapons[0] = Some(weapon);
+        p.active_slot = 0;
+    }
+
+    /// Player 0 presses fire `count` times, one input held and one released
+    /// each time, with seqs following on from `seq`. Returns the seqs of the
+    /// inputs that fired.
+    fn click(w: &mut World, seq: &mut u32, count: u32) -> Vec<u32> {
+        let mut fired = Vec::new();
+        for _ in 0..count {
+            for buttons in [BTN_FIRE, 0] {
+                *seq += 1;
+                press(w, *seq, buttons);
+                if w.drain_events().iter().any(|e| matches!(e, GameEvent::Shot { shooter: 0, .. })) {
+                    fired.push(*seq);
+                }
+            }
+        }
+        fired
     }
 
     #[test]
@@ -590,23 +772,111 @@ spawn 0 0 -12 3.1416
     }
 
     #[test]
-    fn level_shot_is_a_headshot_and_respects_cooldown() {
+    fn level_shot_is_a_headshot() {
         let mut w = duel(10.0);
+        arm(&mut w, 0, Weapon::Rifle);
         fire(&mut w, 1);
-        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - HEADSHOT_DAMAGE);
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - Weapon::Rifle.stats().headshot_damage);
         let events = w.drain_events();
-        let GameEvent::Shot { hit, end, headshot, .. } = &events[0] else { panic!("{events:?}") };
-        assert_eq!((*hit, *headshot), (Some(1), true));
+        let GameEvent::Shot { hit, end, headshot, weapon, .. } = &events[0] else { panic!("{events:?}") };
+        assert_eq!((*hit, *headshot, *weapon), (Some(1), true, Weapon::Rifle));
         // The head is centred at eye height, so a level shot meets its front.
         assert!((end[2] + 10.0 - HEAD_RADIUS).abs() < 1e-4, "end {end:?}");
-        // Holding fire for the next 7 ticks does nothing; the 8th fires and
-        // the second headshot kills.
-        for seq in 2..=8 {
+    }
+
+    #[test]
+    fn players_spawn_with_a_pistol() {
+        let w = duel(10.0);
+        let p = w.player(0).unwrap();
+        assert_eq!((p.weapons, p.active_slot), ([Some(Weapon::Pistol), None], 0));
+    }
+
+    #[test]
+    fn pistol_fires_once_per_press_with_no_wait() {
+        let mut w = duel(10.0);
+        place(&mut w, 1, [5.0, 0.0, -10.0]);
+        // Held for five inputs: one shot.
+        for seq in 1..=5 {
             fire(&mut w, seq);
         }
+        let shots = w.drain_events().iter().filter(|e| matches!(e, GameEvent::Shot { .. })).count();
+        assert_eq!(shots, 1);
+        // Every press after a release fires, as fast as you can click.
+        press(&mut w, 6, 0);
+        let mut seq = 6;
+        assert_eq!(click(&mut w, &mut seq, 3), vec![7, 9, 11]);
+    }
+
+    #[test]
+    fn rifle_fires_twice_a_second_while_held() {
+        let mut w = duel(10.0);
+        place(&mut w, 1, [5.0, 0.0, -10.0]);
+        arm(&mut w, 0, Weapon::Rifle);
+        let mut fired = Vec::new();
+        for seq in 1..=TICK_RATE as u32 + 1 {
+            fire(&mut w, seq);
+            if w.drain_events().iter().any(|e| matches!(e, GameEvent::Shot { .. })) {
+                fired.push(seq);
+            }
+        }
+        assert_eq!(fired, vec![1, 16, 31]);
+        // Clicking doesn't get round the wait.
+        let mut seq = 31;
+        assert_eq!(click(&mut w, &mut seq, 10), vec![46]);
+    }
+
+    #[test]
+    fn sniper_waits_two_seconds_between_shots() {
+        let mut w = duel(10.0);
+        place(&mut w, 1, [5.0, 0.0, -10.0]);
+        arm(&mut w, 0, Weapon::Sniper);
+        let mut seq = 0;
+        // Presses during the wait are wasted; the first one after it fires.
+        let fired = click(&mut w, &mut seq, 2 * TICK_RATE as u32 + 1);
+        assert_eq!(fired, vec![1, 61, 121]);
+    }
+
+    #[test]
+    fn swapping_keeps_each_weapon_waiting() {
+        let mut w = duel(10.0);
+        place(&mut w, 1, [5.0, 0.0, -10.0]);
+        w.players[0].as_mut().unwrap().weapons = [Some(Weapon::Sniper), Some(Weapon::Pistol)];
+        let mut seq = 0;
+        assert_eq!(click(&mut w, &mut seq, 1), vec![1]);
+        // Swap to the pistol and fire it straight away.
+        press(&mut w, 3, BTN_SWAP);
+        assert_eq!(w.player(0).unwrap().active_slot, 1);
+        seq = 3;
+        assert_eq!(click(&mut w, &mut seq, 1), vec![4]);
+        // Swap back: the sniper still waits out its two seconds.
+        press(&mut w, 6, BTN_SWAP | BTN_FIRE);
+        assert_eq!(w.player(0).unwrap().active_slot, 0);
         assert!(w.drain_events().is_empty());
-        fire(&mut w, 9);
-        assert!(!w.player(1).unwrap().alive);
+        seq = 6;
+        let fired = click(&mut w, &mut seq, TICK_RATE as u32);
+        assert_eq!(fired.first(), Some(&61));
+    }
+
+    #[test]
+    fn swap_needs_a_second_weapon_and_a_press() {
+        let mut w = duel(10.0);
+        press(&mut w, 1, BTN_SWAP);
+        assert_eq!(w.player(0).unwrap().active_slot, 0);
+        w.players[0].as_mut().unwrap().weapons[1] = Some(Weapon::Rifle);
+        // Still held from the last input, so not a press.
+        press(&mut w, 2, BTN_SWAP);
+        assert_eq!(w.player(0).unwrap().active_slot, 0);
+        press(&mut w, 3, 0);
+        press(&mut w, 4, BTN_SWAP);
+        assert_eq!(w.player(0).unwrap().active_slot, 1);
+    }
+
+    #[test]
+    fn no_weapon_no_shot() {
+        let mut w = duel(10.0);
+        w.players[0].as_mut().unwrap().weapons = [None; 2];
+        fire(&mut w, 1);
+        assert!(w.drain_events().is_empty());
     }
 
     /// Fires at height `y` on a target `dist` metres straight ahead.
@@ -622,7 +892,7 @@ spawn 0 0 -12 3.1416
         let mut w = duel(10.0);
         let GameEvent::Shot { hit, headshot, end, .. } = fire_at_height(&mut w, 1, 10.0, 1.0) else { unreachable!() };
         assert_eq!((hit, headshot), (Some(1), false));
-        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - WEAPON_DAMAGE);
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - Weapon::Pistol.stats().damage);
         // Player 1 faces us, so the ray meets the front of the box.
         assert!((end[2] + 10.0 - BODY_HALF_DEPTH).abs() < 1e-3, "end {end:?}");
     }
@@ -658,11 +928,8 @@ spawn 0 0 -12 3.1416
         place(&mut w, 1, [1.0, 0.0, -10.0]);
         fire(&mut w, 1);
         assert_eq!(w.player(1).unwrap().health, MAX_HEALTH);
-        // Wait out the cooldown. It only counts down on ticks with an input.
-        for seq in 2..2 + FIRE_INTERVAL_TICKS as u32 {
-            w.push_input(0, Input { seq, ..Default::default() });
-            w.step();
-        }
+        // Let go of fire, so the next input is a new press.
+        press(&mut w, 2, 0);
         w.drain_events();
         // Looking down 45 degrees from 1.6 m hits the floor 1.6 m ahead.
         w.push_input(0, Input { seq: 10, pitch: -std::f32::consts::FRAC_PI_4, buttons: BTN_FIRE, ..Default::default() });
@@ -677,24 +944,20 @@ spawn 0 0 -12 3.1416
         let mut w = duel(10.0);
         w.add_player(2, "c".into());
         place(&mut w, 2, [0.0, 0.0, -5.0]);
+        arm(&mut w, 0, Weapon::Rifle);
         fire(&mut w, 1);
-        assert_eq!(w.player(2).unwrap().health, MAX_HEALTH - HEADSHOT_DAMAGE);
+        assert_eq!(w.player(2).unwrap().health, MAX_HEALTH - Weapon::Rifle.stats().headshot_damage);
         assert_eq!(w.player(1).unwrap().health, MAX_HEALTH);
     }
 
     #[test]
     fn kill_then_respawn() {
         let mut w = duel(10.0);
-        let mut seq = 0;
-        for _ in 0..4 {
-            seq += 1;
-            fire(&mut w, seq);
-            for _ in 1..FIRE_INTERVAL_TICKS {
-                seq += 1;
-                w.push_input(0, Input { seq, ..Default::default() });
-                w.step();
-            }
-        }
+        let b = w.players[1].as_mut().unwrap();
+        b.weapons = [Some(Weapon::Rifle), Some(Weapon::Sniper)];
+        b.active_slot = 1;
+        // A pistol headshot kills.
+        fire(&mut w, 1);
         let b = w.player(1).unwrap();
         assert!(!b.alive);
         assert_eq!(b.health, 0);
@@ -713,13 +976,14 @@ spawn 0 0 -12 3.1416
         assert!(b.alive);
         assert_eq!(b.health, MAX_HEALTH);
         assert!(len(sub(b.pos, pos(&w))) > 10.0, "respawned near the killer at {:?}", b.pos);
+        assert_eq!((b.weapons, b.active_slot), ([Some(Weapon::Pistol), None], 0));
     }
 
     #[test]
     fn simultaneous_shots_trade() {
         let mut w = duel(10.0);
-        w.players[1].as_mut().unwrap().health = WEAPON_DAMAGE;
-        w.players[0].as_mut().unwrap().health = WEAPON_DAMAGE;
+        w.players[1].as_mut().unwrap().health = 1;
+        w.players[0].as_mut().unwrap().health = 1;
         w.push_input(0, Input { seq: 1, buttons: BTN_FIRE, ..Default::default() });
         // Player 1 faces +Z, back toward player 0.
         w.push_input(1, Input { seq: 1, yaw: std::f32::consts::PI, buttons: BTN_FIRE, ..Default::default() });
@@ -912,6 +1176,123 @@ spawn 0 0 0 0
         assert_eq!(w.player(1).unwrap().health, MAX_HEALTH);
     }
 
+    /// A spawn at the origin with weapons around it, and a random spawner
+    /// out of reach.
+    const ARMORY_MAP: &str = "\
+lan-fps-map 1
+name armory
+bounds -20 -20 20 20
+spawn 0 0 0 0
+weapon 0.5 0 0 rifle
+weapon 0 0 1 sniper
+weapon -1 0 0 pistol
+weapon 10 0 10
+";
+
+    fn armory(rules: WeaponRules) -> World {
+        let mut w = World::new(Arc::new(Map::parse(ARMORY_MAP).unwrap()), rules);
+        w.add_player(0, "a".into());
+        w.drain_events();
+        w
+    }
+
+    fn held(w: &World) -> ([Option<Weapon>; 2], usize) {
+        let p = w.player(0).unwrap();
+        (p.weapons, p.active_slot)
+    }
+
+    #[test]
+    fn pickup_fills_the_empty_slot_then_replaces_the_weapon_in_hand() {
+        use Weapon::*;
+        let mut w = armory(WeaponRules::default());
+        assert_eq!(w.pickups()[..3], [Some(Rifle), Some(Sniper), Some(Pistol)]);
+        assert!(w.pickups()[3].is_some());
+        // The nearest is the rifle. It goes in the empty slot, in hand.
+        press(&mut w, 1, BTN_PICKUP);
+        assert_eq!(held(&w), ([Some(Pistol), Some(Rifle)], 1));
+        assert_eq!(w.pickups()[..3], [None, Some(Sniper), Some(Pistol)]);
+        assert_eq!(w.drain_events(), vec![GameEvent::Pickups]);
+        // Holding the key doesn't take another.
+        press(&mut w, 2, BTN_PICKUP);
+        assert_eq!(w.pickups()[1], Some(Sniper));
+        // The next press skips the pistol we already have and swaps the
+        // rifle in hand for the sniper.
+        press(&mut w, 3, 0);
+        press(&mut w, 4, BTN_PICKUP);
+        assert_eq!(held(&w), ([Some(Pistol), Some(Sniper)], 1));
+        // Nothing left in reach that we don't have.
+        press(&mut w, 5, 0);
+        press(&mut w, 6, BTN_PICKUP);
+        assert_eq!(held(&w), ([Some(Pistol), Some(Sniper)], 1));
+        assert_eq!(w.drain_events(), vec![GameEvent::Pickups]);
+    }
+
+    #[test]
+    fn weapons_out_of_reach_stay_put() {
+        let mut w = armory(WeaponRules::default());
+        place(&mut w, 0, [0.0, 0.0, -1.1]);
+        // The rifle is 1.21 m away and the sniper 2.1 m.
+        press(&mut w, 1, BTN_PICKUP);
+        assert_eq!(held(&w).0[1], Some(Weapon::Rifle));
+        place(&mut w, 0, [5.0, 0.0, 5.0]);
+        w.players[0].as_mut().unwrap().weapons[1] = None;
+        press(&mut w, 2, 0);
+        press(&mut w, 3, BTN_PICKUP);
+        assert_eq!(held(&w).0[1], None);
+    }
+
+    #[test]
+    fn dead_players_cant_pick_up() {
+        let mut w = armory(WeaponRules::default());
+        w.players[0].as_mut().unwrap().alive = false;
+        w.players[0].as_mut().unwrap().respawn_tick = 1000;
+        press(&mut w, 1, BTN_PICKUP);
+        assert_eq!(w.pickups()[0], Some(Weapon::Rifle));
+    }
+
+    #[test]
+    fn spawners_refill_after_a_wait() {
+        let mut w = armory(WeaponRules::default());
+        press(&mut w, 1, BTN_PICKUP);
+        w.drain_events();
+        for _ in 1..WEAPON_RESPAWN_TICKS {
+            w.step();
+        }
+        assert_eq!(w.pickups()[0], None);
+        assert!(w.drain_events().is_empty());
+        w.step();
+        assert_eq!(w.pickups()[0], Some(Weapon::Rifle));
+        assert_eq!(w.drain_events(), vec![GameEvent::Pickups]);
+    }
+
+    #[test]
+    fn rules_pick_the_weapons_in_play() {
+        use Weapon::*;
+        let mut w = armory(WeaponRules { available: vec![Sniper], spawn_weapon: None });
+        // Rifle and pistol spawners stay empty; the random one is a sniper.
+        assert_eq!(w.pickups(), vec![None, Some(Sniper), None, Some(Sniper)]);
+        assert_eq!(held(&w), ([None, None], 0));
+        fire(&mut w, 1);
+        assert!(w.drain_events().is_empty());
+        press(&mut w, 2, BTN_PICKUP);
+        assert_eq!(held(&w), ([Some(Sniper), None], 0));
+    }
+
+    #[test]
+    fn random_spawners_pick_from_the_available_weapons() {
+        use Weapon::*;
+        let mut w = armory(WeaponRules { available: vec![Pistol, Rifle], spawn_weapon: Some(Pistol) });
+        let mut seen = Vec::new();
+        for _ in 0..50 {
+            w.reset_pickups();
+            let got = w.pickups()[3].unwrap();
+            if !seen.contains(&got) {
+                seen.push(got);
+            }
+        }
+        assert!(seen.len() == 2 && !seen.contains(&Sniper), "{seen:?}");
+    }
+
     /// Shooter at z = 10 facing -Z, target at the origin.
     const LANE_MAP: &str = "\
 lan-fps-map 1
@@ -952,7 +1333,7 @@ spawn 0 0 0 0
         assert!((w.player(1).unwrap().pos[0] - 1.0).abs() < 1e-4);
         // At tick 1 the target was still on the shooter's line.
         assert_eq!(fire_seen(&mut w, seq, 1, 0), Some(1));
-        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH - HEADSHOT_DAMAGE);
+        assert_eq!(w.player(1).unwrap().health, MAX_HEALTH.saturating_sub(Weapon::Pistol.stats().headshot_damage));
     }
 
     #[test]
@@ -999,11 +1380,8 @@ spawn 0 0 0 0
         w.drain_events();
         // Dead at tick 1, alive (and in the same place) from tick 2.
         assert_eq!(fire_seen(&mut w, 1, 1, 0), None);
-        for seq in 2..=FIRE_INTERVAL_TICKS as u32 {
-            w.push_input(0, Input { seq, ..Default::default() });
-            w.step();
-        }
+        press(&mut w, 2, 0);
         let seen = w.tick - 1;
-        assert_eq!(fire_seen(&mut w, FIRE_INTERVAL_TICKS as u32 + 1, seen, 0), Some(1));
+        assert_eq!(fire_seen(&mut w, 3, seen, 0), Some(1));
     }
 }
