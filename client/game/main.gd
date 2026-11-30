@@ -35,13 +35,29 @@ const KILL_FEED_SECONDS := 4.0
 const INPUT_BUTTONS := {"jump": P.BTN_JUMP, "fire": P.BTN_FIRE, "interact": P.BTN_INTERACT, "swap": P.BTN_SWAP}
 ## How each weapon looks: a box `size` across, up and along the barrel, its
 ## colour, and its tracer's colour and how long that lasts. Rockets draw
-## themselves instead of a tracer.
+## themselves instead of a tracer. `recoil` is how hard it kicks, from 0 to
+## 1 (see RECOIL_KICK).
 const WEAPON_LOOKS := {
-    P.WEAPON_PISTOL: {"size": Vector3(0.07, 0.14, 0.28), "colour": Color(0.25, 0.25, 0.28), "tracer": Color(1.0, 0.85, 0.4), "tracer_seconds": 0.12},
-    P.WEAPON_RIFLE: {"size": Vector3(0.08, 0.14, 0.75), "colour": Color(0.3, 0.38, 0.22), "tracer": Color(1.0, 0.6, 0.25), "tracer_seconds": 0.12},
-    P.WEAPON_SNIPER: {"size": Vector3(0.07, 0.12, 1.15), "colour": Color(0.2, 0.25, 0.42), "tracer": Color(0.55, 0.9, 1.0), "tracer_seconds": 0.5},
-    P.WEAPON_ROCKET: {"size": Vector3(0.16, 0.16, 0.95), "colour": Color(0.4, 0.33, 0.2)},
+    P.WEAPON_PISTOL: {"size": Vector3(0.07, 0.14, 0.28), "colour": Color(0.25, 0.25, 0.28), "tracer": Color(1.0, 0.85, 0.4), "tracer_seconds": 0.12, "recoil": 0.6},
+    P.WEAPON_RIFLE: {"size": Vector3(0.08, 0.14, 0.75), "colour": Color(0.3, 0.38, 0.22), "tracer": Color(1.0, 0.6, 0.25), "tracer_seconds": 0.12, "recoil": 0.4},
+    P.WEAPON_SNIPER: {"size": Vector3(0.07, 0.12, 1.15), "colour": Color(0.2, 0.25, 0.42), "tracer": Color(0.55, 0.9, 1.0), "tracer_seconds": 0.5, "recoil": 1.0},
+    P.WEAPON_ROCKET: {"size": Vector3(0.16, 0.16, 0.95), "colour": Color(0.4, 0.33, 0.2), "recoil": 0.9},
 }
+## At full recoil your gun jumps RECOIL_KICK metres back with its barrel
+## tipped up RECOIL_RISE radians, and the view tips up RECOIL_PUNCH degrees.
+## Only what's drawn moves, not where you aim. The fraction of the kick left
+## after one second is exp(-RECOIL_RETURN).
+const RECOIL_KICK := 0.12
+const RECOIL_RISE := 0.35
+const RECOIL_PUNCH := 1.5
+const RECOIL_RETURN := 12.0
+## Taking SHAKE_DAMAGE or more in one go shakes the view by up to
+## SHAKE_DEGREES (pitch, yaw, roll) for SHAKE_SECONDS. Smaller hits shake
+## less, for less time. The shake wobbles about SHAKE_SPEED times a second.
+const SHAKE_DAMAGE := 40.0
+const SHAKE_DEGREES := Vector3(3.0, 3.0, 5.0)
+const SHAKE_SECONDS := 0.5
+const SHAKE_SPEED := 18.0
 ## A gun's grip is this far from the back of its box.
 const GRIP_BACK := 0.08
 ## Your own gun: where its grip sits relative to the camera, and its size.
@@ -72,6 +88,13 @@ var _fov := 75.0
 var _prediction := Prediction.new()
 var _interp := Interpolation.new()
 var _health := P.MAX_HEALTH
+## The kick from our last shot, times the weapon's `recoil`, easing to 0.
+var _recoil := 0.0
+## How shaken the view is from 0 to 1, falling to 0 over SHAKE_SECONDS.
+var _trauma := 0.0
+var _shake_noise := FastNoiseLite.new()
+## The red flash fading out, replaced by the next hit's.
+var _flash_tween: Tween
 var _names := {}  # player_id -> String
 var _colours := {}  # player_id -> 0xRRGGBB, from the server
 var _models := {}  # player_id -> Node3D
@@ -196,8 +219,10 @@ func _physics_process(_delta: float) -> void:
     # shots land where they looked like they did.
     var seq := Net.send_input(move, _yaw, _pitch, buttons, _interp.render_tick)
     var fired := _prediction.apply(seq, move, _yaw, buttons)
-    if fired != P.WEAPON_NONE and not P.WEAPONS[fired].rocket:
-        _local_tracer(fired)
+    if fired != P.WEAPON_NONE:
+        _recoil = WEAPON_LOOKS[fired].recoil
+        if not P.WEAPONS[fired].rocket:
+            _local_tracer(fired)
 
 
 func _process(delta: float) -> void:
@@ -215,11 +240,14 @@ func _process(delta: float) -> void:
         _camera.rotation = Vector3(_pitch, _yaw, 0.0)
     else:
         _chase(riding)
+    _jolt_camera(delta)
     var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty()
     var zoomed := armed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("zoom")
     _camera.fov = move_toward(_camera.fov, ZOOM_FOV if zoomed else _fov, (_fov - ZOOM_FOV) / ZOOM_SECONDS * delta)
     # Your own gun would fill the narrower view.
     _show_gun(_viewmodel, mine.weapon() if armed and not zoomed else P.WEAPON_NONE)
+    _viewmodel.position = VIEWMODEL_GRIP + Vector3.BACK * _recoil * RECOIL_KICK
+    _viewmodel.rotation.x = _recoil * RECOIL_RISE
     _crosshair.visible = riding.is_empty()
     for node in _pickup_nodes:
         node.get_node("Gun").rotation.y += delta * 1.5
@@ -345,7 +373,7 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
         else:
             _prediction.reconcile(e, last_input_seq)
         if e.health < _health:
-            _flash_damage()
+            _hurt(_health - e.health)
         _health = e.health
         _health_label.text = "%d HP" % _health
         if e.alive:
@@ -382,6 +410,8 @@ func _on_killed(killer: int, victim: int, cause: int) -> void:
             if not last.is_empty():
                 line.text += " (%s%s)" % [P.WEAPONS[last.weapon].name, ", headshot" if last.headshot else ""]
     line.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+    line.uppercase = true
+    line.add_theme_font_size_override("font_size", 26)
     if killer == Net.player_id or victim == Net.player_id:
         line.add_theme_color_override("font_color", Color(1.0, 0.9, 0.3))
     _kill_feed.add_child(line)
@@ -420,6 +450,8 @@ func _on_disconnected() -> void:
     _rockets.clear()
     _latest_entities.clear()
     _riding = -1
+    _recoil = 0.0
+    _trauma = 0.0
     if _map_node != null:
         _map_node.queue_free()
         _map_node = null
@@ -1116,9 +1148,30 @@ func _checker_material(dark: Color, light: Color) -> StandardMaterial3D:
     return mat
 
 
-func _flash_damage() -> void:
+## Flashes the screen red and shakes the view, harder for a bigger hit.
+func _hurt(damage: int) -> void:
+    # A rifle hits again before the last flash has faded, and that fade
+    # would keep setting the alpha over this one.
+    if _flash_tween != null:
+        _flash_tween.kill()
     _damage_flash.color.a = 0.35
-    create_tween().tween_property(_damage_flash, "color:a", 0.0, 0.3)
+    _flash_tween = create_tween()
+    _flash_tween.tween_property(_damage_flash, "color:a", 0.0, 0.3)
+    _trauma = minf(_trauma + damage / SHAKE_DAMAGE, 1.0)
+
+
+## Tips the view up by the recoil and shakes it by the trauma, on top of
+## where _process pointed it this frame, and eases both off. Turning the
+## camera this way leaves _yaw and _pitch, our aim, alone.
+func _jolt_camera(delta: float) -> void:
+    _recoil *= exp(-RECOIL_RETURN * delta)
+    _trauma = move_toward(_trauma, 0.0, delta / SHAKE_SECONDS)
+    var shake := SHAKE_DEGREES * _trauma
+    var t := Time.get_ticks_msec() / 1000.0 * SHAKE_SPEED
+    # Each axis reads its own row of the noise, so they wobble separately.
+    _camera.rotate_object_local(Vector3.UP, deg_to_rad(shake.y * _shake_noise.get_noise_2d(t, 10.0)))
+    _camera.rotate_object_local(Vector3.RIGHT, deg_to_rad(shake.x * _shake_noise.get_noise_2d(t, 0.0) + _recoil * RECOIL_PUNCH))
+    _camera.rotate_object_local(Vector3.BACK, deg_to_rad(shake.z * _shake_noise.get_noise_2d(t, 20.0)))
 
 
 ## Returns the model for a player, creating it on first use: a box body and
@@ -1257,6 +1310,8 @@ func _build_world() -> void:
     _camera = Camera3D.new()
     _camera.fov = _fov
     add_child(_camera)
+    # One wobble per unit, so SHAKE_SPEED sets how fast the view shakes.
+    _shake_noise.frequency = 1.0
     _viewmodel = _new_gun()
     _viewmodel.position = VIEWMODEL_GRIP
     _viewmodel.scale = Vector3.ONE * VIEWMODEL_SCALE
