@@ -60,7 +60,8 @@ fn main() {
     }
 
     let map = Map::load(map_path.as_ref()).unwrap_or_else(|e| fail(&format!("can't load map {map_path}: {e}")));
-    eprintln!("map {:?}: {} boxes, {} spawns", map.name, map.boxes.len(), map.spawns.len());
+    let boxes = map.boxes.len() + map.obbs.len();
+    eprintln!("map {:?}: {boxes} boxes ({} rotated), {} spawns", map.name, map.obbs.len(), map.spawns.len());
     let mode = Deathmatch { score_limit, time_limit_ticks: time_limit * TICK_RATE as u32 };
     let game = Game::new(Arc::new(map), Box::new(mode), intermission * TICK_RATE as u32);
     let persist = db_path.clone().map(|path| {

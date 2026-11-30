@@ -22,17 +22,20 @@ class State:
 static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> void:
 	if not s.alive:
 		return
+	# Standing on something, or just bumped a ceiling, after the last input.
+	var resting := s.vel_y == 0.0
 	if move.length() > 1.0:
 		move = move.normalized()
 	var sn := sin(yaw)
 	var cs := cos(yaw)
 	var stride := P.MOVE_SPEED * DT
 	# right = (cos, 0, -sin), forward = (-sin, 0, -cos)
-	s.pos = map.sweep_axis(s.pos, 0, (cs * move.x - sn * move.y) * stride)[0]
-	s.pos = map.sweep_axis(s.pos, 2, (-sn * move.x - cs * move.y) * stride)[0]
+	s.pos = map.walk_axis(s.pos, 0, (cs * move.x - sn * move.y) * stride, resting)
+	s.pos = map.walk_axis(s.pos, 2, (-sn * move.x - cs * move.y) * stride, resting)
 	s.pos = map.clamp_to_bounds(s.pos)
 
-	if buttons & P.BTN_JUMP and map.on_ground(s.pos):
+	var jumped: bool = buttons & P.BTN_JUMP and map.on_ground(s.pos)
+	if jumped:
 		s.vel_y = P.JUMP_SPEED
 	s.vel_y -= P.GRAVITY * DT
 	var swept: Array = map.sweep_axis(s.pos, 1, s.vel_y * DT)
@@ -43,6 +46,12 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> void
 	if s.pos.y <= 0.0:
 		s.pos.y = 0.0
 		s.vel_y = 0.0
+	elif resting and not jumped and not swept[1]:
+		# Walked down a slope or off a step: stay on the ground.
+		var snapped = map.snap_down(s.pos)
+		if snapped != null:
+			s.pos = snapped
+			s.vel_y = 0.0
 
 
 ## Unit view vector. yaw 0 / pitch 0 looks down -Z; positive pitch looks up.

@@ -11,7 +11,7 @@ just server [args]          # cargo run the server; `just server --help` lists o
 just client ADDR NAME       # Godot window that connects straight to a server
 just dev [N] [server args]  # local playtest: server on 127.0.0.1:7777 + N client windows (default 2)
 just test                   # cargo test, then `just e2e`
-just e2e                    # Godot bots against throwaway servers on ports 7795-7799 (admin on 8796)
+just e2e                    # Godot bots against throwaway servers on ports 7794-7799 (admin on 8796)
 just export-map NAME        # client/maps_src/NAME.tscn -> maps/NAME.map
 just release 1.2.3          # dist/1.2.3/: Linux tar.gz + Windows zip (client, server, maps)
 just export-templates       # once: verified Godot export templates for `just release`
@@ -41,7 +41,7 @@ The installed Rust/Cargo is 1.77, which can't parse crates that use edition 2024
 
 **The protocol is mirrored by hand in three places.** `protocol/PROTOCOL.md` is the source of truth (wire format, constants, movement, collision, rounds, lag compensation). `server/src/protocol.rs` and `client/net/protocol.gd` mirror it. Change all three together and bump `PROTOCOL_VERSION` on any wire change.
 
-**Simulation is also mirrored for client prediction.** `server/src/sim.rs` (`step_player`) ↔ `client/net/movement.gd`, and `server/src/map.rs` (parse, `sweep_axis`, `on_ground`, `raycast`, `fnv1a`) ↔ `client/net/map.gd`. Both use f32 and `COLLISION_EPS = 1e-4`. Prediction error is currently exactly 0 and the bots fail if it exceeds 1 mm, so any movement or collision change must land identically on both sides. The server skips players with no queued input entirely (not even gravity) so prediction stays exact.
+**Simulation is also mirrored for client prediction.** `server/src/sim.rs` (`step_player`) ↔ `client/net/movement.gd`, and `server/src/map.rs` (parse, `sweep_axis`, `walk_axis`, `snap_down`, `on_ground`, `raycast`, `fnv1a`) ↔ `client/net/map.gd`. Both use f32 and `COLLISION_EPS = 1e-4`. Prediction error is currently exactly 0 and the bots fail if it exceeds 1 mm, so any movement or collision change must land identically on both sides. The server skips players with no queued input entirely (not even gravity) so prediction stays exact.
 
 **Server layers** (each owns the next, nothing else touches them):
 - `server.rs`: ENet host and the fixed 30 Hz tick loop. Owns `Game`, connections, rate limits, bans, and the links to the persist and admin threads. Single-threaded and synchronous.
@@ -53,7 +53,7 @@ The installed Rust/Cargo is 1.77, which can't parse crates that use edition 2024
 
 **Client:** `net/net.gd` is the `Net` autoload (connection, decode, signals). `game/main.gd` builds the scene, HUD and scoreboard and drives `game/prediction.gd` (replays unacked inputs on each snapshot) and `game/interpolation.gd` (remote players 2 ticks behind; its `render_tick` is sent with each input for lag compensation).
 
-**Maps** are a text format (`lan-fps-map 1`; see PROTOCOL.md) in `maps/`. The server sends the full text in `MapData` with an FNV-1a hash; the client parses and builds geometry from it.
+**Maps** are a text format (`lan-fps-map 1`; see PROTOCOL.md) in `maps/`: axis-aligned or rotated boxes and spawns. Axis-aligned boxes keep their own fast collision path. Rotated boxes (`Obb` in map.rs) are convex regions of up to 15 face pairs, so they cost more per box, and only maps that use them pay for it. The server sends the full text in `MapData` with an FNV-1a hash; the client parses and builds geometry from it.
 
 ## Gotchas
 

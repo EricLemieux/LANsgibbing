@@ -1,7 +1,7 @@
 ## Wire format. Mirrors protocol/PROTOCOL.md and server/src/protocol.rs; keep
 ## all three in sync.
 
-const PROTOCOL_VERSION := 7
+const PROTOCOL_VERSION := 8
 const TICK_RATE := 30
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
@@ -12,6 +12,9 @@ const JUMP_SPEED := 7.0
 const EYE_HEIGHT := 1.6
 const PLAYER_HALF_WIDTH := 0.4
 const PLAYER_HEIGHT := 1.8
+## Steps and slopes; see protocol.rs.
+const STEP_HEIGHT := 0.3
+const WALKABLE_NORMAL_Y := 0.7
 ## Hitboxes; see protocol.rs. Body box turned with yaw, head sphere on top.
 const BODY_HEIGHT := 1.4
 const BODY_HALF_WIDTH := 0.3

@@ -5,8 +5,10 @@
 #
 # Scene rules:
 # - Every CSGBox3D, and every MeshInstance3D with a BoxMesh, becomes a solid
-#   box. Boxes can be moved and scaled but not rotated; collision is
-#   axis-aligned only.
+#   box. Boxes can be moved, scaled and rotated, so a tilted box makes a ramp.
+#   A box turned only by quarter turns is written as an axis-aligned one,
+#   which collides faster. A rotated box under a parent with uneven scale
+#   comes out sheared, which the format can't describe, so that's an error.
 # - Every Marker3D whose name starts with "Spawn" is a spawn point. Its Y
 #   rotation is the direction players face when they spawn there.
 # - The play area is the X/Z extent of all boxes. The floor is y = 0.
@@ -14,6 +16,9 @@
 extends SceneTree
 
 const DECIMALS := 0.001
+## Rotations are written in radians to this step: 10 micrometres of error
+## at 1 m from a box's centre.
+const ANGLE_DECIMALS := 0.00001
 
 
 func _initialize() -> void:
@@ -27,7 +32,7 @@ func _initialize() -> void:
 		return
 	var scene := packed.instantiate()
 
-	var boxes: Array[AABB] = []
+	var boxes: Array[Dictionary] = []  # {aabb: AABB in the scene, size, centre, angles: (yaw, pitch, roll)}
 	var spawns: Array[Transform3D] = []
 	var errors: Array[String] = []
 	_collect(scene, boxes, spawns, errors)
@@ -40,9 +45,10 @@ func _initialize() -> void:
 		_fail("\n".join(errors))
 		return
 
-	var extent := boxes[0]
+	var extent: AABB = boxes[0].aabb
+	var rotated := 0
 	for b in boxes:
-		extent = extent.merge(b)
+		extent = extent.merge(b.aabb)
 	var lines: Array[String] = [
 		"lan-fps-map 1",
 		"# Exported from %s. Edit the scene and re-export rather than editing this file." % args[0],
@@ -50,7 +56,14 @@ func _initialize() -> void:
 		"bounds %s" % _nums([extent.position.x, extent.position.z, extent.end.x, extent.end.z]),
 	]
 	for b in boxes:
-		lines.append("box %s" % _nums([b.position.x, b.position.y, b.position.z, b.end.x, b.end.y, b.end.z]))
+		var lo: Vector3 = b.centre - b.size / 2
+		var hi: Vector3 = b.centre + b.size / 2
+		var line := "box %s" % _nums([lo.x, lo.y, lo.z, hi.x, hi.y, hi.z])
+		var angles := _nums([b.angles.x, b.angles.y, b.angles.z], ANGLE_DECIMALS)
+		if angles != "0.0 0.0 0.0":
+			line += " " + angles
+			rotated += 1
+		lines.append(line)
 	for t in spawns:
 		lines.append("spawn %s" % _nums([t.origin.x, t.origin.y, t.origin.z, t.basis.get_euler().y]))
 
@@ -60,11 +73,11 @@ func _initialize() -> void:
 		return
 	f.store_string("\n".join(lines) + "\n")
 	f.close()
-	print("wrote %s: %d boxes, %d spawns" % [args[1], boxes.size(), spawns.size()])
+	print("wrote %s: %d boxes (%d rotated), %d spawns" % [args[1], boxes.size(), rotated, spawns.size()])
 	quit(0)
 
 
-func _collect(node: Node, boxes: Array[AABB], spawns: Array[Transform3D], errors: Array[String]) -> void:
+func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transform3D], errors: Array[String]) -> void:
 	var size := Vector3.ZERO
 	if node is CSGBox3D:
 		size = node.size
@@ -72,11 +85,23 @@ func _collect(node: Node, boxes: Array[AABB], spawns: Array[Transform3D], errors
 		size = node.mesh.size
 	if size != Vector3.ZERO:
 		var t := _scene_transform(node)
-		var scale := t.basis.get_scale()
-		if not t.basis.orthonormalized().is_equal_approx(Basis.IDENTITY):
-			errors.append("%s is rotated; boxes must be axis-aligned" % node.name)
-		var full := size * scale
-		boxes.append(AABB(t.origin - full / 2, full))
+		var aabb := t * AABB(-size / 2, size)
+		var cols := [t.basis.x, t.basis.y, t.basis.z]
+		var scale := Vector3(cols[0].length(), cols[1].length(), cols[2].length())
+		for i in 3:
+			var j := (i + 1) % 3
+			if absf(cols[i].dot(cols[j])) > 1e-4 * scale[i] * scale[j]:
+				errors.append("%s is sheared by a parent's uneven scale" % node.name)
+				return
+		var turn := Basis(cols[0] / scale.x, cols[1] / scale.y, cols[2] / scale.z)
+		# A box is symmetric, so a mirrored one is the same box turned.
+		if turn.determinant() < 0:
+			turn.x = -turn.x
+		if _quarter_turns(turn):
+			boxes.append({"aabb": aabb, "size": aabb.size, "centre": aabb.get_center(), "angles": Vector3.ZERO})
+		else:
+			var e := turn.get_euler()
+			boxes.append({"aabb": aabb, "size": size * scale, "centre": t.origin, "angles": Vector3(e.y, e.x, e.z)})
 	elif node is Marker3D and node.name.begins_with("Spawn"):
 		spawns.append(_scene_transform(node))
 	for child in node.get_children():
@@ -94,12 +119,22 @@ func _scene_transform(node: Node3D) -> Transform3D:
 	return t
 
 
-func _nums(values: Array) -> String:
+## True if every entry of the rotation is 0 or ±1, to within ANGLE_DECIMALS:
+## it only swaps and flips axes, so the box is still axis-aligned.
+func _quarter_turns(b: Basis) -> bool:
+	for col in [b.x, b.y, b.z]:
+		for i in 3:
+			if absf(col[i]) > ANGLE_DECIMALS and absf(absf(col[i]) - 1.0) > ANGLE_DECIMALS:
+				return false
+	return true
+
+
+func _nums(values: Array, step := DECIMALS) -> String:
 	var parts: Array[String] = []
 	for v in values:
-		var r := snappedf(v, DECIMALS)
+		var r := snappedf(v, step)
 		# -0 and float noise like 1.0000001 print as plain numbers.
-		parts.append(str(r + 0.0 if absf(r) > DECIMALS / 2 else 0.0))
+		parts.append(str(r + 0.0 if absf(r) > step / 2 else 0.0))
 	return " ".join(parts)
 
 

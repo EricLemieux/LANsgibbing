@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::map::{ray_aabb, Aabb, Map, Spawn, Vec3};
+use crate::map::{add, dot, len, ray_aabb, scale, sub, Aabb, Map, Spawn, Vec3};
 use crate::protocol::{
     EntityState, Input, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_FIRE, BTN_JUMP, EYE_HEIGHT,
     FIRE_INTERVAL_TICKS, GRAVITY, HEADSHOT_DAMAGE, HEAD_RADIUS, JUMP_SPEED, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS,
@@ -329,6 +329,8 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> bool {
         return false;
     }
 
+    // Standing on something, or just bumped a ceiling, after the last input.
+    let resting = p.vel_y == 0.0;
     let (mut mx, mut my) = (input.move_x, input.move_y);
     let l = (mx * mx + my * my).sqrt();
     if l > 1.0 {
@@ -340,11 +342,12 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> bool {
     // right = (cos, 0, -sin), forward = (-sin, 0, -cos)
     let dx = (cos * mx - sin * my) * step;
     let dz = (-sin * mx - cos * my) * step;
-    p.pos = map.sweep_axis(p.pos, 0, dx).0;
-    p.pos = map.sweep_axis(p.pos, 2, dz).0;
+    p.pos = map.walk_axis(p.pos, 0, dx, resting);
+    p.pos = map.walk_axis(p.pos, 2, dz, resting);
     p.pos = map.clamp_to_bounds(p.pos);
 
-    if input.buttons & BTN_JUMP != 0 && map.on_ground(p.pos) {
+    let jumped = input.buttons & BTN_JUMP != 0 && map.on_ground(p.pos);
+    if jumped {
         p.vel_y = JUMP_SPEED;
     }
     p.vel_y -= GRAVITY * DT;
@@ -357,6 +360,12 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> bool {
     if p.pos[1] <= 0.0 {
         p.pos[1] = 0.0;
         p.vel_y = 0.0;
+    } else if resting && !jumped && !blocked {
+        // Walked down a slope or off a step: stay on the ground.
+        if let Some(pos) = map.snap_down(p.pos) {
+            p.pos = pos;
+            p.vel_y = 0.0;
+        }
     }
 
     if input.buttons & BTN_FIRE != 0 && p.fire_cooldown == 0 {
@@ -414,26 +423,6 @@ fn ray_sphere(origin: Vec3, dir: Vec3, centre: Vec3, r: f32) -> Option<f32> {
         return None;
     }
     Some((-b - disc.sqrt()).max(0.0))
-}
-
-fn add(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-fn sub(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn scale(a: Vec3, k: f32) -> Vec3 {
-    [a[0] * k, a[1] * k, a[2] * k]
-}
-
-fn dot(a: Vec3, b: Vec3) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn len(a: Vec3) -> f32 {
-    dot(a, a).sqrt()
 }
 
 #[cfg(test)]
@@ -785,6 +774,118 @@ spawn 0 0 0 0
         let p = pos(&w);
         assert_eq!(p[2], -7.0 + PLAYER_HALF_WIDTH);
         assert!(p[1] >= 1.0, "fell off the step: {p:?}");
+    }
+
+    /// Lanes to walk along -Z from z = 4:
+    /// - x = 0: an 18 degree ramp from the floor at z = 0 up to the edge of a
+    ///   platform (top y = 2) at z -6..-10.
+    /// - x = 10: a 60 degree slab, rising out of the floor at z = 0.23.
+    /// - x = -10: three 0.25 m stairs at z -1..0, -2..-1 and -3..-2.
+    const SLOPES_MAP: &str = "\
+lan-fps-map 1
+name slopes
+bounds -20 -20 20 20
+box -3 0 -10 3 2 -6
+box -2 0.6103 -6.2255 2 1.0103 0.099 0 0.32175 0
+box 8 -0.2 -2 12 0.2 2 0 1.0472 0
+box -12 0 -1 -8 0.25 0
+box -12 0 -2 -8 0.5 -1
+box -12 0 -3 -8 0.75 -2
+spawn 0 0 4 0
+";
+
+    /// Walks forward for `ticks` facing `yaw`, checking the player stays
+    /// on the ground every tick.
+    fn walk_grounded(w: &mut World, seq: &mut u32, ticks: u32, yaw: f32) {
+        for _ in 0..ticks {
+            *seq += 1;
+            w.push_input(0, input(*seq, 0.0, 1.0, yaw));
+            w.step();
+            let p = w.player(0).unwrap();
+            assert!(p.vel_y == 0.0 && w.map.on_ground(p.pos), "left the ground at {:?}", p.pos);
+        }
+    }
+
+    #[test]
+    fn walks_up_and_down_a_ramp() {
+        let mut w = map_world(SLOPES_MAP);
+        w.add_player(0, "a".into());
+        let mut seq = 0;
+        // 12 m: up the ramp and onto the platform.
+        walk_grounded(&mut w, &mut seq, 72, 0.0);
+        assert_eq!(pos(&w)[1], 2.0);
+        assert!((pos(&w)[2] + 8.0).abs() < 1e-3, "{:?}", pos(&w));
+        // And back down to the floor.
+        walk_grounded(&mut w, &mut seq, 72, std::f32::consts::PI);
+        assert_eq!(pos(&w)[1], 0.0);
+    }
+
+    #[test]
+    fn standing_on_a_ramp_doesnt_slide() {
+        let mut w = map_world(SLOPES_MAP);
+        w.add_player(0, "a".into());
+        let mut seq = 0;
+        walk_grounded(&mut w, &mut seq, 36, 0.0);
+        let on_ramp = pos(&w);
+        assert!(on_ramp[1] > 0.5 && on_ramp[1] < 1.5, "{on_ramp:?}");
+        for _ in 0..30 {
+            seq += 1;
+            w.push_input(0, input(seq, 0.0, 0.0, 0.0));
+            w.step();
+        }
+        assert_eq!(pos(&w), on_ramp);
+    }
+
+    #[test]
+    fn steep_slopes_stop_walkers() {
+        let mut w = map_world(SLOPES_MAP);
+        w.add_player(0, "a".into());
+        place(&mut w, 0, [10.0, 0.0, 4.0]);
+        let mut seq = 0;
+        walk(&mut w, &mut seq, 60, 0);
+        // Stopped where the player's front edge meets the slab at the floor.
+        let p = pos(&w);
+        assert_eq!(p[1], 0.0);
+        assert!((p[2] - 0.631).abs() < 0.01, "{p:?}");
+    }
+
+    #[test]
+    fn walks_up_and_down_stairs() {
+        let mut w = map_world(SLOPES_MAP);
+        w.add_player(0, "a".into());
+        place(&mut w, 0, [-10.0, 0.0, 4.0]);
+        let mut seq = 0;
+        walk_grounded(&mut w, &mut seq, 42, 0.0);
+        assert_eq!(pos(&w)[1], 0.75);
+        walk_grounded(&mut w, &mut seq, 42, std::f32::consts::PI);
+        assert_eq!(pos(&w)[1], 0.0);
+    }
+
+    /// A 12 m wall at z = -5, turned 30 degrees about Y so its right end is
+    /// farther away.
+    const ANGLED_WALL: &str = "\
+lan-fps-map 1
+name wall
+bounds -20 -20 20 20
+box -6 0 -5.25 6 3 -4.75 0.5236 0 0
+spawn 0 0 0 0
+";
+
+    #[test]
+    fn slides_along_rotated_walls() {
+        let mut w = map_world(ANGLED_WALL);
+        w.add_player(0, "a".into());
+        let mut seq = 0;
+        walk(&mut w, &mut seq, 60, 0);
+        // Walking straight at it, the player meets the wall after 4.08 m
+        // (24.5 ticks), then slides off to the right along it at half speed:
+        // 35.5 ticks * 1/12 m * cos 30 degrees = 2.56 m on X.
+        let p = pos(&w);
+        assert!((p[0] - 2.56).abs() < 0.01, "{p:?}");
+        // The wall's face is 0.25 m out from its centre along (0.5, 0, 0.866)
+        // and the player reaches 0.4 * (0.5 + 0.866) toward it.
+        let gap = 0.5 * p[0] + 0.866 * (p[2] + 5.0) - 0.25 - 0.4 * (0.5 + 0.866);
+        assert!(gap > -1e-3 && gap < 0.01, "{gap} m from the wall at {p:?}");
     }
 
     #[test]

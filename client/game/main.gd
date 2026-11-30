@@ -342,7 +342,7 @@ func _on_map_loaded(map, mode: String) -> void:
     _map_node.add_child(floor_mesh)
 
     var box_mat := _checker_material(Color(0.55, 0.45, 0.35), Color(0.65, 0.55, 0.42))
-    for i in map.box_count():
+    for i in map.box_min.size():
         var size: Vector3 = map.box_max[i] - map.box_min[i]
         var mesh := BoxMesh.new()
         mesh.size = size
@@ -351,7 +351,16 @@ func _on_map_loaded(map, mode: String) -> void:
         box.position = map.box_min[i] + size / 2
         box.material_override = box_mat
         _map_node.add_child(box)
-    print("map %s (%s): %d boxes" % [map.name, mode, map.box_count()])
+    for i in map.obb_centre.size():
+        var mesh := BoxMesh.new()
+        mesh.size = map.obb_half[i] * 2
+        var box := MeshInstance3D.new()
+        box.mesh = mesh
+        var axes: PackedVector3Array = map.obb_axes.slice(3 * i, 3 * i + 3)
+        box.transform = Transform3D(Basis(axes[0], axes[1], axes[2]), map.obb_centre[i])
+        box.material_override = box_mat
+        _map_node.add_child(box)
+    print("map %s (%s): %d boxes, %d of them rotated" % [map.name, mode, map.box_count(), map.obb_centre.size()])
 
 
 func _on_spawned(id: int, _pos: Vector3, yaw: float) -> void:

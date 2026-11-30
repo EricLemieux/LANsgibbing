@@ -1,6 +1,6 @@
 # lan-fps wire protocol
 
-Version **7**. This file is the source of truth. `server/src/protocol.rs` and
+Version **8**. This file is the source of truth. `server/src/protocol.rs` and
 `client/net/protocol.gd` mirror it by hand, so change all three together and
 bump `PROTOCOL_VERSION` when the wire format changes.
 
@@ -33,7 +33,7 @@ packet it can't decode.
 
 | Name | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 7 | |
+| `PROTOCOL_VERSION` | 8 | |
 | `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
@@ -43,6 +43,8 @@ packet it can't decode.
 | `EYE_HEIGHT` | 1.6 | Shots start here above the player's position |
 | `PLAYER_HALF_WIDTH` | 0.4 | Half the width of the movement collision box |
 | `PLAYER_HEIGHT` | 1.8 | Collision box height, and the top of the head |
+| `STEP_HEIGHT` | 0.3 | Players walk up steps and slopes this high per input, and down them without falling |
+| `WALKABLE_NORMAL_Y` | 0.7 | A face is walkable if its outward normal's Y is at least this: up to about 45° |
 | `BODY_HEIGHT` | 1.4 | Body hitbox: a box from the feet up to here |
 | `BODY_HALF_WIDTH` | 0.3 | Body hitbox, half its width across the shoulders |
 | `BODY_HALF_DEPTH` | 0.2 | Body hitbox, half its depth front to back |
@@ -71,9 +73,16 @@ lines are ignored. Numbers are decimal floats.
 lan-fps-map 1                       first non-blank line, exactly
 name arena                          1-32 of [A-Za-z0-9_-]
 bounds MIN_X MIN_Z MAX_X MAX_Z      play area; the floor is y = 0
-box MIN_X MIN_Y MIN_Z MAX_X MAX_Y MAX_Z    solid, axis-aligned, up to 2048
+box MIN_X MIN_Y MIN_Z MAX_X MAX_Y MAX_Z [YAW PITCH ROLL]
+                                    solid, up to 2048
 spawn X Y Z YAW                     up to 64; at least one
 ```
+
+A box runs from MIN to MAX. With three more numbers (radians) it's rotated
+about its centre: its own X, Y and Z axes are the columns of
+`Ry(yaw) · Rx(pitch) · Rz(roll)`, which is Godot's default rotation order.
+Positive pitch raises the box's -Z end, so a tilted box makes a ramp. All
+three zero is the same as leaving them out.
 
 The server rejects maps over 64 KiB, boxes with min not below max, and
 spawns outside the bounds or overlapping a box. It loads one map at
@@ -81,7 +90,9 @@ startup (`--map`) and sends its text to each client in `MapData`, so
 clients never need their own copy. `client/tools/export_map.gd` writes this
 format from a Godot scene (`just export-map NAME`): `CSGBox3D` nodes, or
 `MeshInstance3D` nodes with a `BoxMesh`, become boxes, and `Marker3D` nodes
-named `Spawn*` become spawns that face along their Y rotation.
+named `Spawn*` become spawns that face along their Y rotation. Rotated
+nodes become rotated boxes, except that a box turned only by quarter turns
+is written axis-aligned.
 
 ## Collision
 
@@ -91,14 +102,59 @@ box is axis-aligned and doesn't turn: `pos ± PLAYER_HALF_WIDTH` on X and Z, and
 other. `EPS = 1e-4`.
 
 `sweep(axis, delta)` moves along one axis and stops at the nearest box in
-the way. A box is in the way if the player overlaps it on the other two
-axes (each by more than `EPS`) and sits on the near side of it on this axis
-(within `EPS`). Stopping sets the position so the player's face lies exactly
-on the box's face. Sweeping one axis at a time can't tunnel through thin
-boxes.
+the way. Sweeping one axis at a time can't tunnel through thin boxes.
 
-`on_ground` is true when `pos.y <= EPS`, or when the player's bottom is
-within `EPS` of a box's top and they overlap it on X and Z.
+- An axis-aligned box is in the way if the player overlaps it on the other
+  two axes (each by more than `EPS`) and sits on the near side of it on this
+  axis (within `EPS`). Stopping sets the position so the player's face lies
+  exactly on the box's face.
+- For a rotated box, think of the player as the point `pos` and the box as
+  the region of positions where the player would overlap it. That region is
+  convex, and bounded by a pair of parallel faces across each of up to 15
+  unit axes `n`: the world X, Y and Z axes, the box's own three axes, and
+  the cross product of each world axis with each box axis. Cross products
+  shorter than `1e-6` are skipped, and so is an axis whose cross product with
+  one already taken (world axes first) is shorter than `1e-6`. Across `n`
+  the region holds the positions `p` with `mid - r < n·p < mid + r`, where
+  `mid = n·centre - n.y · PLAYER_HEIGHT / 2` and
+  `r = Σ half_i |n·axis_i| + PLAYER_HALF_WIDTH (|n.x| + |n.z|) + PLAYER_HEIGHT / 2 · |n.y|`.
+  The box is in the way if the sweep's path, extended, enters the region
+  shrunk by `EPS` on every face from outside it. Faces it runs parallel to
+  (`|n·dir| < 1e-6`) must hold `pos` by more than `EPS`. The stop is where
+  the path meets the region's surface, at most `EPS` back from where it
+  starts. The face it meets there is the one entered last, and its outward
+  normal is the contact normal.
+
+A face is walkable if its outward normal's Y is at least
+`WALKABLE_NORMAL_Y`, so box tops are, and rotated faces up to about 45°.
+`on_ground` is true when `pos.y <= EPS`, when the player's bottom is within
+`EPS` of an axis-aligned box's top and they overlap it on X and Z, or when a
+downward sweep would stop on a rotated box within `EPS` with a walkable
+contact normal.
+
+`walk(axis, delta)` moves along X or Z. It sweeps, and if a box stopped the
+sweep:
+
+1. A resting player (see below) tries stepping up: `sweep(Y, STEP_HEIGHT)`
+   from the start, then `sweep(axis, delta)`, then back down
+   `sweep(Y, -(how far they went up))`, not below the floor. If that got
+   farther along the axis than the plain sweep and ends `on_ground`, it's
+   the result. This is how players climb slopes and stairs. Both sides skip
+   the attempt when it can't succeed: the box in the way is axis-aligned, or
+   rotated only about Y, and its top is more than `STEP_HEIGHT + EPS` above
+   the player's feet.
+2. Otherwise, if a rotated box stopped it with a contact normal `|n.y|`
+   under `WALKABLE_NORMAL_Y`, the player slides along that face. Take the
+   normal's level part `m` (normalized), and let `d` be the sweep direction
+   with its part along `m` removed. The rest of the move times `|d|`
+   continues along `d / |d|` from the stop, ending at the first box in the
+   way (the same rules, along that direction). If `|d| < 1e-6` there's no
+   slide.
+
+`snap_down` keeps players on the ground walking down slopes and steps:
+`sweep(Y, -STEP_HEIGHT)`, and if that reached the floor (clamp to y = 0) or
+a box stopped it, and the player is then `on_ground`, that's where they
+land.
 
 ## Per-input simulation
 
@@ -112,15 +168,23 @@ has X right and Y forward, normalized if its length is over 1.
 yaw, pitch = input (pitch clamped to ±MAX_PITCH)
 fire_cooldown = max(fire_cooldown - 1, 0)
 if dead: stop
+resting = (vel_y == 0)
 step = (right * move_x + forward * move_y) * MOVE_SPEED * dt
-sweep(X, step.x), then sweep(Z, step.z)
+walk(X, step.x), then walk(Z, step.z)
 clamp pos.x, pos.z so the collision box stays inside bounds
-if jump held and on_ground: vel_y = JUMP_SPEED
+jumped = jump held and on_ground
+if jumped: vel_y = JUMP_SPEED
 vel_y -= GRAVITY * dt
 sweep(Y, vel_y * dt); if a box stopped it: vel_y = 0
 if pos.y <= 0: pos.y = 0, vel_y = 0
+else if resting, not jumped, and no box stopped it:
+    if snap_down lands: pos = there, vel_y = 0
 if fire held and fire_cooldown == 0: fire, fire_cooldown = FIRE_INTERVAL_TICKS
 ```
+
+`vel_y` is exactly 0 only after an input that ended with the player
+standing on something or bumping a ceiling, or after spawning, so
+`resting` needs no extra state.
 
 ## Server tick
 
@@ -135,7 +199,7 @@ if fire held and fire_cooldown == 0: fire, fire_cooldown = FIRE_INTERVAL_TICKS
    `pos + (0, EYE_HEIGHT, 0)` along
    `(-sin yaw cos pitch, sin pitch, -cos yaw cos pitch)`. It stops at the
    nearest hitbox of a living player other than the shooter, the nearest
-   map box, the floor (y = 0), or `WEAPON_RANGE`. The shooter's eye is where
+   map box (rotated ones too), the floor (y = 0), or `WEAPON_RANGE`. The shooter's eye is where
    they are now, but other players are rewound to the input's view time
    (see Lag compensation). During intermission shots fire but do no damage.
 

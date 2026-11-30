@@ -1,18 +1,40 @@
 extends RefCounted
 ## Map data and collision, mirrored from server/src/map.rs. The server sends
-## the map text in MapData; prediction uses `sweep_axis` and `on_ground`, so
-## they must make the same decisions as the Rust versions.
+## the map text in MapData; prediction uses `walk_axis`, `sweep_axis`,
+## `snap_down` and `on_ground`, so they must make the same decisions as the
+## Rust versions. See map.rs for how rotated boxes collide.
 
 const P := preload("res://net/protocol.gd")
 const MAGIC := "lan-fps-map 1"
 ## Slack for touching surfaces. Same value as COLLISION_EPS in map.rs.
 const COLLISION_EPS := 1e-4
+## Below this two directions count as parallel. Same as PARALLEL in map.rs.
+const PARALLEL := 1e-6
+const AXES: Array[Vector3] = [Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1)]
+## What _enter returns when the box isn't in the way.
+const NO_HIT := Vector4(0, 0, 0, INF)
 
 var name := ""
 ## Play area on X and Z: (min_x, min_z, max_x, max_z). The floor is y = 0.
 var bounds := Vector4.ZERO
 var box_min := PackedVector3Array()
 var box_max := PackedVector3Array()
+## Rotated boxes: centre, half size, and the box's own X, Y and Z axes (three
+## entries per box).
+var obb_centre := PackedVector3Array()
+var obb_half := PackedVector3Array()
+var obb_axes := PackedVector3Array()
+## Bounds of the positions where the player would overlap each rotated box,
+## and 1 if it's turned only about Y.
+var obb_min := PackedVector3Array()
+var obb_max := PackedVector3Array()
+var obb_upright := PackedByteArray()
+## Rotated box i's other faces are slabs obb_slabs[i] to obb_slabs[i + 1] - 1:
+## positions p with slab_lo < slab_n.dot(p) < slab_hi.
+var obb_slabs := PackedInt32Array([0])
+var slab_n := PackedVector3Array()
+var slab_lo := PackedFloat32Array()
+var slab_hi := PackedFloat32Array()
 var spawns: Array[Dictionary] = []  # {pos: Vector3, yaw: float}
 ## Empty if the text parsed.
 var error := ""
@@ -51,11 +73,16 @@ static func parse(text: String):
 					return m
 				m.bounds = Vector4(nums[0], nums[1], nums[2], nums[3])
 			"box":
-				if nums.size() != 6:
-					m.error = "line %d: box takes 6 numbers" % (i + 1)
+				if nums.size() != 6 and nums.size() != 9:
+					m.error = "line %d: box takes 6 or 9 numbers" % (i + 1)
 					return m
-				m.box_min.append(Vector3(nums[0], nums[1], nums[2]))
-				m.box_max.append(Vector3(nums[3], nums[4], nums[5]))
+				var lo := Vector3(nums[0], nums[1], nums[2])
+				var hi := Vector3(nums[3], nums[4], nums[5])
+				if nums.size() == 9 and (nums[6] != 0.0 or nums[7] != 0.0 or nums[8] != 0.0):
+					m._add_obb(lo, hi, Vector3(nums[6], nums[7], nums[8]))
+				else:
+					m.box_min.append(lo)
+					m.box_max.append(hi)
 			"spawn":
 				if nums.size() != 4:
 					m.error = "line %d: spawn takes 4 numbers" % (i + 1)
@@ -71,8 +98,9 @@ static func parse(text: String):
 	return m
 
 
+## Axis-aligned and rotated boxes together.
 func box_count() -> int:
-	return box_min.size()
+	return box_min.size() + obb_centre.size()
 
 
 ## Clamps a player position so their collision box stays in bounds.
@@ -84,7 +112,9 @@ func clamp_to_bounds(pos: Vector3) -> Vector3:
 
 
 ## Moves a player along one axis (0 = X, 1 = Y, 2 = Z), stopping at the first
-## box in the way. Returns [new position, whether a box stopped it].
+## box in the way. Returns [new position, whether a box stopped it, whether
+## that box's sides are taller than a step, the outward normal of the rotated
+## box face that stopped it or Vector3.ZERO].
 func sweep_axis(pos: Vector3, axis: int, delta: float) -> Array:
 	var me_min := _player_min(pos)
 	var me_max := _player_max(pos)
@@ -92,6 +122,8 @@ func sweep_axis(pos: Vector3, axis: int, delta: float) -> Array:
 	var hi := P.PLAYER_HEIGHT if axis == 1 else P.PLAYER_HALF_WIDTH
 	var target: float = pos[axis] + delta
 	var blocked := false
+	# The top of the nearest box in the way.
+	var top := 0.0
 	for i in box_min.size():
 		var b_min := box_min[i]
 		var b_max := box_max[i]
@@ -102,16 +134,75 @@ func sweep_axis(pos: Vector3, axis: int, delta: float) -> Array:
 			if limit < target:
 				target = limit
 				blocked = true
+				top = b_max.y
 		elif delta < 0.0 and me_min[axis] >= b_max[axis] - COLLISION_EPS:
 			var limit: float = b_max[axis] + lo
 			if limit > target:
 				target = limit
 				blocked = true
+				top = b_max.y
+	# A box whose top is above this can't be stepped onto from here.
+	var step_top := pos.y + P.STEP_HEIGHT + COLLISION_EPS
+	var wall := blocked and top > step_top
+	var normal := Vector3.ZERO
+	if delta != 0.0 and not obb_centre.is_empty():
+		var s := signf(delta)
+		var dir := Vector3.ZERO
+		dir[axis] = s
+		for i in obb_centre.size():
+			if not _inside_except(obb_min[i], obb_max[i], pos, axis):
+				continue
+			var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, dir)
+			if e.w == INF:
+				continue
+			var limit: float = pos[axis] + s * e.w
+			if (s > 0.0 and limit < target) or (s < 0.0 and limit > target):
+				target = limit
+				blocked = true
+				wall = obb_upright[i] == 1 and obb_max[i].y > step_top
+				normal = Vector3(e.x, e.y, e.z)
 	pos[axis] = target
-	return [pos, blocked]
+	return [pos, blocked, wall, normal]
 
 
-## True if the player is standing on the floor or on top of a box.
+## Moves a player along X or Z, then deals with whatever stopped them: a
+## `resting` player steps up onto it if that gets farther and lands on
+## walkable ground, and a steep rotated face makes them slide along it.
+## Mirrors walk_axis in map.rs.
+func walk_axis(pos: Vector3, axis: int, delta: float, resting: bool) -> Vector3:
+	var flat: Array = sweep_axis(pos, axis, delta)
+	var stopped: Vector3 = flat[0]
+	if not flat[1]:
+		return stopped
+	if resting and not flat[2]:
+		var up: Vector3 = sweep_axis(pos, 1, P.STEP_HEIGHT)[0]
+		var across: Vector3 = sweep_axis(up, axis, delta)[0]
+		var s := signf(delta)
+		if (across[axis] - pos[axis]) * s > (stopped[axis] - pos[axis]) * s:
+			var down: Vector3 = sweep_axis(across, 1, pos.y - up.y)[0]
+			down.y = maxf(down.y, 0.0)
+			if on_ground(down):
+				return down
+	var n: Vector3 = flat[3]
+	if n != Vector3.ZERO and absf(n.y) < P.WALKABLE_NORMAL_Y:
+		return _slide(pos, axis, delta, stopped, n)
+	return stopped
+
+
+## Where a player who was standing on something, and has walked down a slope
+## or off a step, lands: on walkable ground at most STEP_HEIGHT below. Null if
+## there isn't any.
+func snap_down(pos: Vector3):
+	var swept: Array = sweep_axis(pos, 1, -P.STEP_HEIGHT)
+	var p: Vector3 = swept[0]
+	if p.y <= 0.0:
+		p.y = 0.0
+	elif not swept[1]:
+		return null
+	return p if on_ground(p) else null
+
+
+## True if the player is standing on the floor or on walkable ground.
 func on_ground(pos: Vector3) -> bool:
 	if pos.y <= COLLISION_EPS:
 		return true
@@ -119,6 +210,12 @@ func on_ground(pos: Vector3) -> bool:
 	var me_max := _player_max(pos)
 	for i in box_min.size():
 		if absf(me_min.y - box_max[i].y) <= COLLISION_EPS and _overlaps_except(me_min, me_max, box_min[i], box_max[i], 1):
+			return true
+	for i in obb_centre.size():
+		if not _inside_except(obb_min[i], obb_max[i], pos, 1):
+			continue
+		var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, Vector3.DOWN)
+		if e.w <= COLLISION_EPS and e.y >= P.WALKABLE_NORMAL_Y:
 			return true
 	return false
 
@@ -130,6 +227,16 @@ func raycast(origin: Vector3, dir: Vector3, max_t: float) -> float:
 		best = minf(best, -origin.y / dir.y)
 	for i in box_min.size():
 		var t := _ray_box(origin, dir, box_min[i], box_max[i])
+		if t >= 0.0:
+			best = minf(best, t)
+	for i in obb_centre.size():
+		# In the box's own frame.
+		var o := origin - obb_centre[i]
+		var u0 := obb_axes[3 * i]
+		var u1 := obb_axes[3 * i + 1]
+		var u2 := obb_axes[3 * i + 2]
+		var h := obb_half[i]
+		var t := _ray_box(Vector3(o.dot(u0), o.dot(u1), o.dot(u2)), Vector3(dir.dot(u0), dir.dot(u1), dir.dot(u2)), -h, h)
 		if t >= 0.0:
 			best = minf(best, t)
 	return maxf(best, 0.0)
@@ -145,6 +252,146 @@ static func fnv1a(text: String) -> int:
 	return h
 
 
+## Adds a rotated box: lo..hi before rotation, turned about its centre by
+## Ry(yaw) * Rx(pitch) * Rz(roll), with `angles` = (yaw, pitch, roll).
+## Mirrors Obb::new in map.rs.
+func _add_obb(lo: Vector3, hi: Vector3, angles: Vector3) -> void:
+	var centre := (lo + hi) * 0.5
+	var half := (hi - lo) * 0.5
+	var sy := sin(angles.x)
+	var cy := cos(angles.x)
+	var sp := sin(angles.y)
+	var cp := cos(angles.y)
+	var sr := sin(angles.z)
+	var cr := cos(angles.z)
+	var axes: Array[Vector3] = [
+		Vector3(cy * cr + sy * sp * sr, cp * sr, cy * sp * sr - sy * cr),
+		Vector3(sy * sp * cr - cy * sr, cp * cr, sy * sr + cy * sp * cr),
+		Vector3(sy * cp, -sp, cy * cp),
+	]
+	var region_min := Vector3.ZERO
+	var region_max := Vector3.ZERO
+	for a in 3:
+		var f := _obb_faces(AXES[a], centre, half, axes)
+		region_min[a] = f.x
+		region_max[a] = f.y
+	var first := slab_n.size()
+	var candidates: Array[Vector3] = axes.duplicate()
+	for w in AXES:
+		for u in axes:
+			candidates.append(w.cross(u))
+	for c in candidates:
+		var l := c.length()
+		if l < PARALLEL:
+			continue
+		var n := c * (1.0 / l)
+		var parallel := false
+		for m in AXES:
+			parallel = parallel or n.cross(m).length() < PARALLEL
+		for k in range(first, slab_n.size()):
+			parallel = parallel or n.cross(slab_n[k]).length() < PARALLEL
+		if parallel:
+			continue
+		var f := _obb_faces(n, centre, half, axes)
+		slab_n.append(n)
+		slab_lo.append(f.x)
+		slab_hi.append(f.y)
+	obb_centre.append(centre)
+	obb_half.append(half)
+	obb_axes.append_array(axes)
+	obb_min.append(region_min)
+	obb_max.append(region_max)
+	obb_upright.append(1 if angles.y == 0.0 and angles.z == 0.0 else 0)
+	obb_slabs.append(slab_n.size())
+
+
+## The positions between a rotated box region's faces with unit normal n,
+## as (lo, hi).
+static func _obb_faces(n: Vector3, centre: Vector3, half: Vector3, axes: Array[Vector3]) -> Vector2:
+	var r: float = half.x * absf(n.dot(axes[0])) + half.y * absf(n.dot(axes[1])) + half.z * absf(n.dot(axes[2])) \
+		+ P.PLAYER_HALF_WIDTH * (absf(n.x) + absf(n.z)) + P.PLAYER_HEIGHT / 2.0 * absf(n.y)
+	# The player's centre is PLAYER_HEIGHT / 2 above their feet.
+	var mid: float = n.dot(centre) - P.PLAYER_HEIGHT / 2.0 * n.y
+	return Vector2(mid - r, mid + r)
+
+
+## Where a player at p moving along unit dir first touches a convex region:
+## the positions inside region_min..region_max and slabs first..last - 1.
+## Returns the outward normal of the face touched in xyz and the distance in
+## w, or NO_HIT. Mirrors enter() in map.rs.
+func _enter(region_min: Vector3, region_max: Vector3, first: int, last: int, p: Vector3, dir: Vector3) -> Vector4:
+	var hit := -INF
+	var normal := Vector3.ZERO
+	var t_in := -INF
+	var t_out := INF
+	for k in range(first - 3, last):
+		var n: Vector3
+		var lo: float
+		var hi: float
+		if k < first:
+			var a := k - first + 3
+			n = AXES[a]
+			lo = region_min[a]
+			hi = region_max[a]
+		else:
+			n = slab_n[k]
+			lo = slab_lo[k]
+			hi = slab_hi[k]
+		var x := n.dot(p)
+		var v := n.dot(dir)
+		if absf(v) < PARALLEL:
+			if not (x > lo + COLLISION_EPS and x < hi - COLLISION_EPS):
+				return NO_HIT
+			continue
+		var near := lo if v > 0.0 else hi
+		var far := hi if v > 0.0 else lo
+		var eps := COLLISION_EPS if v > 0.0 else -COLLISION_EPS
+		var h := (near - x) / v
+		if h > hit:
+			hit = h
+			normal = -n if v > 0.0 else n
+		t_in = maxf(t_in, (near + eps - x) / v)
+		t_out = minf(t_out, (far - eps - x) / v)
+	if t_in >= 0.0 and t_in < t_out:
+		return Vector4(normal.x, normal.y, normal.z, maxf(hit, -COLLISION_EPS))
+	return NO_HIT
+
+
+## The rest of a move along `axis` that a steep rotated face with outward
+## normal n stopped at `stopped`, redirected level along the face.
+func _slide(pos: Vector3, axis: int, delta: float, stopped: Vector3, n: Vector3) -> Vector3:
+	var s := signf(delta)
+	var h := sqrt(n.x * n.x + n.z * n.z)
+	var mx := n.x / h
+	var mz := n.z / h
+	var along := Vector3.ZERO
+	along[axis] = s
+	var into := along.x * mx + along.z * mz
+	along = Vector3(along.x - into * mx, 0.0, along.z - into * mz)
+	var l := along.length()
+	var rest: float = absf(delta) - (stopped[axis] - pos[axis]) * s
+	if l < PARALLEL or rest <= 0.0:
+		return stopped
+	return _cast(stopped, along * (1.0 / l), rest * l)
+
+
+## Moves a player from pos along unit dir by dist, stopping at the first box
+## in the way.
+func _cast(pos: Vector3, dir: Vector3, dist: float) -> Vector3:
+	var best := dist
+	var below := Vector3(P.PLAYER_HALF_WIDTH, P.PLAYER_HEIGHT, P.PLAYER_HALF_WIDTH)
+	var beside := Vector3(P.PLAYER_HALF_WIDTH, 0.0, P.PLAYER_HALF_WIDTH)
+	for i in box_min.size():
+		var e := _enter(box_min[i] - below, box_max[i] + beside, 0, 0, pos, dir)
+		if e.w < INF:
+			best = minf(best, e.w)
+	for i in obb_centre.size():
+		var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, dir)
+		if e.w < INF:
+			best = minf(best, e.w)
+	return pos + dir * best
+
+
 static func _player_min(pos: Vector3) -> Vector3:
 	return Vector3(pos.x - P.PLAYER_HALF_WIDTH, pos.y, pos.z - P.PLAYER_HALF_WIDTH)
 
@@ -158,6 +405,16 @@ static func _overlaps_except(a_min: Vector3, a_max: Vector3, b_min: Vector3, b_m
 		if i == skip:
 			continue
 		if not (a_min[i] < b_max[i] - COLLISION_EPS and a_max[i] > b_min[i] + COLLISION_EPS):
+			return false
+	return true
+
+
+## The point p strictly inside r_min..r_max on the two axes other than skip.
+static func _inside_except(r_min: Vector3, r_max: Vector3, p: Vector3, skip: int) -> bool:
+	for i in 3:
+		if i == skip:
+			continue
+		if not (p[i] > r_min[i] + COLLISION_EPS and p[i] < r_max[i] - COLLISION_EPS):
 			return false
 	return true
 

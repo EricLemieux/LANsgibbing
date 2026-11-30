@@ -1,6 +1,6 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
-pub const PROTOCOL_VERSION: u16 = 7;
+pub const PROTOCOL_VERSION: u16 = 8;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -13,6 +13,12 @@ pub const EYE_HEIGHT: f32 = 1.6;
 /// Movement collision box: half its width on X and Z, and its height.
 pub const PLAYER_HALF_WIDTH: f32 = 0.4;
 pub const PLAYER_HEIGHT: f32 = 1.8;
+/// Players walk up steps and slopes this high per move without jumping, and
+/// stay on the ground walking down them.
+pub const STEP_HEIGHT: f32 = 0.3;
+/// A surface is walkable if its normal's Y is at least this: slopes up to
+/// about 45 degrees. Players can't jump or step up off anything steeper.
+pub const WALKABLE_NORMAL_Y: f32 = 0.7;
 /// Hitboxes. The body is a box from the feet up to BODY_HEIGHT, turned with
 /// the player's yaw: BODY_HALF_WIDTH across the shoulders, BODY_HALF_DEPTH
 /// front to back. The head is a sphere sitting on it, centred at eye height.

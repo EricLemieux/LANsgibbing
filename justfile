@@ -47,7 +47,7 @@ test:
     cargo test --manifest-path server/Cargo.toml
     just e2e
 
-# Godot bots against throwaway servers on ports 7795-7799
+# Godot bots against throwaway servers on ports 7794-7799
 e2e:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -71,6 +71,7 @@ e2e:
     $srv --bind 127.0.0.1:7797 --map "$big" --no-db --no-admin 2>/dev/null & pids+=($!)
     $srv --bind 127.0.0.1:7796 --no-db --admin 127.0.0.1:8796 2>/dev/null & pids+=($!)
     $srv --bind 127.0.0.1:7795 --map maps/duel.map --no-db --no-admin 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7794 --map maps/ramps.map --no-db --no-admin 2>/dev/null & pids+=($!)
     sleep 0.3
 
     {{bot}} --server 127.0.0.1:7799 --name ada
@@ -92,6 +93,10 @@ e2e:
     {{bot}} --server 127.0.0.1:7798 --name Painter --expect-colour 336699
 
     {{bot}} --server 127.0.0.1:7797 --name big
+
+    # Up a ramp (a rotated box) onto a 2 m platform, jumping on the way, and
+    # partway down the far side, with prediction exact all the way.
+    {{bot}} --server 127.0.0.1:7794 --name climber --climb 1.99
 
     # Lag compensation: shots aimed 0.2 m behind a strafing target's centre
     # (the body is 0.3 m to each side), as the shooter sees it, all hit.

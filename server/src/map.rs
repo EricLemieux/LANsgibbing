@@ -1,23 +1,58 @@
-//! Map data: axis-aligned boxes, play-area bounds and spawn points, parsed
-//! from the text format in PROTOCOL.md. The client parses the same text, so
-//! collision code here and in client/net/map.gd must agree.
+//! Map data: boxes, play-area bounds and spawn points, parsed from the text
+//! format in PROTOCOL.md. The client parses the same text, so collision code
+//! here and in client/net/map.gd must agree.
+//!
+//! Collision treats the player as the point `pos` between their feet. Each
+//! box becomes the region of positions where the player's collision box
+//! would overlap it. For an axis-aligned box that region is the box grown by
+//! the player's size, and the code works on the box directly. For a rotated
+//! box it's a convex shape with up to 15 pairs of faces (see `Obb::new`),
+//! which costs more to test, so only rotated boxes go that way.
 
-use crate::protocol::{PLAYER_HEIGHT, PLAYER_HALF_WIDTH};
+use crate::protocol::{PLAYER_HEIGHT, PLAYER_HALF_WIDTH, STEP_HEIGHT, WALKABLE_NORMAL_Y};
 
 pub type Vec3 = [f32; 3];
 
 pub const MAX_MAP_BYTES: usize = 64 * 1024;
+/// Axis-aligned and rotated boxes together.
 pub const MAX_BOXES: usize = 2048;
 pub const MAX_SPAWNS: usize = 64;
 const MAGIC: &str = "lan-fps-map 1";
 /// Slack for touching surfaces, so landing exactly on a box top or sliding
 /// along a wall never counts as overlapping it.
 pub const COLLISION_EPS: f32 = 1e-4;
+/// Below this (a sine, or a rate of change) two directions count as
+/// parallel. Rotated boxes drop face pairs that are this close to another.
+const PARALLEL: f32 = 1e-6;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Aabb {
     pub min: Vec3,
     pub max: Vec3,
+}
+
+/// A box rotated about its centre.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Obb {
+    pub centre: Vec3,
+    pub half: Vec3,
+    /// The box's own X, Y and Z axes in world space.
+    pub axes: [Vec3; 3],
+    /// Turned only about Y, so every side is vertical and as tall as the box.
+    upright: bool,
+    /// Bounds of the positions where the player would overlap the box: the
+    /// region's faces along the world axes.
+    region: Aabb,
+    /// The region's other faces.
+    slabs: Vec<Slab>,
+}
+
+/// Positions `p` with `lo < dot(n, p) < hi`, for a unit vector `n`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Slab {
+    n: Vec3,
+    lo: f32,
+    hi: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,6 +69,8 @@ pub struct Map {
     /// Play area on X and Z: [min_x, min_z, max_x, max_z]. The floor is y = 0.
     pub bounds: [f32; 4],
     pub boxes: Vec<Aabb>,
+    /// Rotated boxes, kept apart so axis-aligned ones stay on the fast path.
+    pub obbs: Vec<Obb>,
     pub spawns: Vec<Spawn>,
 }
 
@@ -50,6 +87,17 @@ impl std::fmt::Display for MapError {
 }
 
 impl std::error::Error for MapError {}
+
+/// Where a sweep stopped.
+struct Sweep {
+    pos: Vec3,
+    blocked: bool,
+    /// What stopped it is a box whose sides are taller than a step, so
+    /// stepping up can't get past it.
+    wall: bool,
+    /// The outward normal of the rotated box face that stopped it, if one did.
+    normal: Option<Vec3>,
+}
 
 impl Map {
     pub fn load(path: &std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
@@ -70,6 +118,7 @@ impl Map {
         let mut name = None;
         let mut bounds = None;
         let mut boxes = Vec::new();
+        let mut obbs = Vec::new();
         let mut spawns = Vec::new();
         for (n, line) in lines.filter(|(_, l)| !l.is_empty()) {
             let mut words = line.split_whitespace();
@@ -99,15 +148,21 @@ impl Map {
                     bounds = Some([v[0], v[1], v[2], v[3]]);
                 }
                 "box" => {
-                    let v = expect(nums()?, 6)?;
+                    let v = nums()?;
+                    if v.len() != 6 && v.len() != 9 {
+                        return Err(err(n, format!("box takes 6 or 9 numbers, got {}", v.len())));
+                    }
                     let b = Aabb { min: [v[0], v[1], v[2]], max: [v[3], v[4], v[5]] };
                     if (0..3).any(|a| b.min[a] >= b.max[a]) {
                         return Err(err(n, "box min must be below max on every axis".into()));
                     }
-                    if boxes.len() == MAX_BOXES {
+                    if boxes.len() + obbs.len() == MAX_BOXES {
                         return Err(err(n, format!("more than {MAX_BOXES} boxes")));
                     }
-                    boxes.push(b);
+                    match v[6..] {
+                        [yaw, pitch, roll] if [yaw, pitch, roll] != [0.0; 3] => obbs.push(Obb::new(&b, yaw, pitch, roll)),
+                        _ => boxes.push(b),
+                    }
                 }
                 "spawn" => {
                     let v = expect(nums()?, 4)?;
@@ -125,12 +180,12 @@ impl Map {
         if spawns.is_empty() {
             return Err(err(0, "no spawn points".into()));
         }
-        let map = Map { name, source: source.to_string(), bounds, boxes, spawns: Vec::new() };
+        let map = Map { name, source: source.to_string(), bounds, boxes, obbs, spawns: Vec::new() };
         for (n, s) in &spawns {
             if s.pos[1] < 0.0 || map.clamp_to_bounds(s.pos) != s.pos {
                 return Err(err(*n, "spawn is outside the bounds".into()));
             }
-            if map.boxes.iter().any(|b| overlaps(&player_box(s.pos), b)) {
+            if map.boxes.iter().any(|b| overlaps(&player_box(s.pos), b)) || map.obbs.iter().any(|o| o.contains(s.pos)) {
                 return Err(err(*n, "spawn overlaps a box".into()));
             }
         }
@@ -150,10 +205,17 @@ impl Map {
     /// in the way. Returns the new position and whether a box stopped it.
     /// Sweeping one axis at a time can't tunnel through thin boxes.
     pub fn sweep_axis(&self, pos: Vec3, axis: usize, delta: f32) -> (Vec3, bool) {
+        let s = self.sweep(pos, axis, delta);
+        (s.pos, s.blocked)
+    }
+
+    fn sweep(&self, pos: Vec3, axis: usize, delta: f32) -> Sweep {
         let me = player_box(pos);
         let (lo, hi) = (player_extent_neg(axis), player_extent_pos(axis));
         let mut target = pos[axis] + delta;
         let mut blocked = false;
+        // The top of the nearest box in the way.
+        let mut top = 0.0;
         for b in &self.boxes {
             if !overlaps_except(&me, b, axis) {
                 continue;
@@ -163,27 +225,151 @@ impl Map {
                 if limit < target {
                     target = limit;
                     blocked = true;
+                    top = b.max[1];
                 }
             } else if delta < 0.0 && me.min[axis] >= b.max[axis] - COLLISION_EPS {
                 let limit = b.max[axis] + lo;
                 if limit > target {
                     target = limit;
                     blocked = true;
+                    top = b.max[1];
                 }
             }
         }
-        let mut out = pos;
-        out[axis] = target;
-        (out, blocked)
+        // A box whose top is above this can't be stepped onto from here.
+        let step_top = pos[1] + STEP_HEIGHT + COLLISION_EPS;
+        let mut out = Sweep { pos, blocked, wall: blocked && top > step_top, normal: None };
+        out.pos[axis] = target;
+        if delta != 0.0 && !self.obbs.is_empty() {
+            self.sweep_obbs(pos, axis, delta, step_top, &mut out);
+        }
+        out
     }
 
-    /// True if the player is standing on the floor or on top of a box.
+    /// The rotated-box half of `sweep`: moves `out` back to the nearest
+    /// rotated box in the way, if that's nearer than what already stopped
+    /// it. Kept out of line so maps without rotated boxes pay nothing.
+    #[inline(never)]
+    fn sweep_obbs(&self, pos: Vec3, axis: usize, delta: f32, step_top: f32, out: &mut Sweep) {
+        let s = delta.signum();
+        let mut dir = [0.0; 3];
+        dir[axis] = s;
+        for o in &self.obbs {
+            if !inside_except(&o.region, pos, axis) {
+                continue;
+            }
+            let Some((t, n)) = o.enter(pos, dir) else { continue };
+            let limit = pos[axis] + s * t;
+            if (s > 0.0 && limit < out.pos[axis]) || (s < 0.0 && limit > out.pos[axis]) {
+                out.pos[axis] = limit;
+                out.blocked = true;
+                out.wall = o.upright && o.region.max[1] > step_top;
+                out.normal = Some(n);
+            }
+        }
+    }
+
+    /// Moves a player along X or Z by `delta`, like `sweep_axis`, then
+    /// deals with whatever stopped them. A `resting` player (one standing on
+    /// something) first tries stepping up onto it: up by at most
+    /// STEP_HEIGHT, across, and back down. The step counts if it gets
+    /// farther and ends on walkable ground, which is how players walk up
+    /// slopes and stairs. Failing that, a player stopped by a rotated face
+    /// too steep to walk on slides along it for the rest of the move.
+    pub fn walk_axis(&self, pos: Vec3, axis: usize, delta: f32, resting: bool) -> Vec3 {
+        let flat = self.sweep(pos, axis, delta);
+        if !flat.blocked {
+            return flat.pos;
+        }
+        if resting && !flat.wall {
+            if let Some(p) = self.step_up(pos, axis, delta, flat.pos) {
+                return p;
+            }
+        }
+        match flat.normal {
+            Some(n) if n[1].abs() < WALKABLE_NORMAL_Y => self.slide(pos, axis, delta, flat.pos, n),
+            _ => flat.pos,
+        }
+    }
+
+    /// The step-up half of `walk_axis`, given where the plain move stopped.
+    fn step_up(&self, pos: Vec3, axis: usize, delta: f32, stopped: Vec3) -> Option<Vec3> {
+        let up = self.sweep(pos, 1, STEP_HEIGHT).pos;
+        let across = self.sweep(up, axis, delta).pos;
+        let s = delta.signum();
+        if (across[axis] - pos[axis]) * s <= (stopped[axis] - pos[axis]) * s {
+            return None;
+        }
+        let mut down = self.sweep(across, 1, pos[1] - up[1]).pos;
+        down[1] = down[1].max(0.0);
+        self.on_ground(down).then_some(down)
+    }
+
+    /// The slide half of `walk_axis`: the rest of the move from `stopped`,
+    /// along the face with outward normal `n`. Only the part of the move
+    /// that runs along the face survives, and it stays level.
+    fn slide(&self, pos: Vec3, axis: usize, delta: f32, stopped: Vec3, n: Vec3) -> Vec3 {
+        let s = delta.signum();
+        // The face's normal on the ground plane. It's long enough to divide
+        // by: the face is steep, so most of its normal is level.
+        let h = (n[0] * n[0] + n[2] * n[2]).sqrt();
+        let (mx, mz) = (n[0] / h, n[2] / h);
+        let mut along = [0.0; 3];
+        along[axis] = s;
+        let into = along[0] * mx + along[2] * mz;
+        along = [along[0] - into * mx, 0.0, along[2] - into * mz];
+        let l = len(along);
+        let rest = delta.abs() - (stopped[axis] - pos[axis]) * s;
+        if l < PARALLEL || rest <= 0.0 {
+            return stopped;
+        }
+        self.cast(stopped, scale(along, 1.0 / l), rest * l)
+    }
+
+    /// Moves a player from `pos` along the unit vector `dir` by `dist`,
+    /// stopping at the first box in the way.
+    fn cast(&self, pos: Vec3, dir: Vec3, dist: f32) -> Vec3 {
+        let mut best = dist;
+        for b in &self.boxes {
+            if let Some((t, _)) = enter(&grown(b), &[], pos, dir) {
+                best = best.min(t);
+            }
+        }
+        for o in &self.obbs {
+            if let Some((t, _)) = o.enter(pos, dir) {
+                best = best.min(t);
+            }
+        }
+        add(pos, scale(dir, best))
+    }
+
+    /// Where a player who was standing on something, and has walked down a
+    /// slope or off a step, lands: on walkable ground at most STEP_HEIGHT
+    /// below them. None if there isn't any.
+    pub fn snap_down(&self, pos: Vec3) -> Option<Vec3> {
+        let s = self.sweep(pos, 1, -STEP_HEIGHT);
+        let mut p = s.pos;
+        if p[1] <= 0.0 {
+            p[1] = 0.0;
+        } else if !s.blocked {
+            return None;
+        }
+        self.on_ground(p).then_some(p)
+    }
+
+    /// True if the player is standing on the floor or on walkable ground:
+    /// the top of an axis-aligned box, or a rotated box face with a normal
+    /// at least WALKABLE_NORMAL_Y up.
     pub fn on_ground(&self, pos: Vec3) -> bool {
         if pos[1] <= COLLISION_EPS {
             return true;
         }
         let me = player_box(pos);
         self.boxes.iter().any(|b| (me.min[1] - b.max[1]).abs() <= COLLISION_EPS && overlaps_except(&me, b, 1))
+            || self.obbs.iter().any(|o| {
+                inside_except(&o.region, pos, 1)
+                    && o.enter(pos, [0.0, -1.0, 0.0]).is_some_and(|(t, n)| t <= COLLISION_EPS && n[1] >= WALKABLE_NORMAL_Y)
+            })
     }
 
     /// Distance along a unit ray to the first box or the floor, capped at
@@ -198,7 +384,144 @@ impl Map {
                 best = best.min(t);
             }
         }
+        for o in &self.obbs {
+            if let Some(t) = o.ray(origin, dir) {
+                best = best.min(t);
+            }
+        }
         best.max(0.0)
+    }
+}
+
+impl Obb {
+    /// `b` before rotation, turned about its centre. The box's axes are the
+    /// columns of Ry(yaw) * Rx(pitch) * Rz(roll), Godot's default rotation
+    /// order.
+    ///
+    /// The player's collision box overlaps this one unless some axis
+    /// separates them, and for two boxes it's enough to check 15: the
+    /// player's 3 face normals (the world axes), this box's 3, and the cross
+    /// product of each pair of edges, one from each. Projected onto each
+    /// axis, the positions where the player overlaps the box form an
+    /// interval, which is a pair of faces of the region. Pairs parallel to
+    /// another are dropped, so a box turned about one axis has 5.
+    fn new(b: &Aabb, yaw: f32, pitch: f32, roll: f32) -> Self {
+        let centre = scale(add(b.min, b.max), 0.5);
+        let half = scale(sub(b.max, b.min), 0.5);
+        let (sy, cy) = yaw.sin_cos();
+        let (sp, cp) = pitch.sin_cos();
+        let (sr, cr) = roll.sin_cos();
+        let axes = [
+            [cy * cr + sy * sp * sr, cp * sr, cy * sp * sr - sy * cr],
+            [sy * sp * cr - cy * sr, cp * cr, sy * sr + cy * sp * cr],
+            [sy * cp, -sp, cy * cp],
+        ];
+        // The positions between the faces with unit normal `n`.
+        let faces = |n: Vec3| -> (f32, f32) {
+            let r = half[0] * dot(n, axes[0]).abs()
+                + half[1] * dot(n, axes[1]).abs()
+                + half[2] * dot(n, axes[2]).abs()
+                + PLAYER_HALF_WIDTH * (n[0].abs() + n[2].abs())
+                + PLAYER_HEIGHT / 2.0 * n[1].abs();
+            // The player's centre is PLAYER_HEIGHT / 2 above their feet.
+            let mid = dot(n, centre) - PLAYER_HEIGHT / 2.0 * n[1];
+            (mid - r, mid + r)
+        };
+        const WORLD: [Vec3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut region = Aabb { min: [0.0; 3], max: [0.0; 3] };
+        for (i, w) in WORLD.into_iter().enumerate() {
+            (region.min[i], region.max[i]) = faces(w);
+        }
+        let mut slabs: Vec<Slab> = Vec::new();
+        let edges = WORLD.into_iter().flat_map(|w| axes.map(|a| cross(w, a)));
+        for c in axes.into_iter().chain(edges) {
+            let l = len(c);
+            if l < PARALLEL {
+                continue;
+            }
+            let n = scale(c, 1.0 / l);
+            if WORLD.iter().chain(slabs.iter().map(|s| &s.n)).any(|&m| len(cross(n, m)) < PARALLEL) {
+                continue;
+            }
+            let (lo, hi) = faces(n);
+            slabs.push(Slab { n, lo, hi });
+        }
+        Obb { centre, half, axes, upright: pitch == 0.0 && roll == 0.0, region, slabs }
+    }
+
+    /// Where a player at `p` moving along the unit vector `dir` first
+    /// touches the box. See `enter`.
+    fn enter(&self, p: Vec3, dir: Vec3) -> Option<(f32, Vec3)> {
+        enter(&self.region, &self.slabs, p, dir)
+    }
+
+    /// True if a player at `p` overlaps the box by more than COLLISION_EPS.
+    fn contains(&self, p: Vec3) -> bool {
+        let inside = |x: f32, lo: f32, hi: f32| x > lo + COLLISION_EPS && x < hi - COLLISION_EPS;
+        (0..3).all(|i| inside(p[i], self.region.min[i], self.region.max[i]))
+            && self.slabs.iter().all(|s| inside(dot(s.n, p), s.lo, s.hi))
+    }
+
+    /// Distance along a unit ray to the box, in the box's own frame.
+    fn ray(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        let local = |v: Vec3| [dot(v, self.axes[0]), dot(v, self.axes[1]), dot(v, self.axes[2])];
+        let h = self.half;
+        ray_aabb(local(sub(origin, self.centre)), local(dir), &Aabb { min: [-h[0], -h[1], -h[2]], max: h })
+    }
+}
+
+/// Where a player at `p` moving along the unit vector `dir` first touches a
+/// convex region: the positions inside `region` and every slab. Returns the
+/// distance to its surface (at least -COLLISION_EPS, so touching faces can
+/// push back a little) and the outward normal of the face there.
+///
+/// It's None unless the path enters the region shrunk by COLLISION_EPS on
+/// every face, from outside it, as for axis-aligned boxes: grazing an edge,
+/// or touching a face and moving along it, isn't in the way. A player
+/// already deeper inside than that can move out freely.
+fn enter(region: &Aabb, slabs: &[Slab], p: Vec3, dir: Vec3) -> Option<(f32, Vec3)> {
+    let mut e = Entry { hit: f32::NEG_INFINITY, normal: [0.0; 3], t_in: f32::NEG_INFINITY, t_out: f32::INFINITY };
+    for i in 0..3 {
+        let mut n = [0.0; 3];
+        n[i] = 1.0;
+        if !e.faces(n, p[i], dir[i], region.min[i], region.max[i]) {
+            return None;
+        }
+    }
+    for s in slabs {
+        if !e.faces(s.n, dot(s.n, p), dot(s.n, dir), s.lo, s.hi) {
+            return None;
+        }
+    }
+    (e.t_in >= 0.0 && e.t_in < e.t_out).then_some((e.hit.max(-COLLISION_EPS), e.normal))
+}
+
+/// `enter`'s running state: distances along the path to the region's
+/// surface, and to where it enters and leaves the shrunk region.
+struct Entry {
+    hit: f32,
+    normal: Vec3,
+    t_in: f32,
+    t_out: f32,
+}
+
+impl Entry {
+    /// Adds the pair of faces `dot(n, p) = lo` and `= hi`. `x` is
+    /// `dot(n, p)` at the start of the path and `v` is its rate of change
+    /// along it. False if the path never gets between them.
+    fn faces(&mut self, n: Vec3, x: f32, v: f32, lo: f32, hi: f32) -> bool {
+        if v.abs() < PARALLEL {
+            return x > lo + COLLISION_EPS && x < hi - COLLISION_EPS;
+        }
+        let (near, far, eps) = if v > 0.0 { (lo, hi, COLLISION_EPS) } else { (hi, lo, -COLLISION_EPS) };
+        let hit = (near - x) / v;
+        if hit > self.hit {
+            self.hit = hit;
+            self.normal = if v > 0.0 { scale(n, -1.0) } else { n };
+        }
+        self.t_in = self.t_in.max((near + eps - x) / v);
+        self.t_out = self.t_out.min((far - eps - x) / v);
+        true
     }
 }
 
@@ -206,6 +529,12 @@ impl Map {
 pub fn player_box(pos: Vec3) -> Aabb {
     let r = PLAYER_HALF_WIDTH;
     Aabb { min: [pos[0] - r, pos[1], pos[2] - r], max: [pos[0] + r, pos[1] + PLAYER_HEIGHT, pos[2] + r] }
+}
+
+/// The positions where the player would overlap `b`.
+fn grown(b: &Aabb) -> Aabb {
+    let r = PLAYER_HALF_WIDTH;
+    Aabb { min: [b.min[0] - r, b.min[1] - PLAYER_HEIGHT, b.min[2] - r], max: [b.max[0] + r, b.max[1], b.max[2] + r] }
 }
 
 fn player_extent_neg(axis: usize) -> f32 {
@@ -224,6 +553,12 @@ fn overlaps(a: &Aabb, b: &Aabb) -> bool {
 /// Overlap on the two axes other than `skip`.
 fn overlaps_except(a: &Aabb, b: &Aabb, skip: usize) -> bool {
     (0..3).filter(|&i| i != skip).all(|i| a.min[i] < b.max[i] - COLLISION_EPS && a.max[i] > b.min[i] + COLLISION_EPS)
+}
+
+/// The point `p` strictly inside `r` on the two axes other than `skip`. For
+/// a quick reject before `enter`.
+fn inside_except(r: &Aabb, p: Vec3, skip: usize) -> bool {
+    (0..3).filter(|&i| i != skip).all(|i| p[i] > r.min[i] + COLLISION_EPS && p[i] < r.max[i] - COLLISION_EPS)
 }
 
 /// Slab test. Returns the entry distance, or None if the ray misses or
@@ -255,6 +590,30 @@ pub fn fnv1a(text: &str) -> u32 {
     text.bytes().filter(|&b| b != b'\r').fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
 }
 
+pub(crate) fn add(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+pub(crate) fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+pub(crate) fn scale(a: Vec3, k: f32) -> Vec3 {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+
+pub(crate) fn dot(a: Vec3, b: Vec3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub(crate) fn len(a: Vec3) -> f32 {
+    dot(a, a).sqrt()
+}
+
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -284,7 +643,8 @@ spawn -10 0 0 -1.5708
             ("name x\n", "first line"),
             ("lan-fps-map 1\nbounds 0 0 1 1\nspawn 0.5 0 0.5 0\n", "missing name"),
             ("lan-fps-map 1\nname x\nbounds 0 0 10 10\n", "no spawn"),
-            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1\nspawn 5 0 5 0\n", "takes 6"),
+            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1\nspawn 5 0 5 0\n", "takes 6 or 9"),
+            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1 1 0.5\nspawn 5 0 5 0\n", "takes 6 or 9"),
             ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nbox 2 0 0 1 1 1\nspawn 5 0 5 0\n", "below max"),
             ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nbox 4 0 4 6 1 6\nspawn 5 0 5 0\n", "overlaps a box"),
             ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 20 0 5 0\n", "outside"),
@@ -335,6 +695,92 @@ spawn -10 0 0 -1.5708
         assert!((t - 1.0).abs() < 1e-5);
         let t = m.raycast([5.0, 1.0, 5.0], [0.0, 0.0, 1.0], 100.0);
         assert_eq!(t, 100.0);
+    }
+
+    /// A 2 m cube at the origin turned 45 degrees about Y: a diamond whose
+    /// corners point along X and Z, 1.414 m out.
+    const DIAMOND_MAP: &str = "\
+lan-fps-map 1
+name diamond
+bounds -20 -20 20 20
+box -1 0 -1 1 2 1 0.785398 0 0
+spawn 0 0 5 0
+";
+
+    #[test]
+    fn parses_rotated_boxes() {
+        let m = Map::parse(DIAMOND_MAP).unwrap();
+        assert!(m.boxes.is_empty());
+        assert_eq!(m.obbs.len(), 1);
+        // Turned about one axis, the region has 2 faces besides the world axes.
+        assert_eq!(m.obbs[0].slabs.len(), 2);
+        // A general rotation needs edge-against-edge faces as well.
+        let m = Map::parse(&DIAMOND_MAP.replace("0.785398 0 0", "0.5 0.4 0.3")).unwrap();
+        assert!(m.obbs[0].slabs.len() > 3, "{} slabs", m.obbs[0].slabs.len());
+        // No rotation at all is an axis-aligned box.
+        let m = Map::parse(&DIAMOND_MAP.replace("0.785398 0 0", "0 -0 0")).unwrap();
+        assert_eq!((m.boxes.len(), m.obbs.len()), (1, 0));
+    }
+
+    #[test]
+    fn spawn_check_uses_the_rotated_shape() {
+        // Beside the diamond's flat face: inside its world-space bounds, but
+        // clear of the box itself.
+        assert!(Map::parse(&DIAMOND_MAP.replace("spawn 0 0 5 0", "spawn 1.3 0 1.3 0")).is_ok());
+        let e = Map::parse(&DIAMOND_MAP.replace("spawn 0 0 5 0", "spawn 1.5 0 0 0")).unwrap_err();
+        assert!(e.to_string().contains("overlaps a box"), "{e}");
+    }
+
+    #[test]
+    fn rotated_box_stops_movement_and_shots() {
+        let m = Map::parse(DIAMOND_MAP).unwrap();
+        // Walking -Z, the player's flat front meets the diamond's corner.
+        let (p, hit) = m.sweep_axis([0.0, 0.0, 5.0], 2, -5.0);
+        assert!(hit);
+        assert!((p[2] - (2f32.sqrt() + PLAYER_HALF_WIDTH)).abs() < 1e-4, "{p:?}");
+        // Off to the side, the player's corner (x = 0.9) meets the face
+        // x + z = 1.414, well past where the world-space bounds would stop.
+        let (p, hit) = m.sweep_axis([1.3, 0.0, 5.0], 2, -5.0);
+        assert!(hit);
+        assert!((p[2] - (2f32.sqrt() - 0.5)).abs() < 1e-4, "{p:?}");
+        let (_, hit) = m.sweep_axis([1.9, 0.0, 5.0], 2, -10.0);
+        assert!(!hit);
+        // Shots hit the corner, and miss just past it.
+        let t = m.raycast([0.0, 1.0, 5.0], [0.0, 0.0, -1.0], 100.0);
+        assert!((t - (5.0 - 2f32.sqrt())).abs() < 1e-4, "{t}");
+        assert_eq!(m.raycast([1.5, 1.0, 5.0], [0.0, 0.0, -1.0], 100.0), 100.0);
+    }
+
+    /// A 0.5 m thick slab tilted 0.3 rad (17 degrees) about X, rising
+    /// toward -Z, and a 1 rad (57 degree) one off to the side.
+    const SLOPES_MAP: &str = "\
+lan-fps-map 1
+name slopes
+bounds -20 -20 20 20
+box -2 -0.25 -3 2 0.25 3 0 0.3 0
+box 8 -0.25 -3 12 0.25 3 0 1 0
+spawn 0 0 10 0
+";
+
+    #[test]
+    fn walkable_slopes_are_ground() {
+        let m = Map::parse(SLOPES_MAP).unwrap();
+        // Dropped onto the slab at z = -1, the player's uphill edge (z = -1.4)
+        // lands on its top face.
+        let (p, hit) = m.sweep_axis([0.0, 3.0, -1.0], 1, -5.0);
+        assert!(hit);
+        let want = (0.25 + 0.3f32.sin() * 1.4) / 0.3f32.cos();
+        assert!((p[1] - want).abs() < 1e-4, "landed at {p:?}, want y {want}");
+        assert!(m.on_ground(p));
+        assert!(!m.on_ground([p[0], p[1] + 0.01, p[2]]));
+    }
+
+    #[test]
+    fn steep_slopes_are_not_ground() {
+        let m = Map::parse(SLOPES_MAP).unwrap();
+        let (p, hit) = m.sweep_axis([10.0, 5.0, 0.0], 1, -5.0);
+        assert!(hit && p[1] > 0.5, "{p:?}");
+        assert!(!m.on_ground(p));
     }
 
     #[test]

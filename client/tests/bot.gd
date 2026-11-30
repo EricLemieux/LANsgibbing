@@ -6,6 +6,7 @@
 # Options:
 #   --server HOST:PORT   default 127.0.0.1:7777
 #   --name NAME          default "bot"
+#   --climb METRES       the walk must stand on ground at least METRES up
 #   --players N          then wait until a snapshot shows N players
 #   --hold SECONDS       stay connected this long after passing
 #   --shoot              then shoot another player until they die
@@ -47,7 +48,7 @@ var opts := {
 	"server": "127.0.0.1:%d" % P.DEFAULT_PORT, "name": "bot", "players": 0, "hold": 0.0,
 	"shoot": false, "round_end": false, "victim": false, "bad_version": false,
 	"expect_kick": false, "strafe": false, "accuracy": 0.0, "trail": 0.0, "headshots": false,
-	"colour": P.NO_COLOUR, "expect_colour": -1,
+	"colour": P.NO_COLOUR, "expect_colour": -1, "climb": 0.0,
 }
 var phase := "connecting"
 var deadline := 20.0
@@ -55,6 +56,8 @@ var clock := 0.0
 var next_send := 0.0
 var sent := 0
 var start_pos = null
+## The highest the walk stood on the floor or a box, as predicted.
+var highest_ground := 0.0
 var latest := {}  # player_id -> entity from the newest snapshot
 var latest_ack := 0
 var saw_self_join := false
@@ -127,6 +130,8 @@ func _process(delta: float) -> bool:
 				var buttons := P.BTN_JUMP if JUMP_AT_SEQS.has(sent + 1) else 0
 				sent = net.send_input(Vector2(0, 1), spawn_yaw, 0.0, buttons)
 				prediction.apply(sent, Vector2(0, 1), spawn_yaw, buttons)
+				if prediction.map.on_ground(prediction.state.pos):
+					highest_ground = maxf(highest_ground, prediction.state.pos.y)
 				if sent == WALK_INPUTS:
 					phase = "acking"
 		"acking":
@@ -247,7 +252,10 @@ func _check_walk() -> void:
 	if prediction.mispredictions > 0 or prediction.max_error > 0.001:
 		_finish("prediction drifted: %d misses, max error %.4f m" % [prediction.mispredictions, prediction.max_error])
 		return
-	print("walked %.2f m to %s; prediction max error %.5f m" % [walked, end, prediction.max_error])
+	if highest_ground < opts.climb:
+		_finish("stood at most %.2f m up, expected %.2f m" % [highest_ground, opts.climb])
+		return
+	print("walked %.2f m to %s, standing up to %.2f m high; prediction max error %.5f m" % [walked, end, highest_ground, prediction.max_error])
 	if opts.shoot:
 		phase = "shooting"
 	elif opts.victim:
@@ -342,4 +350,7 @@ func _parse_args() -> void:
 			"--trail":
 				i += 1
 				opts.trail = float(args[i])
+			"--climb":
+				i += 1
+				opts.climb = float(args[i])
 		i += 1
