@@ -118,11 +118,12 @@ the map and come back 10 s after someone takes one. Walk up to one and press
 E to pick it up. It fills your empty slot, or replaces the weapon in your
 hand, which is lost. You can't pick up a weapon you already have. Q or the
 mouse wheel swaps between your two. Each weapon keeps its own wait, so
-swapping away from the sniper and back doesn't reload it any faster.
+swapping away from the sniper and back doesn't reload it any faster. Hold
+right click to zoom in.
 
 On a gamepad the left stick moves, the right stick looks, the right trigger
-fires, A jumps, X picks up (or gets in or out of a car), Y swaps and Back
-shows the scores.
+fires, the left trigger zooms, A jumps, X picks up (or gets in or out of a
+car), Y swaps and Back shows the scores.
 
 Maps place weapons with `weapon X Y Z [NAME]` lines. A line without a name
 gives a random weapon each time it fills. In a map scene, add one with Add

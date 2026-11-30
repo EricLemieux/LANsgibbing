@@ -7,12 +7,13 @@ extends Node3D
 ## Auto-connect from the command line (--colour is optional, RRGGBB hex):
 ##   godot --path client -- --connect 127.0.0.1:7777 --name ada --colour 3366cc
 ##
-## Controls: WASD and mouse, space jumps, click fires, E picks up a weapon or
-## gets into or out of a car (whichever is nearer), Q or the mouse wheel swaps
-## weapons, Tab shows scores. In a car, W and S drive and reverse, A and D
-## steer, and the mouse looks around it. On a gamepad: sticks, right trigger
-## fires, A jumps, X interacts, Y swaps, Back shows scores; in a car the left
-## stick steers, the right trigger drives and the left trigger reverses.
+## Controls: WASD and mouse, space jumps, click fires, holding right click
+## zooms, E picks up a weapon or gets into or out of a car (whichever is
+## nearer), Q or the mouse wheel swaps weapons, Tab shows scores. In a car, W
+## and S drive and reverse, A and D steer, and the mouse looks around it. On a
+## gamepad: sticks, right trigger fires, left trigger zooms, A jumps, X
+## interacts, Y swaps, Back shows scores; in a car the left stick steers, the
+## right trigger drives and the left trigger reverses.
 
 const P := preload("res://net/protocol.gd")
 const Movement := preload("res://net/movement.gd")
@@ -24,6 +25,11 @@ const Interpolation := preload("res://game/interpolation.gd")
 const MOUSE_SENSITIVITY := 0.0025
 ## Radians per second with the right stick all the way over.
 const STICK_LOOK_SPEED := 3.0
+## Holding zoom on foot narrows the field of view to ZOOM_FOV degrees over
+## ZOOM_SECONDS. Looking slows to match, so the view crosses the screen at
+## the same speed.
+const ZOOM_FOV := 30.0
+const ZOOM_SECONDS := 0.12
 const KILL_FEED_SECONDS := 4.0
 ## Held actions and the Input buttons they set.
 const INPUT_BUTTONS := {"jump": P.BTN_JUMP, "fire": P.BTN_FIRE, "interact": P.BTN_INTERACT, "swap": P.BTN_SWAP}
@@ -61,6 +67,8 @@ const ROCKET_TRAIL_START := 1.5
 
 var _yaw := 0.0
 var _pitch := 0.0
+## The camera's field of view in degrees when not zoomed.
+var _fov := 75.0
 var _prediction := Prediction.new()
 var _interp := Interpolation.new()
 var _health := P.MAX_HEALTH
@@ -158,8 +166,9 @@ func _unhandled_input(event: InputEvent) -> void:
         return
     var captured := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
     if event is InputEventMouseMotion and captured:
-        _yaw = wrapf(_yaw - event.relative.x * MOUSE_SENSITIVITY, -PI, PI)
-        _pitch = clampf(_pitch - event.relative.y * MOUSE_SENSITIVITY, -P.MAX_PITCH, P.MAX_PITCH)
+        var turn: Vector2 = event.relative * MOUSE_SENSITIVITY * _look_scale()
+        _yaw = wrapf(_yaw - turn.x, -PI, PI)
+        _pitch = clampf(_pitch - turn.y, -P.MAX_PITCH, P.MAX_PITCH)
     elif event.is_action_pressed("ui_cancel"):
         Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
     elif event is InputEventMouseButton and event.pressed and not captured:
@@ -195,7 +204,7 @@ func _process(delta: float) -> void:
     if Net.state == Net.State.JOINED and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
         var look := Input.get_vector("look_left", "look_right", "look_up", "look_down")
         # Squared, so small stick movements aim finely.
-        look *= look.length() * STICK_LOOK_SPEED * delta
+        look *= look.length() * STICK_LOOK_SPEED * delta * _look_scale()
         _yaw = wrapf(_yaw - look.x, -PI, PI)
         _pitch = clampf(_pitch - look.y, -P.MAX_PITCH, P.MAX_PITCH)
     _interp.advance(delta)
@@ -207,7 +216,10 @@ func _process(delta: float) -> void:
     else:
         _chase(riding)
     var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty()
-    _show_gun(_viewmodel, mine.weapon() if armed else P.WEAPON_NONE)
+    var zoomed := armed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("zoom")
+    _camera.fov = move_toward(_camera.fov, ZOOM_FOV if zoomed else _fov, (_fov - ZOOM_FOV) / ZOOM_SECONDS * delta)
+    # Your own gun would fill the narrower view.
+    _show_gun(_viewmodel, mine.weapon() if armed and not zoomed else P.WEAPON_NONE)
     _crosshair.visible = riding.is_empty()
     for node in _pickup_nodes:
         node.get_node("Gun").rotation.y += delta * 1.5
@@ -711,6 +723,11 @@ func _update_vehicle_hud(riding: Dictionary) -> void:
         P.VEHICLES[riding.kind].name, riding.health, roundi(riding.vel.length() * 3.6), seat]
 
 
+## Scales mouse and stick looking by how far the camera is zoomed in.
+func _look_scale() -> float:
+    return tan(deg_to_rad(_camera.fov) / 2) / tan(deg_to_rad(_fov) / 2)
+
+
 ## Places the camera behind and above a vehicle, turned by the mouse, and
 ## pulls it in front of any wall in the way.
 func _chase(v: Dictionary) -> void:
@@ -1179,6 +1196,7 @@ func _setup_input_map() -> void:
         "look_down": [_stick(JOY_AXIS_RIGHT_Y, 1.0)],
         "jump": [_key(KEY_SPACE), _pad(JOY_BUTTON_A)],
         "fire": [_mouse(MOUSE_BUTTON_LEFT), _stick(JOY_AXIS_TRIGGER_RIGHT, 1.0)],
+        "zoom": [_mouse(MOUSE_BUTTON_RIGHT), _stick(JOY_AXIS_TRIGGER_LEFT, 1.0)],
         "interact": [_key(KEY_E), _pad(JOY_BUTTON_X)],
         "accelerate": [_key(KEY_W), _stick(JOY_AXIS_TRIGGER_RIGHT, 1.0)],
         "reverse": [_key(KEY_S), _stick(JOY_AXIS_TRIGGER_LEFT, 1.0)],
@@ -1190,8 +1208,9 @@ func _setup_input_map() -> void:
     for action in bindings:
         if InputMap.has_action(action):
             continue
-        # A trigger fires past half way; sticks have a small dead zone.
-        InputMap.add_action(action, 0.5 if action == "fire" else 0.2)
+        # Fire and zoom need a trigger past half way; sticks have a small
+        # dead zone.
+        InputMap.add_action(action, 0.5 if action in ["fire", "zoom"] else 0.2)
         for ev in bindings[action]:
             InputMap.action_add_event(action, ev)
 
@@ -1236,6 +1255,7 @@ func _build_world() -> void:
     add_child(sun)
 
     _camera = Camera3D.new()
+    _camera.fov = _fov
     add_child(_camera)
     _viewmodel = _new_gun()
     _viewmodel.position = VIEWMODEL_GRIP

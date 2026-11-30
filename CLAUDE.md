@@ -66,4 +66,4 @@ The installed Rust/Cargo is 1.77, which can't parse crates that use edition 2024
 - In GDScript, don't use `:=` on the result of an untyped function (e.g. `_get_str`); Godot can't infer the type.
 - Integration tests (`server/tests/net.rs`) start real servers on `127.0.0.1:0` and drive them with rusty_enet clients and a raw HTTP helper. Bans never record loopback IPs, so tests only exercise name bans.
 - The default server run creates `data/lansgibbing.db` (gitignored); use `--no-db` for throwaway runs.
-- `client/demo/demo.gd` extends `game/main.gd` and sets its `_yaw`, `_pitch` and `_camera` directly, so renaming main.gd's members can break `just demo`, which no test runs.
+- `client/demo/demo.gd` extends `game/main.gd` and sets its `_yaw`, `_pitch`, `_fov` and `_camera` directly, so renaming main.gd's members can break `just demo`, which no test runs.
