@@ -47,7 +47,7 @@ test:
     cargo test --manifest-path server/Cargo.toml
     just e2e
 
-# Godot bots against throwaway servers on ports 7794-7799
+# Godot bots against throwaway servers on ports 7792-7799
 e2e:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -73,6 +73,8 @@ e2e:
     $srv --bind 127.0.0.1:7796 --no-db --admin 127.0.0.1:8796 2>/dev/null & pids+=($!)
     $srv --bind 127.0.0.1:7795 --map maps/duel.map --no-db --no-admin 2>/dev/null & pids+=($!)
     $srv --bind 127.0.0.1:7794 --map maps/ramps.map --no-db --no-admin 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7793 --map maps/garage.map --no-db --no-admin 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7792 --map maps/garage.map --no-db --no-admin 2>/dev/null & pids+=($!)
     sleep 0.3
 
     {{bot}} --server 127.0.0.1:7799 --name ada
@@ -122,6 +124,22 @@ e2e:
     sleep 1.5
     {{bot}} --server 127.0.0.1:7795 --name rifleman --pickup rifle --shoot
     wait $victim
+
+    # Vehicles: a bot gets into the car (which takes its colour), runs over a
+    # player at the far end of the room, gets out and walks on, with
+    # prediction exact on foot.
+    {{bot}} --server 127.0.0.1:7793 --name pedestrian --victim &
+    victim=$!
+    sleep 1.5
+    {{bot}} --server 127.0.0.1:7793 --name driver --drive
+    wait $victim
+
+    # Shots from outside wreck a car, and it blows up with its rider inside.
+    {{bot}} --server 127.0.0.1:7792 --name gunner --shoot-vehicle &
+    gunner=$!
+    sleep 1.5
+    {{bot}} --server 127.0.0.1:7792 --name rider --ride
+    wait $gunner
 
     # The web admin starts a round on the duel map with only the rifle. The
     # bot rebuilds the map, spawns there holding a rifle, and walks again.

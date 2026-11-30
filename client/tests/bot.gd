@@ -37,6 +37,15 @@
 #                        for the admin to start a round on that map, then
 #                        walk again on it, with prediction just as exact
 #   --new-weapon WEAPON  with --new-map: expect to spawn there holding WEAPON
+#   --drive              then walk to the nearest vehicle, get in (it must
+#                        turn from grey to our colour), and drive it at
+#                        another player until it runs them over, which must
+#                        count as our roadkill. Then get out and walk again,
+#                        with prediction just as exact
+#   --ride               then walk to the nearest vehicle, get in, and sit
+#                        there until it blows up, killing us, and we respawn
+#   --shoot-vehicle      then, once someone's in a vehicle, shoot it until
+#                        it blows up, and expect their kill
 # Prints PASS or FAIL and exits 0 or 1.
 extends SceneTree
 
@@ -58,6 +67,7 @@ var opts := {
 	"shoot": false, "round_end": false, "victim": false, "bad_version": false,
 	"expect_kick": false, "strafe": false, "accuracy": 0.0, "trail": 0.0, "headshots": false,
 	"colour": P.NO_COLOUR, "expect_colour": -1, "climb": 0.0, "pickup": "", "new_map": "", "new_weapon": "",
+	"drive": false, "ride": false, "shoot_vehicle": false,
 }
 var phase := "connecting"
 var deadline := 20.0
@@ -71,6 +81,7 @@ var start_pos = null
 ## The highest the walk stood on the floor or a box, as predicted.
 var highest_ground := 0.0
 var latest := {}  # player_id -> entity from the newest snapshot
+var vehicles := {}  # vehicle id -> vehicle from the newest snapshot
 var latest_ack := 0
 var saw_self_join := false
 var reject_reason := 0
@@ -95,6 +106,16 @@ var swaps := 0
 ## Where we spawned on the --new-map map, once its MapData has come.
 var new_map_seen := false
 var new_spawn = null
+## For --drive and --ride: whether we've gone for a vehicle yet, how we
+## died, and roadkills and explosion kills credited to us.
+var boarded := false
+var death_cause := -1
+var roadkills := 0
+var explosion_kills := 0
+## For --shoot-vehicle: our shots that hit a vehicle, and whether we've seen
+## one blow up.
+var vehicle_hits := 0
+var destroyed := false
 
 
 func _initialize() -> void:
@@ -110,16 +131,21 @@ func _initialize() -> void:
 		if id == net.player_id:
 			my_colour = colour)
 	net.snapshot_received.connect(_on_snapshot)
-	net.shot_fired.connect(func(shooter: int, _o: Vector3, _e: Vector3, hit: int, headshot: bool, weapon: int) -> void:
+	net.shot_fired.connect(func(shooter: int, _o: Vector3, _e: Vector3, hit: int, headshot: bool, weapon: int, vehicle: int) -> void:
 		if shooter == net.player_id:
 			shots += 1
 			if not shot_weapons.has(weapon):
 				shot_weapons.append(weapon)
+			if vehicle >= 0:
+				vehicle_hits += 1
 			if hit >= 0:
 				hits += 1
 				if headshot:
 					head_hits += 1)
 	net.killed.connect(_on_killed)
+	net.vehicle_destroyed.connect(func(id: int, pos: Vector3) -> void:
+		print("vehicle %d blew up at %s" % [id, pos])
+		destroyed = true)
 	net.spawned.connect(func(id: int, pos: Vector3, yaw: float) -> void:
 		if id == net.player_id:
 			spawn_yaw = yaw
@@ -180,6 +206,23 @@ func _process(delta: float) -> bool:
 		"swapping":
 			if _tick_due():
 				_swap()
+		"boarding":
+			if _tick_due():
+				_board()
+		"driving":
+			if _tick_due():
+				_drive()
+		"riding":
+			var me: Dictionary = latest.get(net.player_id, {})
+			if died and not me.is_empty() and me.alive and me.health == P.MAX_HEALTH and me.vehicle < 0:
+				if death_cause != P.KILL_EXPLOSION:
+					_finish("died to cause %d, expected an explosion" % death_cause)
+					return false
+				print("blown up, respawned at %s" % me.pos)
+				_pass()
+		"shooting_vehicle":
+			if _tick_due():
+				_shoot_vehicle()
 		"shooting":
 			if _tick_due():
 				var target := _target()
@@ -238,12 +281,15 @@ func _tick_due() -> bool:
 	return true
 
 
-func _on_snapshot(tick: int, last_input_seq: int, entities: Array) -> void:
-	interp.push(tick, entities)
+func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicle_list: Array) -> void:
+	interp.push(tick, entities, vehicle_list)
 	latest_ack = last_input_seq
 	latest.clear()
 	for e in entities:
 		latest[e.player_id] = e
+	vehicles.clear()
+	for v in vehicle_list:
+		vehicles[v.id] = v
 	var me: Dictionary = latest.get(net.player_id, {})
 	if me.is_empty():
 		return
@@ -254,7 +300,22 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array) -> void:
 		prediction.reconcile(me, last_input_seq)
 
 
-func _on_killed(killer: int, victim: int) -> void:
+func _on_killed(killer: int, victim: int, cause: int) -> void:
+	if killer == net.player_id and victim != killer:
+		if cause == P.KILL_ROADKILL:
+			print("ran over player %d" % victim)
+			roadkills += 1
+		elif cause == P.KILL_EXPLOSION:
+			print("blew up player %d" % victim)
+			explosion_kills += 1
+			if opts.shoot_vehicle and phase == "shooting_vehicle":
+				if not destroyed:
+					_finish("an explosion kill without VehicleDestroyed")
+					return
+				print("%d of %d shots hit the vehicle" % [vehicle_hits, shots])
+				_pass()
+	if victim == net.player_id:
+		death_cause = cause
 	if opts.shoot and killer == net.player_id and phase == "shooting":
 		if shot_weapons.size() != 1:
 			_finish("shot with weapons %s, expected one" % [shot_weapons])
@@ -309,6 +370,10 @@ func _check_walk() -> void:
 	if not opts.new_map.is_empty() and walk_from == 0:
 		print("waiting for map %s" % opts.new_map)
 		phase = "awaiting_map"
+	elif (opts.drive or opts.ride) and not boarded:
+		boarded = true
+		fetch_yaw = spawn_yaw
+		phase = "boarding"
 	elif opts.pickup.is_empty():
 		_next_phase()
 	else:
@@ -334,7 +399,9 @@ func _await_new_map() -> void:
 
 
 func _next_phase() -> void:
-	if opts.shoot:
+	if opts.shoot_vehicle:
+		phase = "shooting_vehicle"
+	elif opts.shoot:
 		phase = "shooting"
 	elif opts.victim:
 		phase = "victim"
@@ -375,8 +442,8 @@ func _fetch() -> void:
 	if to.length() > 0.3:
 		fetch_yaw = atan2(-to.x, -to.z)
 		move = Vector2(0, 1)
-	elif not prediction.state.prev_buttons & P.BTN_PICKUP:
-		buttons = P.BTN_PICKUP
+	elif not prediction.state.prev_buttons & P.BTN_INTERACT:
+		buttons = P.BTN_INTERACT
 	var seq: int = net.send_input(move, fetch_yaw, 0.0, buttons)
 	prediction.apply(seq, move, fetch_yaw, buttons)
 
@@ -399,6 +466,96 @@ func _swap() -> void:
 		buttons = P.BTN_SWAP
 	var seq: int = net.send_input(Vector2.ZERO, fetch_yaw, 0.0, buttons)
 	prediction.apply(seq, Vector2.ZERO, fetch_yaw, buttons)
+
+
+## One tick of walking to the nearest vehicle and pressing interact once in
+## reach, until a snapshot puts us inside.
+func _board() -> void:
+	var me: Dictionary = latest[net.player_id]
+	if me.vehicle >= 0:
+		var car: Dictionary = vehicles.get(me.vehicle, {})
+		if car.is_empty():
+			return
+		if me.seat == 0 and car.colour != my_colour:
+			_finish("driving a %06x car, expected our colour %06x" % [car.colour, my_colour])
+			return
+		print("in vehicle %d, seat %d, colour %06x" % [me.vehicle, me.seat, car.colour])
+		phase = "driving" if opts.drive else "riding"
+		return
+	var nearest := {}
+	var middle := prediction.state.pos + Vector3.UP * (P.PLAYER_HEIGHT / 2)
+	for id in vehicles:
+		if nearest.is_empty() or vehicles[id].pos.distance_to(middle) < nearest.pos.distance_to(middle):
+			nearest = vehicles[id]
+	if nearest.is_empty():
+		return
+	if not opts.ride and nearest.colour != P.VEHICLE_COLOUR:
+		_finish("an undriven vehicle is %06x, not grey" % nearest.colour)
+		return
+	var move := Vector2.ZERO
+	var buttons := 0
+	# A little inside the reach, as the server goes by where we stand now.
+	if P.vehicle_distance(nearest.kind, nearest.pos, nearest.rot, middle) > P.VEHICLE_REACH - 0.4:
+		var to: Vector3 = nearest.pos - prediction.state.pos
+		fetch_yaw = atan2(-to.x, -to.z)
+		move = Vector2(0, 1)
+	elif not prediction.state.prev_buttons & P.BTN_INTERACT:
+		buttons = P.BTN_INTERACT
+	var seq: int = net.send_input(move, fetch_yaw, 0.0, buttons)
+	prediction.apply(seq, move, fetch_yaw, buttons)
+
+
+## One tick of driving flat out, steering at the first other living player,
+## until we've run someone over. Then gets out, and walks again from there.
+func _drive() -> void:
+	var me: Dictionary = latest[net.player_id]
+	var move := Vector2.ZERO
+	var buttons := 0
+	if roadkills > 0:
+		if me.vehicle < 0:
+			print("got out at %s" % me.pos)
+			start_pos = me.pos
+			walk_from = sent
+			phase = "walking"
+			return
+		if not prediction.state.prev_buttons & P.BTN_INTERACT:
+			buttons = P.BTN_INTERACT
+	else:
+		var car: Dictionary = vehicles.get(me.vehicle, {})
+		if car.is_empty():
+			_finish("our vehicle is gone")
+			return
+		var target := _target()
+		var steer := 0.0
+		if not target.is_empty():
+			var ahead: Vector3 = car.rot * Vector3.FORWARD
+			var to: Vector3 = target.pos - car.pos
+			ahead.y = 0.0
+			to.y = 0.0
+			# Positive when they're to our left.
+			steer = clampf(-2.0 * atan2(ahead.cross(to).y, ahead.dot(to)), -1.0, 1.0)
+		move = Vector2(steer, 1.0)
+	sent = net.send_input(move, fetch_yaw, 0.0, buttons)
+	prediction.apply(sent, move, fetch_yaw, buttons)
+
+
+## One tick of firing at a vehicle that has someone in it, aimed at its
+## centre where we see it, pressing again for every shot.
+func _shoot_vehicle() -> void:
+	var target := -1
+	for id in latest:
+		if id != net.player_id and latest[id].vehicle >= 0:
+			target = latest[id].vehicle
+	var seen := interp.sample_vehicle(target) if target >= 0 else {}
+	if seen.is_empty() or destroyed:
+		return
+	var eye: Vector3 = latest[net.player_id].pos + Vector3.UP * P.EYE_HEIGHT
+	var d: Vector3 = seen.pos - eye
+	var yaw := atan2(-d.x, -d.z)
+	var pitch := atan2(d.y, Vector2(d.x, d.z).length())
+	var buttons := 0 if prediction.state.prev_buttons & P.BTN_FIRE else P.BTN_FIRE
+	var seq: int = net.send_input(Vector2.ZERO, yaw, pitch, buttons, interp.render_tick)
+	prediction.apply(seq, Vector2.ZERO, yaw, buttons)
 
 
 func _pass() -> void:
@@ -497,4 +654,10 @@ func _parse_args() -> void:
 			"--new-weapon":
 				i += 1
 				opts.new_weapon = args[i]
+			"--drive":
+				opts.drive = true
+			"--ride":
+				opts.ride = true
+			"--shoot-vehicle":
+				opts.shoot_vehicle = true
 		i += 1

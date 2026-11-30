@@ -42,7 +42,7 @@ archives to a GitHub release for the tag.
 | Path | What's there |
 |---|---|
 | `protocol/PROTOCOL.md` | Wire format, shared constants, movement, collision and round rules |
-| `server/` | Rust server: `sim` (world), `game` + `mode` (rounds), `map`, `server` (ENet + tick loop), `persist` + `rating` (SQLite), `admin` (web admin) |
+| `server/` | Rust server: `sim` (world), `vehicle` (vehicle physics), `game` + `mode` (rounds), `map`, `server` (ENet + tick loop), `persist` + `rating` (SQLite), `admin` (web admin) |
 | `client/` | Godot project: `net/` (connection, codec, map, movement), `game/` (scene, prediction, interpolation), `tests/bot.gd` |
 | `client/maps_src/` | Map scenes for the Godot editor; `just export-map NAME` writes `maps/NAME.map` |
 | `maps/` | Map files the server loads |
@@ -97,7 +97,8 @@ mouse wheel swaps between your two. Each weapon keeps its own wait, so
 swapping away from the sniper and back doesn't reload it any faster.
 
 On a gamepad the left stick moves, the right stick looks, the right trigger
-fires, A jumps, X picks up, Y swaps and Back shows the scores.
+fires, A jumps, X picks up (or gets in or out of a car), Y swaps and Back
+shows the scores.
 
 Maps place weapons with `weapon X Y Z [NAME]` lines. A line without a name
 gives a random weapon each time it fills. In a map scene, add one with Add
@@ -115,6 +116,32 @@ just server --weapons sniper --spawn-weapon none
 Random spawners pick from `--weapons`, and spawners for any other weapon
 stay empty. Players spawn holding `--spawn-weapon`, which defaults to the
 first of `--weapons`. The web admin can change the weapons for a new round.
+
+## Vehicles
+
+Cars sit at spawners on the arena and ramps maps (`maps/garage.map` is a
+long empty room with one, for the bots). Walk up to one and press E (X on a
+gamepad) to get in. If a weapon is nearer, E takes the weapon instead. The
+first one in drives, and anyone else who gets in rides along. There's no
+limit. W drives, S brakes and then reverses, A and D steer, and the mouse
+turns the camera around the car. On a gamepad the right trigger drives, the
+left trigger reverses and the left stick steers. E gets you out beside the
+car. When the driver gets out, the next one in takes the wheel.
+
+A car is grey until someone drives it, then takes the driver's colour. Cars
+fly off ramps, land on their wheels or roll onto their roof, where they
+stay. Nobody can shoot from
+inside a car, and nobody inside can be shot. Shots hit the car instead,
+which has 500 health. Hitting a wall faster than 10 m/s (36 km/h) damages
+it too. When a car runs out of health it explodes, killing everyone inside,
+and comes back at its spawner 15 s later. A car going 6 m/s (about 22
+km/h) or faster kills anyone on foot it hits, which the kill feed shows as
+roadkill. Slower cars pass through people.
+
+Maps place cars with `vehicle X Y Z YAW [KIND]` lines, X Y Z being the
+ground under the car's centre. In a map scene, add one with Add Node >
+VehicleSpawner and turn it about Y to aim it; the editor draws the car's
+outline.
 
 ## Web admin
 

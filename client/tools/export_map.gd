@@ -14,12 +14,17 @@
 # - Every WeaponSpawner node (tools/weapon_spawner.gd; Add Node >
 #   WeaponSpawner) is a weapon spawner, for the weapon picked in its
 #   inspector, or a random one.
+# - Every VehicleSpawner node (tools/vehicle_spawner.gd; Add Node >
+#   VehicleSpawner) is a vehicle spawner, for the kind picked in its
+#   inspector. Its origin is the ground under the vehicle's centre, and the
+#   vehicle faces along its Y rotation.
 # - The play area is the X/Z extent of all boxes. The floor is y = 0.
 # - The map name is OUT's file name without the extension.
 extends SceneTree
 
 const P := preload("res://net/protocol.gd")
 const SpawnerScript := preload("res://tools/weapon_spawner.gd")
+const VehicleSpawnerScript := preload("res://tools/vehicle_spawner.gd")
 const DECIMALS := 0.001
 ## Rotations are written in radians to this step: 10 micrometres of error
 ## at 1 m from a box's centre.
@@ -40,8 +45,9 @@ func _initialize() -> void:
 	var boxes: Array[Dictionary] = []  # {aabb: AABB in the scene, size, centre, angles: (yaw, pitch, roll)}
 	var spawns: Array[Transform3D] = []
 	var weapons: Array[Dictionary] = []  # {pos: Vector3, name: String}, name "" for random
+	var vehicles: Array[Dictionary] = []  # {transform: Transform3D, name: String}
 	var errors: Array[String] = []
-	_collect(scene, boxes, spawns, weapons, errors)
+	_collect(scene, boxes, spawns, weapons, vehicles, errors)
 	scene.free()
 	if boxes.is_empty():
 		errors.append("no boxes")
@@ -75,6 +81,9 @@ func _initialize() -> void:
 	for w in weapons:
 		var line := "weapon %s" % _nums([w.pos.x, w.pos.y, w.pos.z])
 		lines.append(line if w.name.is_empty() else "%s %s" % [line, w.name])
+	for v in vehicles:
+		var t: Transform3D = v.transform
+		lines.append("vehicle %s %s" % [_nums([t.origin.x, t.origin.y, t.origin.z, t.basis.get_euler().y]), v.name])
 
 	var f := FileAccess.open(args[1], FileAccess.WRITE)
 	if f == null:
@@ -82,12 +91,12 @@ func _initialize() -> void:
 		return
 	f.store_string("\n".join(lines) + "\n")
 	f.close()
-	print("wrote %s: %d boxes (%d rotated), %d spawns, %d weapon spawners" % [
-		args[1], boxes.size(), rotated, spawns.size(), weapons.size()])
+	print("wrote %s: %d boxes (%d rotated), %d spawns, %d weapon spawners, %d vehicle spawners" % [
+		args[1], boxes.size(), rotated, spawns.size(), weapons.size(), vehicles.size()])
 	quit(0)
 
 
-func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transform3D], weapons: Array[Dictionary], errors: Array[String]) -> void:
+func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transform3D], weapons: Array[Dictionary], vehicles: Array[Dictionary], errors: Array[String]) -> void:
 	var size := Vector3.ZERO
 	if node is CSGBox3D:
 		size = node.size
@@ -116,13 +125,17 @@ func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transform3D], 
 		if node.weapon != P.WEAPON_NONE and not P.WEAPONS.has(node.weapon):
 			errors.append("%s: no weapon with ID %d" % [node.name, node.weapon])
 		weapons.append({"pos": _scene_transform(node).origin, "name": node.weapon_name()})
+	elif node.get_script() == VehicleSpawnerScript:
+		if node.kind_name().is_empty():
+			errors.append("%s: no vehicle kind %d" % [node.name, node.kind])
+		vehicles.append({"transform": _scene_transform(node), "name": node.kind_name()})
 	elif node is Marker3D and node.name.begins_with("Spawn"):
 		spawns.append(_scene_transform(node))
 	elif node is Marker3D and node.name.begins_with("Weapon"):
 		# Weapon spawners used to be markers named for their weapon.
 		errors.append("%s: a plain Marker3D isn't a weapon spawner; use a WeaponSpawner node" % node.name)
 	for child in node.get_children():
-		_collect(child, boxes, spawns, weapons, errors)
+		_collect(child, boxes, spawns, weapons, vehicles, errors)
 
 
 ## The node's transform relative to the scene root. The scene isn't in the

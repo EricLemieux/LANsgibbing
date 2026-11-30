@@ -39,6 +39,9 @@ var spawns: Array[Dictionary] = []  # {pos: Vector3, yaw: float}
 ## Weapon spawners, in map order: {pos: Vector3, weapon: int}. `weapon` is
 ## P.WEAPON_NONE for one that picks at random.
 var weapons: Array[Dictionary] = []
+## Vehicle spawners, in map order: {pos: Vector3, yaw: float, kind: int}.
+## `pos` is the ground under the vehicle's centre.
+var vehicles: Array[Dictionary] = []
 ## Empty if the text parsed.
 var error := ""
 
@@ -60,11 +63,16 @@ static func parse(text: String):
 			saw_magic = true
 			continue
 		var words := line.split(" ", false)
-		# `weapon X Y Z NAME`: the name isn't a number.
+		# `weapon X Y Z NAME` and `vehicle X Y Z YAW KIND`: the names aren't
+		# numbers.
 		var weapon_name := ""
 		if words[0] == "weapon" and words.size() == 5:
 			weapon_name = words[4]
 			words = words.slice(0, 4)
+		var vehicle_name := "car"
+		if words[0] == "vehicle" and words.size() == 6:
+			vehicle_name = words[5]
+			words = words.slice(0, 5)
 		var nums := []
 		if words[0] != "name":
 			for w in words.slice(1):
@@ -105,6 +113,15 @@ static func parse(text: String):
 					m.error = "line %d: unknown weapon %s" % [i + 1, weapon_name]
 					return m
 				m.weapons.append({"pos": Vector3(nums[0], nums[1], nums[2]), "weapon": id})
+			"vehicle":
+				if nums.size() != 4:
+					m.error = "line %d: vehicle takes 4 numbers and an optional vehicle name" % (i + 1)
+					return m
+				var kind := P.vehicle_kind(vehicle_name)
+				if kind < 0:
+					m.error = "line %d: unknown vehicle %s" % [i + 1, vehicle_name]
+					return m
+				m.vehicles.append({"pos": Vector3(nums[0], nums[1], nums[2]), "yaw": nums[3], "kind": kind})
 			_:
 				m.error = "line %d: unknown keyword %s" % [i + 1, words[0]]
 				return m

@@ -1,7 +1,7 @@
 ## Wire format. Mirrors protocol/PROTOCOL.md and server/src/protocol.rs; keep
 ## all three in sync.
 
-const PROTOCOL_VERSION := 9
+const PROTOCOL_VERSION := 10
 const TICK_RATE := 30
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
@@ -25,15 +25,24 @@ const WEAPON_RANGE := 100.0
 const PICKUP_RADIUS := 1.5
 const WEAPON_RESPAWN_TICKS := 300
 const RESPAWN_TICKS := 90
+## Vehicles; see protocol.rs. Players get in from VEHICLE_REACH of one, and
+## one going ROADKILL_SPEED (m/s) kills anyone on foot it touches.
+const VEHICLE_REACH := 1.5
+const ROADKILL_SPEED := 6.0
+const VEHICLE_RESPAWN_TICKS := 450
+## A vehicle's colour until someone drives it.
+const VEHICLE_COLOUR := 0x808080
 
 const BTN_JUMP := 1 << 0
 const BTN_FIRE := 1 << 1
-const BTN_PICKUP := 1 << 2
+## Picks up a weapon, or gets into or out of a vehicle.
+const BTN_INTERACT := 1 << 2
 const BTN_SWAP := 1 << 3
 const FLAG_ALIVE := 1 << 0
 ## The player has their second weapon slot in hand.
 const FLAG_SECOND_SLOT := 1 << 1
 const NO_PLAYER := 0xff
+const NO_VEHICLE := 0xff
 const PHASE_PLAYING := 1
 const PHASE_INTERMISSION := 2
 const DEFAULT_PORT := 7777
@@ -55,6 +64,7 @@ const ID_SCOREBOARD := 0x0a
 const ID_MATCH_STATE := 0x0b
 const ID_PLAYER_COLOUR := 0x0c
 const ID_PICKUPS := 0x0d
+const ID_VEHICLE_DESTROYED := 0x0e
 const ID_INPUT := 0x10
 const ID_SNAPSHOT := 0x20
 
@@ -72,6 +82,25 @@ const WEAPONS := {
 	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 60},
 }
 
+## Vehicle kinds as on the wire, and their stats; see protocol.rs. `boxes`
+## are [centre, half size] in the vehicle's frame, which has its origin at
+## the centre of mass and -Z forward: the body, then the cabin. Shots hit
+## them, and the client draws them. `wheels` are wheel centres at rest.
+const VEHICLE_CAR := 1
+const VEHICLES := {
+	VEHICLE_CAR: {
+		"name": "car", "health": 500,
+		"boxes": [[Vector3(0, 0, 0), Vector3(1.0, 0.45, 2.1)], [Vector3(0, 0.725, 0.2), Vector3(0.85, 0.275, 1.1)]],
+		"wheels": [Vector3(-0.85, -0.4, -1.35), Vector3(0.85, -0.4, -1.35), Vector3(-0.85, -0.4, 1.35), Vector3(0.85, -0.4, 1.35)],
+		"wheel_radius": 0.35, "ride_height": 0.75,
+	},
+}
+
+## What killed a player, in Killed.
+const KILL_SHOT := 0
+const KILL_ROADKILL := 1
+const KILL_EXPLOSION := 2
+
 ## Colours are 0xRRGGBB ints. NO_COLOUR in Hello means "no choice": the
 ## server uses the colour saved for the name, or a default.
 const NO_COLOUR := 0xffffffff
@@ -85,7 +114,8 @@ const REJECT_KICKED := 6
 const REJECT_BANNED := 7
 
 const SNAPSHOT_HEADER_BYTES := 10
-const SNAPSHOT_ENTITY_BYTES := 31
+const SNAPSHOT_ENTITY_BYTES := 33
+const SNAPSHOT_VEHICLE_BYTES := 36
 
 
 static func reject_text(reason: int) -> String:
@@ -106,6 +136,26 @@ static func weapon_id(weapon_name: String) -> int:
 		if WEAPONS[id].name == weapon_name:
 			return id
 	return -1
+
+
+## A vehicle kind from its name, or -1 if there's no such vehicle.
+static func vehicle_kind(kind_name: String) -> int:
+	for kind in VEHICLES:
+		if VEHICLES[kind].name == kind_name:
+			return kind
+	return -1
+
+
+## Distance from `p` to the nearest point of the boxes of a vehicle of
+## `kind` at `pos` turned by `rot`, 0 inside. Mirrors vehicle::distance on
+## the server.
+static func vehicle_distance(kind: int, pos: Vector3, rot: Quaternion, p: Vector3) -> float:
+	var local := rot.inverse() * (p - pos)
+	var best := INF
+	for b in VEHICLES[kind].boxes:
+		var out: Vector3 = ((local - b[0]).abs() - b[1]).max(Vector3.ZERO)
+		best = minf(best, out.length())
+	return best
 
 
 static func encode_hello(version: int, player_name: String, colour: int = NO_COLOUR) -> PackedByteArray:
@@ -177,7 +227,7 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				return {}
 			msg.player_id = b.get_u8()
 		ID_SHOT_FIRED:
-			if n != 29:
+			if n != 30:
 				return {}
 			msg.shooter = b.get_u8()
 			msg.origin = _get_vec3(b)
@@ -188,11 +238,21 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			msg.weapon = b.get_u8()
 			if not WEAPONS.has(msg.weapon):
 				return {}
+			var vehicle := b.get_u8()
+			msg.vehicle = -1 if vehicle == NO_VEHICLE else vehicle
 		ID_KILLED:
-			if n != 3:
+			if n != 4:
 				return {}
 			msg.killer = b.get_u8()
 			msg.victim = b.get_u8()
+			msg.cause = b.get_u8()
+			if msg.cause > KILL_EXPLOSION:
+				return {}
+		ID_VEHICLE_DESTROYED:
+			if n != 14:
+				return {}
+			msg.vehicle = b.get_u8()
+			msg.pos = _get_vec3(b)
 		ID_MAP_DATA:
 			var map_name = _get_str(b)
 			var mode = _get_str(b)
@@ -252,7 +312,8 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			msg.tick = b.get_u32()
 			msg.last_input_seq = b.get_u32()
 			var count := b.get_u8()
-			if n != SNAPSHOT_HEADER_BYTES + count * SNAPSHOT_ENTITY_BYTES:
+			var players_end := SNAPSHOT_HEADER_BYTES + count * SNAPSHOT_ENTITY_BYTES
+			if n < players_end + 1:
 				return {}
 			var entities := []
 			for i in count:
@@ -273,8 +334,30 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 						return {}
 				# The weapon in hand.
 				e.weapon = e.weapons[e.active_slot]
+				var vehicle := b.get_u8()
+				e.vehicle = -1 if vehicle == NO_VEHICLE else vehicle
+				e.seat = b.get_u8()
 				entities.append(e)
 			msg.entities = entities
+			var vehicle_count := b.get_u8()
+			if n != players_end + 1 + vehicle_count * SNAPSHOT_VEHICLE_BYTES:
+				return {}
+			var vehicles := []
+			for i in vehicle_count:
+				var v := {}
+				v.id = b.get_u8()
+				v.kind = b.get_u8()
+				if not VEHICLES.has(v.kind):
+					return {}
+				v.pos = _get_vec3(b)
+				var x := b.get_float()
+				var y := b.get_float()
+				var z := b.get_float()
+				v.rot = Quaternion(x, y, z, b.get_float())
+				v.health = b.get_u16()
+				v.colour = b.get_u32()
+				vehicles.append(v)
+			msg.vehicles = vehicles
 		_:
 			return {}
 	return msg

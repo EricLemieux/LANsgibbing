@@ -1,6 +1,7 @@
 [gd_scene format=3]
 
 [ext_resource type="Script" uid="uid://dce84yvsfinft" path="res://tools/weapon_spawner.gd" id="1_quf0d"]
+[ext_resource type="Script" uid="uid://dleysx7hissa3" path="res://tools/vehicle_spawner.gd" id="2_veh"]
 
 [node name="Arena" type="Node3D" unique_id=1872188898]
 
@@ -132,3 +133,13 @@ script = ExtResource("1_quf0d")
 [node name="Weapon2" type="Marker3D" parent="Weapons" unique_id=1936330628]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -6)
 script = ExtResource("1_quf0d")
+
+[node name="Vehicles" type="Node3D" parent="." unique_id=795425564]
+
+[node name="CarWest" type="Marker3D" parent="Vehicles" unique_id=423946139]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15, 0, 6)
+script = ExtResource("2_veh")
+
+[node name="CarEast" type="Marker3D" parent="Vehicles" unique_id=947876999]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 15, 0, -6)
+script = ExtResource("2_veh")

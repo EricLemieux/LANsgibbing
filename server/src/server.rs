@@ -240,6 +240,7 @@ impl Server {
         self.game.add_player(player_id, name.clone());
         self.conns.insert(peer, Conn::Joined { player_id });
         self.colours.insert(player_id, (colour.unwrap_or(DEFAULT_COLOURS[player_id as usize]), colour.is_some()));
+        self.game.world.set_colour(player_id, self.colour(player_id));
         if let Some(persist) = &self.persist {
             persist.send(Job::Join { slot: player_id, name: name.clone(), mode: self.game.mode_name().into(), colour });
         }
@@ -334,10 +335,15 @@ impl Server {
         let mut pickups_changed = false;
         for event in self.game.drain_events() {
             let msg = match event {
-                MatchEvent::World(GameEvent::Shot { shooter, weapon, origin, end, hit, headshot }) => {
-                    ServerMsg::ShotFired { shooter, origin, end, hit, headshot, weapon }
+                MatchEvent::World(GameEvent::Shot { shooter, weapon, origin, end, hit, headshot, vehicle }) => {
+                    ServerMsg::ShotFired { shooter, origin, end, hit, headshot, weapon, vehicle }
                 }
-                MatchEvent::World(GameEvent::Killed { killer, victim }) => ServerMsg::Killed { killer, victim },
+                MatchEvent::World(GameEvent::Killed { killer, victim, cause }) => {
+                    ServerMsg::Killed { killer, victim, cause }
+                }
+                MatchEvent::World(GameEvent::VehicleDestroyed { vehicle, pos }) => {
+                    ServerMsg::VehicleDestroyed { vehicle, pos }
+                }
                 MatchEvent::World(GameEvent::Spawned { player, pos, yaw }) => {
                     ServerMsg::Spawned { player_id: player, pos, yaw }
                 }
@@ -380,10 +386,13 @@ impl Server {
         }
 
         let entities = self.game.world.snapshot();
+        let vehicles = self.game.world.vehicle_states();
         let tick = self.game.world.tick;
         for (peer, player_id) in self.joined().collect::<Vec<_>>() {
             let last_input_seq = self.game.world.player(player_id).map_or(0, |p| p.last_input_seq);
-            self.send(peer, &ServerMsg::Snapshot { tick, last_input_seq, entities: entities.clone() });
+            let snapshot =
+                ServerMsg::Snapshot { tick, last_input_seq, entities: entities.clone(), vehicles: vehicles.clone() };
+            self.send(peer, &snapshot);
         }
         if tick % ADMIN_STATUS_TICKS == 0 {
             self.publish_admin_status();
@@ -626,6 +635,7 @@ impl Server {
         }
         for (player_id, colour) in recoloured {
             self.colours.insert(player_id, (colour, false));
+            self.game.world.set_colour(player_id, colour);
             let msg = ServerMsg::PlayerColour { player_id, colour };
             for peer in self.joined_peers().collect::<Vec<_>>() {
                 self.send(peer, &msg);

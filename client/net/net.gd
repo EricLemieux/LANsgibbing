@@ -12,10 +12,15 @@ signal player_joined(player_id: int, player_name: String, colour: int)
 ## saved for their name.
 signal player_colour(player_id: int, colour: int)
 signal player_left(player_id: int)
-signal snapshot_received(tick: int, last_input_seq: int, entities: Array)
-## `hit` is the victim's player ID, or -1 for a miss.
-signal shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int)
-signal killed(killer: int, victim: int)
+## `vehicles` are the ones not destroyed: [{id, kind, pos, rot, health, colour}].
+signal snapshot_received(tick: int, last_input_seq: int, entities: Array, vehicles: Array)
+## `hit` is the victim's player ID, or -1 for a miss. `vehicle` is the
+## vehicle it hit instead, or -1.
+signal shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int, vehicle: int)
+## `cause` is P.KILL_SHOT, P.KILL_ROADKILL or P.KILL_EXPLOSION.
+signal killed(killer: int, victim: int, cause: int)
+## A vehicle blew up at `pos`. It's gone from snapshots until it respawns.
+signal vehicle_destroyed(vehicle: int, pos: Vector3)
 ## `map` is a net/map.gd instance, already parsed and hash-checked. Comes
 ## again when an admin starts a round on another map.
 signal map_loaded(map, mode: String)
@@ -132,9 +137,11 @@ func _on_packet(data: PackedByteArray) -> void:
 		P.ID_PLAYER_LEFT:
 			player_left.emit(msg.player_id)
 		P.ID_SHOT_FIRED:
-			shot_fired.emit(msg.shooter, msg.origin, msg.end, msg.hit, msg.headshot, msg.weapon)
+			shot_fired.emit(msg.shooter, msg.origin, msg.end, msg.hit, msg.headshot, msg.weapon, msg.vehicle)
 		P.ID_KILLED:
-			killed.emit(msg.killer, msg.victim)
+			killed.emit(msg.killer, msg.victim, msg.cause)
+		P.ID_VEHICLE_DESTROYED:
+			vehicle_destroyed.emit(msg.vehicle, msg.pos)
 		P.ID_MAP_DATA:
 			_on_map_data(msg)
 		P.ID_SPAWNED:
@@ -150,7 +157,7 @@ func _on_packet(data: PackedByteArray) -> void:
 			pickups.emit(msg.weapons)
 		P.ID_SNAPSHOT:
 			if map != null:
-				snapshot_received.emit(msg.tick, msg.last_input_seq, msg.entities)
+				snapshot_received.emit(msg.tick, msg.last_input_seq, msg.entities, msg.vehicles)
 
 
 func _on_map_data(msg: Dictionary) -> void:

@@ -1,5 +1,5 @@
-//! Map data: boxes, play-area bounds, spawn points and weapon spawners,
-//! parsed from the text format in PROTOCOL.md. The client parses the same text, so collision code
+//! Map data: boxes, play-area bounds, spawn points, and weapon and vehicle
+//! spawners, parsed from the text format in PROTOCOL.md. The client parses the same text, so collision code
 //! here and in client/net/map.gd must agree.
 //!
 //! Collision treats the player as the point `pos` between their feet. Each
@@ -9,7 +9,7 @@
 //! box it's a convex shape with up to 15 pairs of faces (see `Obb::new`),
 //! which costs more to test, so only rotated boxes go that way.
 
-use crate::protocol::{Weapon, PLAYER_HEIGHT, PLAYER_HALF_WIDTH, STEP_HEIGHT, WALKABLE_NORMAL_Y};
+use crate::protocol::{VehicleKind, Weapon, PLAYER_HEIGHT, PLAYER_HALF_WIDTH, STEP_HEIGHT, WALKABLE_NORMAL_Y};
 
 pub type Vec3 = [f32; 3];
 
@@ -18,6 +18,8 @@ pub const MAX_MAP_BYTES: usize = 64 * 1024;
 pub const MAX_BOXES: usize = 2048;
 pub const MAX_SPAWNS: usize = 64;
 pub const MAX_WEAPON_SPAWNERS: usize = 64;
+/// Few enough that every vehicle fits in a snapshot with every player.
+pub const MAX_VEHICLE_SPAWNERS: usize = 16;
 const MAGIC: &str = "lan-fps-map 1";
 /// Slack for touching surfaces, so landing exactly on a box top or sliding
 /// along a wall never counts as overlapping it.
@@ -70,6 +72,15 @@ pub struct WeaponSpawner {
     pub weapon: Option<Weapon>,
 }
 
+/// Where a vehicle appears: `pos` is the ground under its centre, and it
+/// faces `yaw`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VehicleSpawner {
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub kind: VehicleKind,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Map {
     pub name: String,
@@ -82,6 +93,7 @@ pub struct Map {
     pub obbs: Vec<Obb>,
     pub spawns: Vec<Spawn>,
     pub weapons: Vec<WeaponSpawner>,
+    pub vehicles: Vec<VehicleSpawner>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +143,7 @@ impl Map {
         let mut obbs = Vec::new();
         let mut spawns = Vec::new();
         let mut weapons = Vec::new();
+        let mut vehicles = Vec::new();
         for (n, line) in lines.filter(|(_, l)| !l.is_empty()) {
             let mut words = line.split_whitespace();
             let keyword = words.next().unwrap();
@@ -198,6 +211,18 @@ impl Map {
                     }
                     weapons.push((n, WeaponSpawner { pos: [v[0], v[1], v[2]], weapon }));
                 }
+                "vehicle" => {
+                    let (coords, name) = match rest[..] {
+                        [.., name] if rest.len() == 5 => (&rest[..4], name),
+                        _ => (&rest[..], "car"),
+                    };
+                    let v = expect(nums(coords)?, 4)?;
+                    let kind = VehicleKind::from_name(name).ok_or_else(|| err(n, format!("unknown vehicle {name:?}")))?;
+                    if vehicles.len() == MAX_VEHICLE_SPAWNERS {
+                        return Err(err(n, format!("more than {MAX_VEHICLE_SPAWNERS} vehicle spawners")));
+                    }
+                    vehicles.push((n, VehicleSpawner { pos: [v[0], v[1], v[2]], yaw: v[3], kind }));
+                }
                 other => return Err(err(n, format!("unknown keyword {other:?}"))),
             }
         }
@@ -207,22 +232,91 @@ impl Map {
         if spawns.is_empty() {
             return Err(err(0, "no spawn points".into()));
         }
-        let map = Map { name, source: source.to_string(), bounds, boxes, obbs, spawns: Vec::new(), weapons: Vec::new() };
+        let map = Map {
+            name,
+            source: source.to_string(),
+            bounds,
+            boxes,
+            obbs,
+            spawns: Vec::new(),
+            weapons: Vec::new(),
+            vehicles: Vec::new(),
+        };
         // A player has to be able to stand at both.
         let points = spawns.iter().map(|(n, s)| (*n, s.pos, "spawn"));
         for (n, pos, what) in points.chain(weapons.iter().map(|(n, w)| (*n, w.pos, "weapon spawner"))) {
             if pos[1] < 0.0 || map.clamp_to_bounds(pos) != pos {
                 return Err(err(n, format!("{what} is outside the bounds")));
             }
-            if map.boxes.iter().any(|b| overlaps(&player_box(pos), b)) || map.obbs.iter().any(|o| o.contains(pos)) {
+            if !map.player_fits(pos) {
                 return Err(err(n, format!("{what} overlaps a box")));
+            }
+        }
+        for (n, v) in &vehicles {
+            if v.pos[1] < 0.0 {
+                return Err(err(*n, "vehicle spawner is below the floor".into()));
+            }
+            match map.vehicle_fits(v) {
+                Ok(()) => {}
+                Err(why) => return Err(err(*n, format!("vehicle spawner {why}"))),
             }
         }
         Ok(Map {
             spawns: spawns.into_iter().map(|(_, s)| s).collect(),
             weapons: weapons.into_iter().map(|(_, w)| w).collect(),
+            vehicles: vehicles.into_iter().map(|(_, v)| v).collect(),
             ..map
         })
+    }
+
+    /// True if a player standing at `pos` is inside the bounds and clear of
+    /// every box.
+    pub fn player_fits(&self, pos: Vec3) -> bool {
+        pos[1] >= 0.0
+            && self.clamp_to_bounds(pos) == pos
+            && !self.boxes.iter().any(|b| overlaps(&player_box(pos), b))
+            && !self.obbs.iter().any(|o| o.contains(pos))
+    }
+
+    /// Checks that a vehicle at rest at its spawner stays in bounds and clear
+    /// of boxes, going by the corners and centre of each of its boxes.
+    fn vehicle_fits(&self, v: &VehicleSpawner) -> Result<(), &'static str> {
+        let stats = v.kind.stats();
+        let (sin, cos) = v.yaw.sin_cos();
+        let [x0, z0, x1, z1] = self.bounds;
+        for b in stats.boxes {
+            for corner in 0..9 {
+                let mut p = b.centre;
+                if corner < 8 {
+                    for (i, c) in p.iter_mut().enumerate() {
+                        *c += if corner >> i & 1 == 0 { -b.half[i] } else { b.half[i] };
+                    }
+                }
+                // Turned by yaw about Y, as a box's axes are in the map format.
+                let world = [
+                    v.pos[0] + cos * p[0] + sin * p[2],
+                    v.pos[1] + stats.ride_height + p[1],
+                    v.pos[2] - sin * p[0] + cos * p[2],
+                ];
+                if world[0] < x0 || world[0] > x1 || world[2] < z0 || world[2] > z1 {
+                    return Err("is too close to the edge of the bounds");
+                }
+                if self.solid_at(world) {
+                    return Err("overlaps a box");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// True if `p` is inside some box, by more than COLLISION_EPS.
+    pub fn solid_at(&self, p: Vec3) -> bool {
+        let inside = |x: f32, lo: f32, hi: f32| x > lo + COLLISION_EPS && x < hi - COLLISION_EPS;
+        self.boxes.iter().any(|b| (0..3).all(|i| inside(p[i], b.min[i], b.max[i])))
+            || self.obbs.iter().any(|o| {
+                let d = sub(p, o.centre);
+                (0..3).all(|i| inside(dot(d, o.axes[i]), -o.half[i], o.half[i]))
+            })
     }
 
     /// Clamps a player position so their collision box stays in bounds.
@@ -496,7 +590,7 @@ impl Obb {
     }
 
     /// Distance along a unit ray to the box, in the box's own frame.
-    fn ray(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+    pub(crate) fn ray(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
         let local = |v: Vec3| [dot(v, self.axes[0]), dot(v, self.axes[1]), dot(v, self.axes[2])];
         let h = self.half;
         ray_aabb(local(sub(origin, self.centre)), local(dir), &Aabb { min: [-h[0], -h[1], -h[2]], max: h })
@@ -649,7 +743,7 @@ pub(crate) fn len(a: Vec3) -> f32 {
     dot(a, a).sqrt()
 }
 
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
+pub(crate) fn cross(a: Vec3, b: Vec3) -> Vec3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
@@ -668,6 +762,7 @@ spawn 10 0 0 1.5708
 spawn -10 0 0 -1.5708
 weapon 0 2 0 sniper # on the cube
 weapon 5 0 5
+vehicle -8 0 8 0.5   # a car, the default
 ";
 
     #[test]
@@ -683,6 +778,7 @@ weapon 5 0 5
                 WeaponSpawner { pos: [5.0, 0.0, 5.0], weapon: None },
             ]
         );
+        assert_eq!(m.vehicles, vec![VehicleSpawner { pos: [-8.0, 0.0, 8.0], yaw: 0.5, kind: VehicleKind::Car }]);
     }
 
     #[test]
@@ -702,6 +798,10 @@ weapon 5 0 5
             ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nweapon 1 0\n", "takes 3 numbers"),
             ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nweapon 11 0 1\n", "weapon spawner is outside"),
             ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nbox 0 0 0 2 2 2\nweapon 1 0 1 rifle\n", "weapon spawner overlaps"),
+            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 2 0 2 0 tank\n", "unknown vehicle \"tank\""),
+            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 2 0 2\n", "takes 4 numbers"),
+            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 5 0 1 0\n", "edge of the bounds"),
+            ("lan-fps-map 1\nname x\nbounds 0 0 10 10\nspawn 1 0 1 0\nbox 3 0 3 7 2 7\nvehicle 5 0 7.5 0 car\n", "vehicle spawner overlaps"),
         ];
         for (src, want) in cases {
             let e = Map::parse(src).unwrap_err();

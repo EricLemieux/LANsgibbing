@@ -1,7 +1,9 @@
 ## Movement and weapon rules from PROTOCOL.md, mirrored from `step_player`
 ## in server/src/sim.rs. Client prediction runs it, so any drift from the
-## server shows up as corrections. Keep the two in sync. Picking up weapons
-## isn't here: the server decides that, and snapshots bring the result.
+## server shows up as corrections. Keep the two in sync. Interacting isn't
+## here: the server decides who picks up what and who gets in or out of a
+## vehicle, and snapshots bring the result. Nor is driving: only the server
+## simulates vehicles.
 
 const P := preload("res://net/protocol.gd")
 const DT := 1.0 / P.TICK_RATE
@@ -18,6 +20,8 @@ class State:
 	var cooldowns: Array[int] = [0, 0]
 	## Buttons held on the previous input, to tell presses from holds.
 	var prev_buttons := 0
+	## The vehicle they're in, or -1 on foot.
+	var vehicle := -1
 
 	func copy() -> State:
 		var s := State.new()
@@ -28,6 +32,7 @@ class State:
 		s.active_slot = active_slot
 		s.cooldowns = cooldowns.duplicate()
 		s.prev_buttons = prev_buttons
+		s.vehicle = vehicle
 		return s
 
 	## The weapon in hand, or P.WEAPON_NONE.
@@ -41,7 +46,8 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 		s.cooldowns[i] = maxi(s.cooldowns[i] - 1, 0)
 	var pressed := buttons & ~s.prev_buttons
 	s.prev_buttons = buttons
-	if not s.alive:
+	# Inside a vehicle nobody walks or shoots.
+	if not s.alive or s.vehicle >= 0:
 		return P.WEAPON_NONE
 	# Standing on something, or just bumped a ceiling, after the last input.
 	var resting := s.vel_y == 0.0

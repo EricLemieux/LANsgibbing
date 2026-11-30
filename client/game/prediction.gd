@@ -3,7 +3,9 @@ extends RefCounted
 ## right away and kept until the server acks it. When a snapshot arrives, the
 ## state restarts from the server's copy and the unacked inputs are replayed
 ## on top of it. Weapons are predicted the same way, so swaps and shots
-## happen as you press, but pickups wait for the server.
+## happen as you press, but pickups wait for the server. So does getting
+## into or out of a vehicle, and a player inside one isn't predicted at all:
+## the vehicle's snapshots place them.
 
 const Movement := preload("res://net/movement.gd")
 ## Inputs normally clear within a round trip. This only bounds memory if the
@@ -16,7 +18,8 @@ var state := Movement.State.new()
 ## physics interpolation fraction.
 var prev_state := Movement.State.new()
 ## How far the prediction for the newest acked input was from the server, in
-## metres. Zero while the GDScript and Rust movement code agree.
+## metres. Zero while the GDScript and Rust movement code agree. Inputs where
+## either side had the player in a vehicle don't count.
 var last_error := 0.0
 var max_error := 0.0
 var mispredictions := 0
@@ -43,7 +46,7 @@ func reset(e: Dictionary) -> void:
 func apply(seq: int, move: Vector2, yaw: float, buttons: int) -> int:
 	prev_state = state.copy()
 	var fired := Movement.step(state, move, yaw, buttons, map)
-	_pending.append({"seq": seq, "move": move, "yaw": yaw, "buttons": buttons, "pos": state.pos})
+	_pending.append({"seq": seq, "move": move, "yaw": yaw, "buttons": buttons, "pos": state.pos, "on_foot": state.vehicle < 0})
 	if _pending.size() > MAX_PENDING:
 		_pending.pop_front()
 	return fired
@@ -54,16 +57,19 @@ func reconcile(e: Dictionary, ack: int) -> void:
 		var done: Dictionary = _pending.pop_front()
 		if done.seq == ack:
 			_acked_buttons = done.buttons
-			last_error = e.pos.distance_to(done.pos)
-			max_error = maxf(max_error, last_error)
-			if last_error > 0.001:
-				mispredictions += 1
+			# Getting in or out moves the player in a way we don't predict.
+			if done.on_foot and e.vehicle < 0:
+				last_error = e.pos.distance_to(done.pos)
+				max_error = maxf(max_error, last_error)
+				if last_error > 0.001:
+					mispredictions += 1
 
 	var s := _from_snapshot(e)
 	s.prev_buttons = _acked_buttons
 	for input in _pending:
 		Movement.step(s, input.move, input.yaw, input.buttons, map)
 		input.pos = s.pos
+		input.on_foot = s.vehicle < 0
 	# Shift the previous frame by the same correction so the render lerp
 	# doesn't stretch across it.
 	prev_state.pos += s.pos - state.pos
@@ -83,4 +89,5 @@ static func _from_snapshot(e: Dictionary) -> Movement.State:
 	s.weapons.assign(e.weapons)
 	s.active_slot = e.active_slot
 	s.cooldowns.assign(e.cooldowns)
+	s.vehicle = e.vehicle
 	return s

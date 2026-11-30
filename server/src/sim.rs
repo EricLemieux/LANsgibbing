@@ -6,10 +6,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::map::{add, dot, len, ray_aabb, scale, sub, Aabb, Map, Spawn, Vec3};
 use crate::protocol::{
-    EntityState, Input, Weapon, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_FIRE, BTN_JUMP, BTN_PICKUP,
-    BTN_SWAP, EYE_HEIGHT, GRAVITY, HEAD_RADIUS, JUMP_SPEED, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS,
-    MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT, RESPAWN_TICKS, TICK_RATE, WEAPON_RANGE, WEAPON_RESPAWN_TICKS,
+    EntityState, Input, KillCause, VehicleState, Weapon, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_FIRE,
+    BTN_INTERACT, BTN_JUMP, BTN_SWAP, DEFAULT_COLOURS, EYE_HEIGHT, GRAVITY, HEAD_RADIUS, JUMP_SPEED, MAX_HEALTH,
+    MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HALF_WIDTH, PLAYER_HEIGHT,
+    RESPAWN_TICKS, ROADKILL_SPEED, TICK_RATE, VEHICLE_COLOUR, VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RANGE,
+    WEAPON_RESPAWN_TICKS,
 };
+use crate::vehicle::{self, rotate, slerp, Controls, Quat, Vehicle};
 
 const MAX_QUEUED_INPUTS: usize = 4;
 /// Between two recorded ticks, a move this long is a respawn, so lag
@@ -17,6 +20,13 @@ const MAX_QUEUED_INPUTS: usize = 4;
 /// TELEPORT_DISTANCE in the client's interpolation.
 const TELEPORT_DISTANCE: f32 = 3.0;
 const DT: f32 = 1.0 / TICK_RATE as f32;
+/// A vehicle that hits the map faster than this (m/s, along the contact
+/// normal) takes CRASH_DAMAGE for every m/s over it.
+const CRASH_SPEED: f32 = 10.0;
+const CRASH_DAMAGE: f32 = 25.0;
+/// Getting out, a player lands this far clear of the vehicle's sides, front
+/// or back.
+const EXIT_GAP: f32 = 0.3;
 
 /// Which weapons a game uses. Random weapon spawners pick from `available`,
 /// and spawners for any other weapon stay empty.
@@ -54,6 +64,11 @@ pub struct Player {
     last_queued_seq: u32,
     /// Newest input seq that has been simulated; 0 before the first.
     pub last_input_seq: u32,
+    /// The vehicle they're in, by spawner index. Inside, their position
+    /// follows its centre, and they can't walk, shoot or be shot.
+    pub vehicle: Option<usize>,
+    /// Their model colour. A vehicle takes it from whoever starts driving.
+    pub colour: u32,
 }
 
 impl Player {
@@ -74,6 +89,8 @@ impl Player {
             queue: VecDeque::new(),
             last_queued_seq: 0,
             last_input_seq: 0,
+            vehicle: None,
+            colour: VEHICLE_COLOUR,
         }
     }
 
@@ -85,20 +102,61 @@ impl Player {
 #[derive(Debug, Clone, PartialEq)]
 pub enum GameEvent {
     /// `headshot` is true when `hit` is set and the ray met the head first.
-    Shot { shooter: u8, weapon: Weapon, origin: Vec3, end: Vec3, hit: Option<u8>, headshot: bool },
-    Killed { killer: u8, victim: u8 },
+    /// `vehicle` is set when the shot hit a vehicle instead.
+    Shot { shooter: u8, weapon: Weapon, origin: Vec3, end: Vec3, hit: Option<u8>, headshot: bool, vehicle: Option<u8> },
+    Killed { killer: u8, victim: u8, cause: KillCause },
     /// A player appeared at a spawn point, on joining or respawning.
     Spawned { player: u8, pos: Vec3, yaw: f32 },
     /// Some weapon spawner was emptied or refilled; see `World::pickups`.
     Pickups,
+    /// A vehicle blew up at `pos`, killing everyone inside.
+    VehicleDestroyed { vehicle: u8, pos: Vec3 },
 }
 
 /// What a player's input did besides moving them.
 #[derive(Debug, Default)]
 struct Action {
     fired: Option<Weapon>,
-    /// Pickup was pressed.
-    pickup: bool,
+    /// Interact was pressed.
+    interact: bool,
+}
+
+/// One vehicle spawner's vehicle, and what every kind of vehicle has.
+struct VehicleSlot {
+    model: Box<dyn Vehicle>,
+    /// False from blowing up until it respawns at `respawn_tick`.
+    alive: bool,
+    respawn_tick: u32,
+    health: u16,
+    /// Who's inside, in seat order. The first drives.
+    occupants: Vec<u8>,
+    /// From the driver's last simulated input.
+    controls: Controls,
+    /// Whoever drove it last, even if they've got out since. They get the
+    /// kill if it runs someone over or crashes with nobody at the wheel.
+    last_driver: Option<u8>,
+    /// Who brought its health to 0, if anyone did, on the tick it happened.
+    wrecked_by: Option<u8>,
+    colour: u32,
+}
+
+impl VehicleSlot {
+    fn driver(&self) -> Option<u8> {
+        self.occupants.first().copied()
+    }
+
+    /// Who's to blame for whatever it does now.
+    fn blame(&self) -> Option<u8> {
+        self.driver().or(self.last_driver)
+    }
+}
+
+/// What a shot hit first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Target {
+    /// A player, and whether in the head.
+    Player(u8, bool),
+    Vehicle(usize),
 }
 
 /// One weapon spawner's state.
@@ -118,10 +176,12 @@ struct Pose {
     alive: bool,
 }
 
-/// Everyone's pose at the end of one tick.
+/// Everyone's pose at the end of one tick, and every vehicle's (None while
+/// it's destroyed).
 struct Frame {
     tick: u32,
     poses: [Option<Pose>; MAX_PLAYERS],
+    vehicles: Vec<Option<(Vec3, Quat)>>,
 }
 
 pub struct World {
@@ -136,6 +196,8 @@ pub struct World {
     rules: WeaponRules,
     /// One per map weapon spawner, in map order.
     pickups: Vec<Pickup>,
+    /// One per map vehicle spawner, in map order.
+    vehicles: Vec<VehicleSlot>,
     /// splitmix64 state, for random weapon spawners.
     rng: u64,
 }
@@ -153,9 +215,11 @@ impl World {
             history: VecDeque::new(),
             rules,
             pickups,
+            vehicles: Vec::new(),
             rng: seed,
         };
         (0..w.pickups.len()).for_each(|i| w.fill(i));
+        w.vehicles = new_vehicles(&w.map);
         w
     }
 
@@ -170,11 +234,48 @@ impl World {
     /// fills them. Lag compensation forgets poses on the old map.
     pub fn change_map(&mut self, map: Arc<Map>, rules: WeaponRules) {
         self.pickups = vec![Pickup { weapon: None, refill_tick: None }; map.weapons.len()];
+        self.vehicles = new_vehicles(&map);
         self.map = map;
         self.rules = rules;
         self.history.clear();
         for p in self.players.iter_mut().flatten() {
             p.alive = false;
+            p.vehicle = None;
+        }
+    }
+
+    /// Puts every vehicle back at its spawner, whole and empty, as at the
+    /// start of a round.
+    pub fn reset_vehicles(&mut self) {
+        (0..self.vehicles.len()).for_each(|v| self.respawn_vehicle(v));
+    }
+
+    /// Every vehicle that isn't destroyed, for snapshots.
+    pub fn vehicle_states(&self) -> Vec<VehicleState> {
+        self.vehicles
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.alive)
+            .map(|(i, c)| {
+                let b = c.model.body();
+                VehicleState {
+                    id: i as u8,
+                    kind: c.model.kind(),
+                    pos: b.pos,
+                    rot: b.rot,
+                    health: c.health,
+                    colour: c.colour,
+                }
+            })
+            .collect()
+    }
+
+    /// Sets a player's model colour. A vehicle they're driving changes to it.
+    pub fn set_colour(&mut self, id: u8, colour: u32) {
+        let Some(Some(p)) = self.players.get_mut(id as usize) else { return };
+        p.colour = colour;
+        if let Some(car) = p.vehicle.map(|v| &mut self.vehicles[v]).filter(|c| c.driver() == Some(id)) {
+            car.colour = colour;
         }
     }
 
@@ -194,7 +295,9 @@ impl World {
 
     pub fn add_player(&mut self, id: u8, name: String) {
         let spawn = self.pick_spawn(id);
-        self.players[id as usize] = Some(Player::new(name, spawn, self.rules.spawn_weapon));
+        let mut p = Player::new(name, spawn, self.rules.spawn_weapon);
+        p.colour = DEFAULT_COLOURS[id as usize];
+        self.players[id as usize] = Some(p);
         self.events.push(GameEvent::Spawned { player: id, pos: spawn.pos, yaw: spawn.yaw });
     }
 
@@ -208,7 +311,17 @@ impl World {
     }
 
     pub fn remove_player(&mut self, id: u8) -> Option<Player> {
-        self.players.get_mut(id as usize)?.take()
+        self.player(id)?;
+        self.leave_seat(id);
+        for car in &mut self.vehicles {
+            if car.last_driver == Some(id) {
+                car.last_driver = None;
+            }
+            if car.wrecked_by == Some(id) {
+                car.wrecked_by = None;
+            }
+        }
+        self.players[id as usize].take()
     }
 
     /// Queues an input. Stale or duplicate seqs are dropped, and the queue
@@ -230,9 +343,10 @@ impl World {
     }
 
     /// One tick: respawns and spawner refills, then every player's input,
-    /// then every shot, then pickups. Each shot is traced against other
-    /// players as they were at the input's view time (see `pose_at`), and
-    /// against the map as it is.
+    /// then vehicles, then every shot, then vehicles blowing up, then
+    /// interactions. Each shot is traced against other players and vehicles
+    /// as they were at the input's view time (see `pose_at`), and against the
+    /// map as it is.
     ///
     /// A player with no queued input isn't simulated at all that tick, not
     /// even gravity. Their state then depends only on the inputs received,
@@ -255,50 +369,177 @@ impl World {
         if refilled {
             self.events.push(GameEvent::Pickups);
         }
+        for v in 0..self.vehicles.len() {
+            if !self.vehicles[v].alive && self.tick >= self.vehicles[v].respawn_tick {
+                self.respawn_vehicle(v);
+            }
+        }
 
         let mut shooters = Vec::new();
-        let mut grabbers = Vec::new();
+        let mut interacting = Vec::new();
         for (id, slot) in self.players.iter_mut().enumerate() {
             let Some(p) = slot else { continue };
             let Some(input) = p.queue.pop_front() else { continue };
             p.last_input_seq = input.seq;
             let action = step_player(p, &input, &self.map);
+            if let Some(car) = p.vehicle.map(|v| &mut self.vehicles[v]).filter(|c| c.driver() == Some(id as u8)) {
+                car.controls = Controls { steer: input.move_x.clamp(-1.0, 1.0), throttle: input.move_y.clamp(-1.0, 1.0) };
+            }
             if let Some(weapon) = action.fired {
                 shooters.push((id as u8, weapon, input.view_time()));
             }
-            if action.pickup {
-                grabbers.push(id as u8);
+            if action.interact {
+                interacting.push(id as u8);
             }
         }
+        self.step_vehicles();
 
         // Trace every shot before applying damage, so two players who fire
         // on the same tick can trade kills.
         let shots: Vec<_> = shooters.iter().map(|&(id, weapon, view)| (id, weapon, self.trace_shot(id, view))).collect();
-        for (shooter, weapon, (origin, end, hit, headshot)) in shots {
-            self.events.push(GameEvent::Shot { shooter, weapon, origin, end, hit, headshot });
-            if let Some(victim) = hit.filter(|_| self.damage_enabled) {
-                let stats = weapon.stats();
-                self.damage(shooter, victim, if headshot { stats.headshot_damage } else { stats.damage });
+        for (shooter, weapon, (origin, end, target)) in shots {
+            let (hit, headshot) = match target {
+                Some(Target::Player(id, head)) => (Some(id), head),
+                _ => (None, false),
+            };
+            let vehicle = match target {
+                Some(Target::Vehicle(v)) => Some(v),
+                _ => None,
+            };
+            self.events.push(GameEvent::Shot { shooter, weapon, origin, end, hit, headshot, vehicle: vehicle.map(|v| v as u8) });
+            let stats = weapon.stats();
+            match target {
+                Some(Target::Player(victim, head)) if self.damage_enabled => {
+                    self.damage(shooter, victim, if head { stats.headshot_damage } else { stats.damage }, KillCause::Shot);
+                }
+                Some(Target::Vehicle(v)) => self.damage_vehicle(v, Some(shooter), stats.damage as u16),
+                _ => {}
             }
         }
+        self.blow_up_wrecks();
 
-        // Lowest player ID first, if two reach for one weapon.
-        for id in grabbers {
-            self.pick_up(id);
+        // Lowest player ID first, if two reach for one weapon or seat.
+        for id in interacting {
+            self.interact(id);
         }
 
         self.record_frame();
     }
 
+    /// Runs every vehicle's physics, then crash damage, then roadkills.
+    /// Everyone inside moves with their vehicle.
+    fn step_vehicles(&mut self) {
+        for v in 0..self.vehicles.len() {
+            let car = &mut self.vehicles[v];
+            if !car.alive {
+                continue;
+            }
+            let controls = car.driver().map(|_| car.controls);
+            let impact = car.model.step(controls, &self.map);
+            let (pos, blame) = (car.model.body().pos, car.blame());
+            for &id in &car.occupants {
+                let p = self.players[id as usize].as_mut().unwrap();
+                p.pos = pos;
+                p.vel_y = 0.0;
+            }
+            if impact > CRASH_SPEED {
+                self.damage_vehicle(v, blame, ((impact - CRASH_SPEED) * CRASH_DAMAGE) as u16);
+            }
+            self.roadkills(v);
+        }
+    }
+
+    /// Kills everyone on foot that vehicle `v` touches while going at least
+    /// ROADKILL_SPEED.
+    fn roadkills(&mut self, v: usize) {
+        let car = &self.vehicles[v];
+        let body = *car.model.body();
+        if !self.damage_enabled || body.speed() < ROADKILL_SPEED {
+            return;
+        }
+        let (kind, blame) = (car.model.kind(), car.blame());
+        // The player as a capsule: points up the middle of their collision
+        // box, PLAYER_HALF_WIDTH thick.
+        let touches = |pos: Vec3| {
+            (0..5).any(|i| {
+                let y = PLAYER_HALF_WIDTH + (PLAYER_HEIGHT - 2.0 * PLAYER_HALF_WIDTH) * i as f32 / 4.0;
+                vehicle::distance(kind, body.pos, body.rot, add(pos, [0.0, y, 0.0])) <= PLAYER_HALF_WIDTH
+            })
+        };
+        let victims: Vec<u8> =
+            self.players().filter(|(_, p)| p.alive && p.vehicle.is_none() && touches(p.pos)).map(|(id, _)| id).collect();
+        for id in victims {
+            self.damage(blame.unwrap_or(id), id, MAX_HEALTH, KillCause::Roadkill);
+        }
+    }
+
+    /// Takes health off a vehicle. Destroyed vehicles blow up later in the
+    /// tick (see `blow_up_wrecks`), blamed on `attacker`.
+    fn damage_vehicle(&mut self, v: usize, attacker: Option<u8>, amount: u16) {
+        let car = &mut self.vehicles[v];
+        if !self.damage_enabled || !car.alive || car.health == 0 {
+            return;
+        }
+        car.health = car.health.saturating_sub(amount);
+        if car.health == 0 {
+            car.wrecked_by = attacker;
+        }
+    }
+
+    /// Every vehicle with no health left explodes, killing everyone inside.
+    /// Whoever wrecked it gets the kills; with nobody to blame, each
+    /// occupant killed themselves.
+    fn blow_up_wrecks(&mut self) {
+        for v in 0..self.vehicles.len() {
+            let car = &mut self.vehicles[v];
+            if !car.alive || car.health > 0 {
+                continue;
+            }
+            car.alive = false;
+            car.respawn_tick = self.tick + VEHICLE_RESPAWN_TICKS;
+            let killer = car.wrecked_by;
+            let inside = std::mem::take(&mut car.occupants);
+            self.events.push(GameEvent::VehicleDestroyed { vehicle: v as u8, pos: car.model.body().pos });
+            for id in inside {
+                self.players[id as usize].as_mut().unwrap().vehicle = None;
+                self.damage(killer.unwrap_or(id), id, MAX_HEALTH, KillCause::Explosion);
+            }
+        }
+    }
+
+    fn respawn_vehicle(&mut self, v: usize) {
+        for id in std::mem::take(&mut self.vehicles[v].occupants) {
+            self.players[id as usize].as_mut().unwrap().vehicle = None;
+        }
+        let spawner = self.map.vehicles[v];
+        let car = &mut self.vehicles[v];
+        car.model.place(spawner.pos, spawner.yaw);
+        car.alive = true;
+        car.health = spawner.kind.stats().health;
+        car.controls = Controls::default();
+        car.last_driver = None;
+        car.wrecked_by = None;
+        car.colour = VEHICLE_COLOUR;
+    }
+
     fn record_frame(&mut self) {
         let mut poses = [None; MAX_PLAYERS];
         for (id, p) in self.players() {
-            poses[id as usize] = Some(Pose { pos: p.pos, yaw: p.yaw, alive: p.alive });
+            // Players inside vehicles can't be hit, as if dead.
+            poses[id as usize] = Some(Pose { pos: p.pos, yaw: p.yaw, alive: p.alive && p.vehicle.is_none() });
         }
-        self.history.push_back(Frame { tick: self.tick, poses });
+        let vehicles = self.vehicles.iter().map(|c| c.alive.then(|| (c.model.body().pos, c.model.body().rot))).collect();
+        self.history.push_back(Frame { tick: self.tick, poses, vehicles });
         while self.history.len() > MAX_REWIND_TICKS as usize {
             self.history.pop_front();
         }
+    }
+
+    /// The recorded frame for `tick`, if it's still in the history.
+    fn frame(&self, tick: u32) -> Option<&Frame> {
+        let newest = self.history.back()?.tick;
+        let back = newest.checked_sub(tick)? as usize;
+        self.history.get(self.history.len().checked_sub(back + 1)?)
     }
 
     /// A player's pose at fractional tick `t`, clamped to the last
@@ -307,7 +548,7 @@ impl World {
     /// None if the player didn't exist then.
     fn pose_at(&self, id: u8, t: f64) -> Option<Pose> {
         let p = self.player(id)?;
-        let now = Pose { pos: p.pos, yaw: p.yaw, alive: p.alive };
+        let now = Pose { pos: p.pos, yaw: p.yaw, alive: p.alive && p.vehicle.is_none() };
         let t = t.clamp(self.tick.saturating_sub(MAX_REWIND_TICKS) as f64, self.tick as f64);
         let lo_tick = t.floor() as u32;
         if lo_tick >= self.tick {
@@ -317,10 +558,7 @@ impl World {
             if tick == self.tick {
                 return Some(now);
             }
-            let newest = self.history.back()?.tick;
-            let back = newest.checked_sub(tick)? as usize;
-            let frame = self.history.get(self.history.len().checked_sub(back + 1)?)?;
-            frame.poses[id as usize]
+            self.frame(tick)?.poses[id as usize]
         };
         let frac = (t - lo_tick as f64) as f32;
         let (lo, hi) = match (recorded(lo_tick), recorded(lo_tick + 1)) {
@@ -339,6 +577,24 @@ impl World {
         })
     }
 
+    /// Vehicle `v`'s position and rotation at fractional tick `t`, the way
+    /// `pose_at` places players. None if it was destroyed then.
+    fn vehicle_pose_at(&self, v: usize, t: f64) -> Option<(Vec3, Quat)> {
+        let car = &self.vehicles[v];
+        let now = car.alive.then(|| (car.model.body().pos, car.model.body().rot));
+        let t = t.clamp(self.tick.saturating_sub(MAX_REWIND_TICKS) as f64, self.tick as f64);
+        let lo_tick = t.floor() as u32;
+        let recorded = |tick: u32| if tick >= self.tick { now } else { *self.frame(tick)?.vehicles.get(v)? };
+        let frac = (t - lo_tick as f64) as f32;
+        match (recorded(lo_tick), recorded(lo_tick + 1)) {
+            (Some(lo), Some(hi)) if len(sub(hi.0, lo.0)) <= TELEPORT_DISTANCE => {
+                Some((add(lo.0, scale(sub(hi.0, lo.0), frac)), slerp(lo.1, hi.1, frac)))
+            }
+            // Respawned or destroyed in between: the nearer tick.
+            (lo, hi) => if frac < 0.5 { lo } else { hi },
+        }
+    }
+
     pub fn snapshot(&self) -> Vec<EntityState> {
         self.players()
             .map(|(id, p)| EntityState {
@@ -352,35 +608,44 @@ impl World {
                 weapons: p.weapons,
                 active_slot: p.active_slot as u8,
                 cooldowns: p.cooldowns,
+                vehicle: p.vehicle.map(|v| v as u8),
+                seat: p.vehicle.map_or(0, |v| self.vehicles[v].occupants.iter().position(|&o| o == id).unwrap() as u8),
             })
             .collect()
     }
 
-    /// Returns (origin, end, victim, headshot). The ray starts at the
-    /// shooter's eye now and stops at the first hitbox, map box, the floor,
-    /// or WEAPON_RANGE. Hitboxes are where players were at `view` (None means
-    /// now); a target must be alive both then and now.
-    fn trace_shot(&self, shooter: u8, view: Option<f64>) -> (Vec3, Vec3, Option<u8>, bool) {
+    /// Returns (origin, end, what it hit). The ray starts at the shooter's
+    /// eye now and stops at the first hitbox, vehicle, map box, the floor, or
+    /// WEAPON_RANGE. Hitboxes and vehicles are where they were at `view`
+    /// (None means now). A player must be on foot and alive both then and
+    /// now, and a vehicle not destroyed.
+    fn trace_shot(&self, shooter: u8, view: Option<f64>) -> (Vec3, Vec3, Option<Target>) {
         let s = self.player(shooter).unwrap();
         let origin = s.eye();
         let dir = aim_dir(s.yaw, s.pitch);
+        let view = view.unwrap_or(self.tick as f64);
         let mut max_t = self.map.raycast(origin, dir, WEAPON_RANGE);
-        let mut hit = None;
-        let mut headshot = false;
-        for (id, _) in self.players().filter(|&(id, p)| id != shooter && p.alive) {
-            let Some(pose) = self.pose_at(id, view.unwrap_or(self.tick as f64)).filter(|p| p.alive) else {
+        let mut target = None;
+        for (id, _) in self.players().filter(|&(id, p)| id != shooter && p.alive && p.vehicle.is_none()) {
+            let Some(pose) = self.pose_at(id, view).filter(|p| p.alive) else {
                 continue;
             };
             if let Some((t, head)) = ray_hitboxes(origin, dir, pose.pos, pose.yaw).filter(|&(t, _)| t < max_t) {
                 max_t = t;
-                hit = Some(id);
-                headshot = head;
+                target = Some(Target::Player(id, head));
             }
         }
-        (origin, add(origin, scale(dir, max_t)), hit, headshot)
+        for (v, car) in self.vehicles.iter().enumerate().filter(|(_, c)| c.alive) {
+            let Some((pos, rot)) = self.vehicle_pose_at(v, view) else { continue };
+            if let Some(t) = vehicle::ray_hit(car.model.kind(), pos, rot, origin, dir).filter(|&t| t < max_t) {
+                max_t = t;
+                target = Some(Target::Vehicle(v));
+            }
+        }
+        (origin, add(origin, scale(dir, max_t)), target)
     }
 
-    fn damage(&mut self, attacker: u8, victim: u8, amount: u8) {
+    fn damage(&mut self, attacker: u8, victim: u8, amount: u8, cause: KillCause) {
         let tick = self.tick;
         let Some(Some(v)) = self.players.get_mut(victim as usize) else { return };
         if !v.alive {
@@ -391,11 +656,13 @@ impl World {
             v.alive = false;
             v.vel_y = 0.0;
             v.respawn_tick = tick + RESPAWN_TICKS;
-            self.events.push(GameEvent::Killed { killer: attacker, victim });
+            self.events.push(GameEvent::Killed { killer: attacker, victim, cause });
+            self.leave_seat(victim);
         }
     }
 
     fn respawn(&mut self, id: u8) {
+        self.leave_seat(id);
         let spawn = self.pick_spawn(id);
         let p = self.players[id as usize].as_mut().unwrap();
         p.pos = spawn.pos;
@@ -423,11 +690,25 @@ impl World {
         self.pickups[i] = Pickup { weapon, refill_tick: None };
     }
 
-    /// Gives a player the nearest weapon within PICKUP_RADIUS that they
-    /// aren't already holding. It goes in an empty slot if they have one,
-    /// or replaces the weapon in hand, and either way is in hand after.
-    fn pick_up(&mut self, id: u8) {
+    /// Interact pressed: a player in a vehicle gets out. Otherwise they pick
+    /// up the nearest weapon in reach or get into the nearest vehicle in
+    /// reach, whichever is nearer, the weapon on a tie.
+    fn interact(&mut self, id: u8) {
         let Some(p) = self.player(id).filter(|p| p.alive) else { return };
+        if p.vehicle.is_some() {
+            return self.get_out(id);
+        }
+        match (self.weapon_in_reach(p), self.vehicle_in_reach(p)) {
+            (Some((dw, _)), Some((dv, v))) if dv < dw => self.get_in(id, v),
+            (Some((_, i)), _) => self.pick_up(id, i),
+            (None, Some((_, v))) => self.get_in(id, v),
+            (None, None) => {}
+        }
+    }
+
+    /// The nearest weapon within PICKUP_RADIUS of a player that they aren't
+    /// already holding: its distance and spawner.
+    fn weapon_in_reach(&self, p: &Player) -> Option<(f32, usize)> {
         let mut nearest: Option<(f32, usize)> = None;
         for (i, pickup) in self.pickups.iter().enumerate() {
             let Some(w) = pickup.weapon else { continue };
@@ -436,7 +717,104 @@ impl World {
                 nearest = Some((d, i));
             }
         }
-        let Some((_, i)) = nearest else { return };
+        nearest
+    }
+
+    /// The nearest vehicle within VEHICLE_REACH of the middle of a player's
+    /// collision box: its distance and index.
+    fn vehicle_in_reach(&self, p: &Player) -> Option<(f32, usize)> {
+        let middle = add(p.pos, [0.0, PLAYER_HEIGHT / 2.0, 0.0]);
+        let mut nearest: Option<(f32, usize)> = None;
+        for (v, car) in self.vehicles.iter().enumerate().filter(|(_, c)| c.alive) {
+            let b = car.model.body();
+            let d = vehicle::distance(car.model.kind(), b.pos, b.rot, middle);
+            if d <= VEHICLE_REACH && nearest.map_or(true, |(best, _)| d < best) {
+                nearest = Some((d, v));
+            }
+        }
+        nearest
+    }
+
+    /// Takes the next seat in vehicle `v`. With nobody else in, that's the
+    /// driver's, and the vehicle changes to the player's colour.
+    fn get_in(&mut self, id: u8, v: usize) {
+        let p = self.players[id as usize].as_mut().unwrap();
+        let car = &mut self.vehicles[v];
+        car.occupants.push(id);
+        if car.occupants.len() == 1 {
+            car.last_driver = Some(id);
+            car.colour = p.colour;
+            car.controls = Controls::default();
+        }
+        p.vehicle = Some(v);
+        p.pos = car.model.body().pos;
+        p.vel_y = 0.0;
+    }
+
+    /// Gets out of a vehicle, onto the first clear spot beside it (see
+    /// `exit_spot`). With nowhere clear, the player stays in.
+    fn get_out(&mut self, id: u8) {
+        let Some(v) = self.player(id).and_then(|p| p.vehicle) else { return };
+        let Some(spot) = self.exit_spot(v) else { return };
+        self.leave_seat(id);
+        let p = self.players[id as usize].as_mut().unwrap();
+        p.pos = spot;
+        p.vel_y = 0.0;
+    }
+
+    /// Where someone getting out of vehicle `v` stands: beside the driver's
+    /// door (its left), else beside the other side, behind, in front, or on
+    /// top, the first spot inside the bounds and clear of the map. Their
+    /// feet go level with the bottom of a vehicle at rest on its wheels.
+    fn exit_spot(&self, v: usize) -> Option<Vec3> {
+        let car = &self.vehicles[v];
+        let (b, stats) = (car.model.body(), car.model.kind().stats());
+        let mut fwd = rotate(b.rot, [0.0, 0.0, -1.0]);
+        fwd[1] = 0.0;
+        // Standing on its nose or tail, go by which way its roof faces.
+        if len(fwd) < 0.1 {
+            fwd = rotate(b.rot, [0.0, 1.0, 0.0]);
+            fwd[1] = 0.0;
+        }
+        let fwd = if len(fwd) < 1e-3 { [0.0, 0.0, -1.0] } else { scale(fwd, 1.0 / len(fwd)) };
+        let right = [-fwd[2], 0.0, fwd[0]];
+        let half = stats.boxes[0].half;
+        let side = half[0] + PLAYER_HALF_WIDTH + EXIT_GAP;
+        let end = half[2] + PLAYER_HALF_WIDTH + EXIT_GAP;
+        let feet = (b.pos[1] - stats.ride_height).max(0.0);
+        let roof = stats.boxes.iter().map(|x| x.centre[1] + x.half[1]).fold(0.0, f32::max);
+        let spots = [
+            [b.pos[0] - right[0] * side, feet, b.pos[2] - right[2] * side],
+            [b.pos[0] + right[0] * side, feet, b.pos[2] + right[2] * side],
+            [b.pos[0] - fwd[0] * end, feet, b.pos[2] - fwd[2] * end],
+            [b.pos[0] + fwd[0] * end, feet, b.pos[2] + fwd[2] * end],
+            [b.pos[0], b.pos[1] + roof, b.pos[2]],
+        ];
+        spots.into_iter().find(|&s| self.map.player_fits(s))
+    }
+
+    /// Takes a player out of their vehicle's seats. If they were driving,
+    /// the next one in takes the wheel, and the vehicle changes to their
+    /// colour. Leaves the player's position alone.
+    fn leave_seat(&mut self, id: u8) {
+        let Some(v) = self.players[id as usize].as_mut().and_then(|p| p.vehicle.take()) else { return };
+        let car = &mut self.vehicles[v];
+        let drove = car.driver() == Some(id);
+        car.occupants.retain(|&o| o != id);
+        if !drove {
+            return;
+        }
+        car.controls = Controls::default();
+        if let Some(next) = car.driver() {
+            car.last_driver = Some(next);
+            car.colour = self.players[next as usize].as_ref().unwrap().colour;
+        }
+    }
+
+    /// Gives a player the weapon at spawner `i`. It goes in an empty slot if
+    /// they have one, or replaces the weapon in hand, and either way is in
+    /// hand after.
+    fn pick_up(&mut self, id: u8, i: usize) {
         let weapon = self.pickups[i].weapon.take();
         self.pickups[i].refill_tick = Some(self.tick + WEAPON_RESPAWN_TICKS);
         let p = self.players[id as usize].as_mut().unwrap();
@@ -475,8 +853,8 @@ impl World {
 }
 
 /// Movement and weapon rules from PROTOCOL.md; the client mirrors this in
-/// net/movement.gd for prediction. Picking up needs the world, so it's left
-/// to the caller.
+/// net/movement.gd for prediction. Interacting and driving need the world,
+/// so they're left to the caller.
 fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
     p.yaw = input.yaw.rem_euclid(std::f32::consts::TAU);
     p.pitch = input.pitch.clamp(-MAX_PITCH, MAX_PITCH);
@@ -485,6 +863,10 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
     p.prev_buttons = input.buttons;
     if !p.alive {
         return Action::default();
+    }
+    // Inside a vehicle nobody walks or shoots, but they can get out.
+    if p.vehicle.is_some() {
+        return Action { fired: None, interact: pressed & BTN_INTERACT != 0 };
     }
 
     // Standing on something, or just bumped a ceiling, after the last input.
@@ -539,7 +921,28 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
             fired = Some(weapon);
         }
     }
-    Action { fired, pickup: pressed & BTN_PICKUP != 0 }
+    Action { fired, interact: pressed & BTN_INTERACT != 0 }
+}
+
+fn new_vehicles(map: &Map) -> Vec<VehicleSlot> {
+    map.vehicles
+        .iter()
+        .map(|s| {
+            let mut model = vehicle::build(s.kind);
+            model.place(s.pos, s.yaw);
+            VehicleSlot {
+                model,
+                alive: true,
+                respawn_tick: 0,
+                health: s.kind.stats().health,
+                occupants: Vec::new(),
+                controls: Controls::default(),
+                last_driver: None,
+                wrecked_by: None,
+                colour: VEHICLE_COLOUR,
+            }
+        })
+        .collect()
 }
 
 /// Unit view vector. yaw 0 / pitch 0 looks down -Z; positive pitch looks up.
@@ -975,7 +1378,7 @@ spawn 0 0 -12 3.1416
         let b = w.player(1).unwrap();
         assert!(!b.alive);
         assert_eq!(b.health, 0);
-        assert!(w.drain_events().contains(&GameEvent::Killed { killer: 0, victim: 1 }));
+        assert!(w.drain_events().contains(&GameEvent::Killed { killer: 0, victim: 1, cause: KillCause::Shot }));
 
         // Dead players can't move or shoot.
         w.push_input(1, Input { seq: 1, move_y: 1.0, buttons: BTN_FIRE, ..Default::default() });
@@ -1222,21 +1625,21 @@ weapon 10 0 10
         assert_eq!(w.pickups()[..3], [Some(Rifle), Some(Sniper), Some(Pistol)]);
         assert!(w.pickups()[3].is_some());
         // The nearest is the rifle. It goes in the empty slot, in hand.
-        press(&mut w, 1, BTN_PICKUP);
+        press(&mut w, 1, BTN_INTERACT);
         assert_eq!(held(&w), ([Some(Pistol), Some(Rifle)], 1));
         assert_eq!(w.pickups()[..3], [None, Some(Sniper), Some(Pistol)]);
         assert_eq!(w.drain_events(), vec![GameEvent::Pickups]);
         // Holding the key doesn't take another.
-        press(&mut w, 2, BTN_PICKUP);
+        press(&mut w, 2, BTN_INTERACT);
         assert_eq!(w.pickups()[1], Some(Sniper));
         // The next press skips the pistol we already have and swaps the
         // rifle in hand for the sniper.
         press(&mut w, 3, 0);
-        press(&mut w, 4, BTN_PICKUP);
+        press(&mut w, 4, BTN_INTERACT);
         assert_eq!(held(&w), ([Some(Pistol), Some(Sniper)], 1));
         // Nothing left in reach that we don't have.
         press(&mut w, 5, 0);
-        press(&mut w, 6, BTN_PICKUP);
+        press(&mut w, 6, BTN_INTERACT);
         assert_eq!(held(&w), ([Some(Pistol), Some(Sniper)], 1));
         assert_eq!(w.drain_events(), vec![GameEvent::Pickups]);
     }
@@ -1246,12 +1649,12 @@ weapon 10 0 10
         let mut w = armory(WeaponRules::default());
         place(&mut w, 0, [0.0, 0.0, -1.1]);
         // The rifle is 1.21 m away and the sniper 2.1 m.
-        press(&mut w, 1, BTN_PICKUP);
+        press(&mut w, 1, BTN_INTERACT);
         assert_eq!(held(&w).0[1], Some(Weapon::Rifle));
         place(&mut w, 0, [5.0, 0.0, 5.0]);
         w.players[0].as_mut().unwrap().weapons[1] = None;
         press(&mut w, 2, 0);
-        press(&mut w, 3, BTN_PICKUP);
+        press(&mut w, 3, BTN_INTERACT);
         assert_eq!(held(&w).0[1], None);
     }
 
@@ -1260,14 +1663,14 @@ weapon 10 0 10
         let mut w = armory(WeaponRules::default());
         w.players[0].as_mut().unwrap().alive = false;
         w.players[0].as_mut().unwrap().respawn_tick = 1000;
-        press(&mut w, 1, BTN_PICKUP);
+        press(&mut w, 1, BTN_INTERACT);
         assert_eq!(w.pickups()[0], Some(Weapon::Rifle));
     }
 
     #[test]
     fn spawners_refill_after_a_wait() {
         let mut w = armory(WeaponRules::default());
-        press(&mut w, 1, BTN_PICKUP);
+        press(&mut w, 1, BTN_INTERACT);
         w.drain_events();
         for _ in 1..WEAPON_RESPAWN_TICKS {
             w.step();
@@ -1288,7 +1691,7 @@ weapon 10 0 10
         assert_eq!(held(&w), ([None, None], 0));
         fire(&mut w, 1);
         assert!(w.drain_events().is_empty());
-        press(&mut w, 2, BTN_PICKUP);
+        press(&mut w, 2, BTN_INTERACT);
         assert_eq!(held(&w), ([Some(Sniper), None], 0));
     }
 
@@ -1397,5 +1800,348 @@ spawn 0 0 0 0
         press(&mut w, 2, 0);
         let seen = w.tick - 1;
         assert_eq!(fire_seen(&mut w, 3, seen, 0), Some(1));
+    }
+
+    /// Player 0 spawns 1.3 m behind a car facing -Z, with a rifle lying
+    /// 0.4 m in front of them. Player 1 spawns 16 m ahead of the car.
+    const GARAGE_MAP: &str = "\
+lan-fps-map 1
+name garage
+bounds -30 -30 30 30
+spawn 0 0 9.4 0
+spawn 0 0 -10 3.1416
+vehicle 0 0 6 0
+weapon 0 0 9 rifle
+";
+
+    fn garage() -> World {
+        let mut w = map_world(GARAGE_MAP);
+        w.add_player(0, "driver".into());
+        w.add_player(1, "other".into());
+        w.set_colour(0, 0x112233);
+        w.set_colour(1, 0x445566);
+        w.drain_events();
+        w
+    }
+
+    /// One input for player `id`, then a tick.
+    fn act(w: &mut World, id: u8, seq: u32, move_y: f32, buttons: u8) {
+        w.push_input(id, Input { seq, move_y, buttons, ..Default::default() });
+        w.step();
+    }
+
+    fn car(w: &World) -> &VehicleSlot {
+        &w.vehicles[0]
+    }
+
+    /// Player 0 gets into the car: picks up the rifle, then presses again.
+    fn drive_off(w: &mut World) -> u32 {
+        act(w, 0, 1, 0.0, BTN_INTERACT);
+        act(w, 0, 2, 0.0, 0);
+        act(w, 0, 3, 0.0, BTN_INTERACT);
+        assert_eq!(w.player(0).unwrap().vehicle, Some(0));
+        3
+    }
+
+    #[test]
+    fn interact_takes_whichever_is_nearer() {
+        let mut w = garage();
+        // The rifle is nearer than the car.
+        act(&mut w, 0, 1, 0.0, BTN_INTERACT);
+        assert_eq!(held(&w), ([Some(Weapon::Pistol), Some(Weapon::Rifle)], 1));
+        assert_eq!(w.player(0).unwrap().vehicle, None);
+        // Now it's held, so the next press is for the car: the driver's seat,
+        // and the car takes the driver's colour.
+        act(&mut w, 0, 2, 0.0, 0);
+        act(&mut w, 0, 3, 0.0, BTN_INTERACT);
+        let p = w.player(0).unwrap();
+        assert_eq!(p.vehicle, Some(0));
+        assert_eq!(p.pos, car(&w).model.body().pos);
+        assert_eq!(car(&w).colour, 0x112233);
+        let me = w.snapshot().into_iter().find(|e| e.player_id == 0).unwrap();
+        assert_eq!((me.vehicle, me.seat), (Some(0), 0));
+        let states = w.vehicle_states();
+        assert_eq!((states.len(), states[0].colour, states[0].health), (1, 0x112233, 500));
+    }
+
+    #[test]
+    fn cars_start_grey_and_out_of_reach_stay_shut() {
+        let mut w = garage();
+        assert_eq!(car(&w).colour, VEHICLE_COLOUR);
+        place(&mut w, 0, [0.0, 0.0, 12.0]);
+        w.players[0].as_mut().unwrap().weapons[1] = Some(Weapon::Rifle);
+        act(&mut w, 0, 1, 0.0, BTN_INTERACT);
+        assert_eq!(w.player(0).unwrap().vehicle, None);
+    }
+
+    #[test]
+    fn driving_takes_everyone_inside_along() {
+        let mut w = garage();
+        let mut seq = drive_off(&mut w);
+        let start = car(&w).model.body().pos;
+        for _ in 0..60 {
+            seq += 1;
+            act(&mut w, 0, seq, 1.0, 0);
+        }
+        let end = car(&w).model.body().pos;
+        assert!(start[2] - end[2] > 10.0, "drove from {start:?} to {end:?}");
+        let p = w.player(0).unwrap();
+        assert_eq!((p.pos, p.last_input_seq), (end, seq));
+    }
+
+    #[test]
+    fn nobody_shoots_from_inside() {
+        let mut w = garage();
+        let mut seq = drive_off(&mut w);
+        for buttons in [BTN_FIRE, 0, BTN_FIRE, BTN_SWAP] {
+            seq += 1;
+            act(&mut w, 0, seq, 0.0, buttons);
+        }
+        assert!(!w.drain_events().iter().any(|e| matches!(e, GameEvent::Shot { .. })));
+        assert_eq!(w.player(0).unwrap().active_slot, 1, "swapped inside");
+    }
+
+    #[test]
+    fn passengers_take_the_wheel_when_the_driver_gets_out() {
+        let mut w = garage();
+        let seq = drive_off(&mut w);
+        place(&mut w, 1, [2.0, 0.0, 6.0]);
+        act(&mut w, 1, 1, 0.0, BTN_INTERACT);
+        let me = w.snapshot().into_iter().find(|e| e.player_id == 1).unwrap();
+        assert_eq!((me.vehicle, me.seat), (Some(0), 1));
+        assert_eq!(car(&w).colour, 0x112233);
+
+        act(&mut w, 0, seq + 1, 0.0, 0);
+        act(&mut w, 0, seq + 2, 0.0, BTN_INTERACT);
+        let p = w.player(0).unwrap();
+        assert_eq!(p.vehicle, None);
+        // Out of the driver's door, on the car's left, standing on the floor.
+        let body = car(&w).model.body();
+        assert!(p.pos[0] < body.pos[0] - 1.5 && (p.pos[2] - body.pos[2]).abs() < 0.1, "{:?}", p.pos);
+        assert_eq!((p.pos[1], p.vel_y), (0.0, 0.0));
+        assert_eq!((car(&w).driver(), car(&w).colour), (Some(1), 0x445566));
+        // Player 1 drives now.
+        for seq in 2..40 {
+            act(&mut w, 1, seq, 1.0, 0);
+        }
+        assert!(car(&w).model.body().pos[2] < 0.0);
+    }
+
+    #[test]
+    fn walled_in_nobody_gets_out() {
+        let src = GARAGE_MAP.replace("bounds -30 -30 30 30", "bounds -1.8 -30 1.8 30");
+        let mut w = map_world(&src);
+        w.add_player(0, "a".into());
+        w.players[0].as_mut().unwrap().weapons[1] = Some(Weapon::Rifle);
+        act(&mut w, 0, 1, 0.0, BTN_INTERACT);
+        // Too narrow to get out of the sides; the back's clear.
+        act(&mut w, 0, 2, 0.0, 0);
+        act(&mut w, 0, 3, 0.0, BTN_INTERACT);
+        let p = w.player(0).unwrap();
+        assert!(p.vehicle.is_none() && p.pos[2] > 8.5, "{:?}", p.pos);
+    }
+
+    #[test]
+    fn shots_hit_vehicles_and_not_who_is_inside() {
+        let mut w = garage();
+        drive_off(&mut w);
+        // Player 1 is in front of the car, facing it.
+        w.players[1].as_mut().unwrap().yaw = 0.0;
+        place(&mut w, 1, [0.0, 0.0, -2.0]);
+        let pitch = ((0.75 - EYE_HEIGHT) / 6.0f32).atan();
+        w.players[1].as_mut().unwrap().yaw = std::f32::consts::PI;
+        w.push_input(1, Input { seq: 1, yaw: std::f32::consts::PI, pitch, buttons: BTN_FIRE, ..Default::default() });
+        w.step();
+        let shot = w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Shot { .. })).unwrap();
+        let GameEvent::Shot { hit, vehicle, end, .. } = shot else { unreachable!() };
+        assert_eq!((hit, vehicle), (None, Some(0)));
+        // The car's nose is 2.1 m in front of its centre at z = 6.
+        assert!((end[2] - 3.9).abs() < 0.05, "{end:?}");
+        assert_eq!(car(&w).health, 500 - Weapon::Pistol.stats().damage as u16);
+        assert_eq!(w.player(0).unwrap().health, MAX_HEALTH);
+    }
+
+    #[test]
+    fn wrecked_vehicles_blow_up_with_everyone_inside() {
+        let mut w = garage();
+        drive_off(&mut w);
+        place(&mut w, 1, [2.0, 0.0, 6.0]);
+        act(&mut w, 1, 1, 0.0, BTN_INTERACT);
+        w.add_player(2, "shooter".into());
+        place(&mut w, 2, [0.0, 0.0, -2.0]);
+        w.drain_events();
+        w.vehicles[0].health = 40;
+        let pitch = ((0.75 - EYE_HEIGHT) / 6.0f32).atan();
+        w.push_input(2, Input { seq: 1, yaw: std::f32::consts::PI, pitch, buttons: BTN_FIRE, ..Default::default() });
+        w.step();
+        let events = w.drain_events();
+        assert!(events.iter().any(|e| matches!(e, GameEvent::VehicleDestroyed { vehicle: 0, .. })), "{events:?}");
+        for victim in [0, 1] {
+            assert!(events.contains(&GameEvent::Killed { killer: 2, victim, cause: KillCause::Explosion }), "{events:?}");
+            let p = w.player(victim).unwrap();
+            assert!(!p.alive && p.vehicle.is_none());
+        }
+        assert!(w.vehicle_states().is_empty());
+        assert!(car(&w).occupants.is_empty());
+        // Shots pass where it was.
+        w.push_input(2, Input { seq: 2, yaw: std::f32::consts::PI, pitch, ..Default::default() });
+        w.step();
+        for _ in 1..VEHICLE_RESPAWN_TICKS {
+            w.step();
+        }
+        let states = w.vehicle_states();
+        assert_eq!(states.len(), 1);
+        assert_eq!((states[0].health, states[0].colour), (500, VEHICLE_COLOUR));
+        assert!((states[0].pos[2] - 6.0).abs() < 0.01 && (states[0].pos[1] - 0.75).abs() < 0.05, "{:?}", states[0].pos);
+    }
+
+    #[test]
+    fn fast_vehicles_run_people_over() {
+        let mut w = garage();
+        let mut seq = drive_off(&mut w);
+        let mut killed = None;
+        for _ in 0..60 {
+            seq += 1;
+            act(&mut w, 0, seq, 1.0, 0);
+            killed = killed.or(w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Killed { .. })));
+        }
+        assert_eq!(killed, Some(GameEvent::Killed { killer: 0, victim: 1, cause: KillCause::Roadkill }));
+    }
+
+    #[test]
+    fn slow_vehicles_pass_through_people() {
+        let mut w = garage();
+        let mut seq = drive_off(&mut w);
+        place(&mut w, 1, [0.0, 0.0, 3.0]);
+        // A gentle push forward: under ROADKILL_SPEED the whole way.
+        for _ in 0..60 {
+            seq += 1;
+            act(&mut w, 0, seq, 0.25, 0);
+            assert!(car(&w).model.body().speed() < ROADKILL_SPEED);
+        }
+        assert!(car(&w).model.body().pos[2] < 3.0, "didn't reach player 1");
+        assert!(w.player(1).unwrap().alive);
+    }
+
+    #[test]
+    fn empty_cars_still_run_people_over_for_the_last_driver() {
+        let mut w = garage();
+        let mut seq = drive_off(&mut w);
+        place(&mut w, 1, [10.0, 0.0, -10.0]);
+        for _ in 0..30 {
+            seq += 1;
+            act(&mut w, 0, seq, 1.0, 0);
+        }
+        // Bail out, and let it roll on into player 1.
+        act(&mut w, 0, seq + 1, 0.0, 0);
+        act(&mut w, 0, seq + 2, 0.0, BTN_INTERACT);
+        assert_eq!(w.player(0).unwrap().vehicle, None);
+        w.drain_events();
+        let ahead = add(car(&w).model.body().pos, [0.0, -0.75, -4.0]);
+        place(&mut w, 1, ahead);
+        let mut killed = None;
+        for _ in 0..30 {
+            w.step();
+            killed = killed.or(w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Killed { .. })));
+        }
+        assert_eq!(killed, Some(GameEvent::Killed { killer: 0, victim: 1, cause: KillCause::Roadkill }));
+    }
+
+    /// GARAGE_MAP with a wall across the car's path, 8 m ahead.
+    fn crash_course() -> World {
+        let mut w = map_world(&GARAGE_MAP.replace("vehicle 0 0 6 0", "vehicle 0 0 6 0\nbox -10 0 -16 10 3 -15"));
+        w.add_player(0, "driver".into());
+        w.players[0].as_mut().unwrap().weapons[1] = Some(Weapon::Rifle);
+        w
+    }
+
+    #[test]
+    fn crashing_hurts_the_car_and_a_wreck_kills_its_driver() {
+        let mut w = crash_course();
+        let mut seq = 1;
+        act(&mut w, 0, seq, 0.0, BTN_INTERACT);
+        for _ in 0..90 {
+            seq += 1;
+            act(&mut w, 0, seq, 1.0, 0);
+        }
+        let health = car(&w).health;
+        assert!(health < 500 && health > 0, "health {health}");
+
+        let mut w = crash_course();
+        act(&mut w, 0, 1, 0.0, BTN_INTERACT);
+        w.vehicles[0].health = 10;
+        w.drain_events();
+        for seq in 2..90 {
+            act(&mut w, 0, seq, 1.0, 0);
+        }
+        let events = w.drain_events();
+        assert!(events.contains(&GameEvent::Killed { killer: 0, victim: 0, cause: KillCause::Explosion }), "{events:?}");
+    }
+
+    #[test]
+    fn no_vehicle_damage_or_roadkills_when_damage_is_off() {
+        let mut w = garage();
+        w.damage_enabled = false;
+        let mut seq = drive_off(&mut w);
+        for _ in 0..60 {
+            seq += 1;
+            act(&mut w, 0, seq, 1.0, 0);
+        }
+        assert!(w.player(1).unwrap().alive);
+        assert_eq!(car(&w).health, 500);
+    }
+
+    #[test]
+    fn leaving_the_game_or_a_new_round_empties_the_seats() {
+        let mut w = garage();
+        let mut seq = drive_off(&mut w);
+        for _ in 0..20 {
+            seq += 1;
+            act(&mut w, 0, seq, 1.0, 0);
+        }
+        // A round starts: everyone respawns on foot, and the car goes back.
+        w.respawn_all();
+        w.reset_vehicles();
+        assert_eq!(w.player(0).unwrap().vehicle, None);
+        assert!(car(&w).occupants.is_empty() && car(&w).model.body().pos[2] == 6.0 + 0.0);
+
+        let mut w = garage();
+        drive_off(&mut w);
+        w.remove_player(0);
+        assert!(car(&w).occupants.is_empty() && car(&w).last_driver.is_none());
+    }
+
+    #[test]
+    fn lag_compensation_hits_vehicles_where_they_were_seen() {
+        let mut w = garage();
+        let mut seq = drive_off(&mut w);
+        place(&mut w, 1, [10.0, 0.0, -10.0]);
+        for _ in 0..60 {
+            seq += 1;
+            act(&mut w, 0, seq, 1.0, 0);
+        }
+        // Side on to the car's path, at its centre eight ticks ago. It's
+        // gone more than half its length since, so it isn't there now.
+        let seen = w.tick - 8;
+        let was = w.vehicle_pose_at(0, seen as f64).unwrap().0;
+        let now = car(&w).model.body().pos;
+        assert!(len(sub(now, was)) > 2.2, "only moved {was:?} -> {now:?}");
+        place(&mut w, 1, [10.0, 0.0, was[2]]);
+        let pitch = ((was[1] - EYE_HEIGHT) / 10.0f32).atan();
+        let yaw = std::f32::consts::FRAC_PI_2;
+        let aim = Input { seq: 1, yaw, pitch, buttons: BTN_FIRE, view_tick: seen, ..Default::default() };
+        w.push_input(1, aim);
+        w.step();
+        let shot = w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Shot { .. })).unwrap();
+        assert!(matches!(shot, GameEvent::Shot { vehicle: Some(0), .. }), "{shot:?}");
+        // The same shot as of now misses.
+        let aim = Input { seq: 2, yaw, pitch, buttons: 0, ..Default::default() };
+        w.push_input(1, aim);
+        w.step();
+        let aim = Input { seq: 3, yaw, pitch, buttons: BTN_FIRE, ..Default::default() };
+        w.push_input(1, aim);
+        w.step();
+        let shot = w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Shot { .. })).unwrap();
+        assert!(matches!(shot, GameEvent::Shot { vehicle: None, .. }), "{shot:?}");
     }
 }

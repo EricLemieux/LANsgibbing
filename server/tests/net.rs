@@ -5,7 +5,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use lan_fps_server::protocol::{
-    ClientMsg, Input, RejectReason, ServerMsg, Weapon, BTN_FIRE, CHANNEL_COUNT, DEFAULT_COLOURS, CH_RELIABLE,
+    ClientMsg, Input, KillCause, RejectReason, ServerMsg, Weapon, BTN_FIRE, CHANNEL_COUNT, DEFAULT_COLOURS, CH_RELIABLE,
     CH_UNRELIABLE, MOVE_SPEED, PROTOCOL_VERSION,
 };
 use lan_fps_server::game::Game;
@@ -143,7 +143,7 @@ impl Client {
 
     fn latest_snapshot(&self) -> Option<(u32, u32, Vec<lan_fps_server::protocol::EntityState>)> {
         self.inbox.iter().rev().find_map(|m| match m {
-            ServerMsg::Snapshot { tick, last_input_seq, entities } => Some((*tick, *last_input_seq, entities.clone())),
+            ServerMsg::Snapshot { tick, last_input_seq, entities, .. } => Some((*tick, *last_input_seq, entities.clone())),
             _ => None,
         })
     }
@@ -274,7 +274,7 @@ fn shoot_until_killed() {
 
     // Level shots from eye height go at the head.
     let shots_to_kill = MAX_HEALTH.div_ceil(Weapon::Pistol.stats().headshot_damage) as usize;
-    let killed = ServerMsg::Killed { killer: a_id, victim: b_id };
+    let killed = ServerMsg::Killed { killer: a_id, victim: b_id, cause: KillCause::Shot };
     a.play(0, click_at(yaw), |c| c.inbox.contains(&killed));
     let hits: Vec<(bool, Weapon)> = a
         .inbox
@@ -366,7 +366,7 @@ fn round_result_updates_ratings_and_database() {
     let (pa, pb) = (pos(a_id), pos(b_id));
     let yaw = (-(pb[0] - pa[0])).atan2(-(pb[2] - pa[2]));
 
-    let killed = ServerMsg::Killed { killer: a_id, victim: b_id };
+    let killed = ServerMsg::Killed { killer: a_id, victim: b_id, cause: KillCause::Shot };
     a.play(0, click_at(yaw), |c| c.inbox.contains(&killed));
     // Score limit 1: that kill ends the round, and the saved result moves
     // the ratings by K/2 each way.
@@ -715,7 +715,7 @@ fn loadout(c: &Client, id: u8) -> Option<([Option<Weapon>; 2], u8)> {
 
 #[test]
 fn weapon_rules_pickups_and_swaps() {
-    use lan_fps_server::protocol::{BTN_PICKUP, BTN_SWAP};
+    use lan_fps_server::protocol::{BTN_INTERACT, BTN_SWAP};
     use Weapon::*;
     // The lone player spawns at (12, 0, 0), a metre from the rifle.
     let map = format!("{OPEN_MAP}weapon 12 0 1 rifle\nweapon 0 0 0 sniper\nweapon 0 0 5\n");
@@ -732,7 +732,7 @@ fn weapon_rules_pickups_and_swaps() {
     c.wait_until(|c| loadout(c, id).is_some());
     assert_eq!(loadout(&c, id), Some(([Some(Pistol), None], 0)));
 
-    let seq = c.play(0, |_| Input { buttons: BTN_PICKUP, ..Default::default() }, |c| {
+    let seq = c.play(0, |_| Input { buttons: BTN_INTERACT, ..Default::default() }, |c| {
         loadout(c, id) == Some(([Some(Pistol), Some(Rifle)], 1))
     });
     c.wait_until(|c| pickups(c).is_some_and(|p| p[0].is_none()));
@@ -741,4 +741,35 @@ fn weapon_rules_pickups_and_swaps() {
     c.play(seq, |_| Input { buttons: BTN_SWAP, ..Default::default() }, |c| {
         loadout(c, id) == Some(([Some(Pistol), Some(Rifle)], 0))
     });
+}
+
+fn vehicles(c: &Client) -> Option<Vec<lan_fps_server::protocol::VehicleState>> {
+    c.inbox.iter().rev().find_map(|m| match m {
+        ServerMsg::Snapshot { vehicles, .. } => Some(vehicles.clone()),
+        _ => None,
+    })
+}
+
+/// The vehicle we're in and our seat, from the newest snapshot.
+fn seat(c: &Client, id: u8) -> Option<(Option<u8>, u8)> {
+    let (_, _, entities) = c.latest_snapshot()?;
+    entities.iter().find(|e| e.player_id == id).map(|e| (e.vehicle, e.seat))
+}
+
+#[test]
+fn getting_in_driving_and_getting_out() {
+    use lan_fps_server::protocol::{VehicleKind, BTN_INTERACT, VEHICLE_COLOUR};
+    // The lone player spawns at (12, 0, 0), just behind a car facing -Z.
+    let (addr, _) = start_with_rules(&format!("{OPEN_MAP}vehicle 12 0 -3 0\n"), 20, None, false, WeaponRules::default());
+    let mut c = Client::connect(addr);
+    let id = c.hello("ada");
+    c.wait_until(|c| vehicles(c).is_some_and(|v| !v.is_empty()));
+    let car = vehicles(&c).unwrap()[0];
+    assert_eq!((car.id, car.kind, car.health, car.colour), (0, VehicleKind::Car, 500, VEHICLE_COLOUR));
+
+    let seq = c.play(0, |_| Input { buttons: BTN_INTERACT, ..Default::default() }, |c| seat(c, id) == Some((Some(0), 0)));
+    c.wait_until(|c| vehicles(c).is_some_and(|v| v[0].colour == DEFAULT_COLOURS[id as usize]));
+    let seq = c.play(seq, |_| Input { move_y: 1.0, ..Default::default() }, |c| vehicles(c).is_some_and(|v| v[0].pos[2] < -10.0));
+    let seq = c.play(seq, |_| Input::default(), |_| true);
+    c.play(seq, |_| Input { buttons: BTN_INTERACT, ..Default::default() }, |c| seat(c, id) == Some((None, 0)));
 }

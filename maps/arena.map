@@ -33,3 +33,5 @@ weapon 6.0 0.0 0.0 rifle
 weapon -6.0 0.0 0.0 rifle
 weapon 0.0 0.0 6.0
 weapon 0.0 0.0 -6.0
+vehicle -15.0 0.0 6.0 0.0 car
+vehicle 15.0 0.0 -6.0 3.142 car

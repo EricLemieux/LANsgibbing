@@ -7,9 +7,12 @@ extends Node3D
 ## Auto-connect from the command line (--colour is optional, RRGGBB hex):
 ##   godot --path client -- --connect 127.0.0.1:7777 --name ada --colour 3366cc
 ##
-## Controls: WASD and mouse, space jumps, click fires, E picks up a weapon,
-## Q or the mouse wheel swaps weapons, Tab shows scores. On a gamepad: sticks,
-## right trigger fires, A jumps, X picks up, Y swaps, Back shows scores.
+## Controls: WASD and mouse, space jumps, click fires, E picks up a weapon or
+## gets into or out of a car (whichever is nearer), Q or the mouse wheel swaps
+## weapons, Tab shows scores. In a car, W and S drive and reverse, A and D
+## steer, and the mouse looks around it. On a gamepad: sticks, right trigger
+## fires, A jumps, X interacts, Y swaps, Back shows scores; in a car the left
+## stick steers, the right trigger drives and the left trigger reverses.
 
 const P := preload("res://net/protocol.gd")
 const Movement := preload("res://net/movement.gd")
@@ -23,7 +26,7 @@ const MOUSE_SENSITIVITY := 0.0025
 const STICK_LOOK_SPEED := 3.0
 const KILL_FEED_SECONDS := 4.0
 ## Held actions and the Input buttons they set.
-const INPUT_BUTTONS := {"jump": P.BTN_JUMP, "fire": P.BTN_FIRE, "pickup": P.BTN_PICKUP, "swap": P.BTN_SWAP}
+const INPUT_BUTTONS := {"jump": P.BTN_JUMP, "fire": P.BTN_FIRE, "interact": P.BTN_INTERACT, "swap": P.BTN_SWAP}
 ## How each weapon looks: a box `size` across, up and along the barrel, its
 ## colour, and its tracer's colour and how long that lasts.
 const WEAPON_LOOKS := {
@@ -36,6 +39,13 @@ const GRIP_BACK := 0.08
 ## Your own gun: where its grip sits relative to the camera, and its size.
 const VIEWMODEL_GRIP := Vector3(0.2, -0.22, -0.45)
 const VIEWMODEL_SCALE := 0.6
+## In a vehicle the camera follows it from CHASE_DISTANCE away, looking at a
+## point CHASE_LOOK_HEIGHT above its centre, from CHASE_ELEVATION radians
+## above level when the mouse hasn't tilted it.
+const CHASE_DISTANCE := 7.0
+const CHASE_LOOK_HEIGHT := 1.0
+const CHASE_ELEVATION := 0.35
+const TYRE_WIDTH := 0.3
 
 var _yaw := 0.0
 var _pitch := 0.0
@@ -50,7 +60,14 @@ var _last_hit := {}  # player_id -> {headshot: bool, weapon: int}
 ## What each weapon spawner holds, from the server, and its node.
 var _pickups: Array = []
 var _pickup_nodes: Array[Node3D] = []
-## Whether the last input came from a gamepad, for the pickup prompt.
+## Vehicle models by vehicle ID. They live under the map node, which takes
+## them with it when the map changes.
+var _vehicle_models := {}  # id -> Node3D
+## Players from the newest snapshot, for who's in which vehicle.
+var _latest_entities: Array = []
+## The vehicle we were in at the last snapshot, or -1, to notice getting in.
+var _riding := -1
+## Whether the last input came from a gamepad, for the interact prompt.
 var _using_pad := false
 var _last_tick := 0
 var _last_ack := 0
@@ -76,6 +93,8 @@ var _status: Label
 var _hud: Control
 var _hud_stats: Label
 var _health_label: Label
+var _vehicle_label: Label
+var _crosshair: Label
 var _weapon_label: Label
 var _pickup_label: Label
 var _hit_marker: Label
@@ -105,6 +124,7 @@ func _ready() -> void:
     Net.scoreboard.connect(_on_scoreboard)
     Net.match_state.connect(_on_match_state)
     Net.pickups.connect(_on_pickups)
+    Net.vehicle_destroyed.connect(_on_vehicle_destroyed)
     Net.disconnected.connect(_on_disconnected)
     _apply_cmdline()
 
@@ -136,7 +156,11 @@ func _physics_process(_delta: float) -> void:
     var move := Vector2.ZERO
     var buttons := 0
     if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-        move = Input.get_vector("move_left", "move_right", "move_back", "move_forward")
+        if _prediction.state.vehicle >= 0:
+            # The server reads these as steering and throttle while we drive.
+            move = Vector2(Input.get_axis("steer_left", "steer_right"), Input.get_axis("reverse", "accelerate"))
+        else:
+            move = Input.get_vector("move_left", "move_right", "move_back", "move_forward")
         for action in INPUT_BUTTONS:
             # just_pressed catches a click or tap that ends between ticks,
             # and mouse wheel steps, which never stay pressed.
@@ -158,10 +182,16 @@ func _process(delta: float) -> void:
         _yaw = wrapf(_yaw - look.x, -PI, PI)
         _pitch = clampf(_pitch - look.y, -P.MAX_PITCH, P.MAX_PITCH)
     _interp.advance(delta)
-    _camera.position = _prediction.render_pos() + Vector3.UP * P.EYE_HEIGHT
-    _camera.rotation = Vector3(_pitch, _yaw, 0.0)
     var mine := _prediction.state
-    _show_gun(_viewmodel, mine.weapon() if Net.state == Net.State.JOINED and mine.alive else P.WEAPON_NONE)
+    var riding := _interp.sample_vehicle(mine.vehicle) if mine.vehicle >= 0 else {}
+    if riding.is_empty():
+        _camera.position = _prediction.render_pos() + Vector3.UP * P.EYE_HEIGHT
+        _camera.rotation = Vector3(_pitch, _yaw, 0.0)
+    else:
+        _chase(riding)
+    var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty()
+    _show_gun(_viewmodel, mine.weapon() if armed else P.WEAPON_NONE)
+    _crosshair.visible = riding.is_empty()
     for node in _pickup_nodes:
         node.get_node("Gun").rotation.y += delta * 1.5
 
@@ -170,16 +200,19 @@ func _process(delta: float) -> void:
             continue
         var c: Node3D = _models[id]
         var s := _interp.sample(id)
-        c.visible = not s.is_empty()
-        if s.is_empty():
+        # Players in vehicles are out of sight inside.
+        c.visible = not s.is_empty() and s.vehicle < 0
+        if not c.visible:
             continue
         c.position = s.pos
         c.rotation = Vector3(0.0, s.yaw, 0.0 if s.alive else PI / 2)
         _show_gun(c.get_node("Gun"), s.weapon)
+    _update_vehicles()
 
     if Net.state == Net.State.JOINED:
         _update_match_hud()
         _update_weapon_hud()
+        _update_vehicle_hud(riding)
         _hud_stats.text = "player %d  tick %d  ack %d  rtt %d ms  players %d\npred error %.1f cm (max %.1f, %d misses)" % [
             Net.player_id, _last_tick, _last_ack, Net.rtt_ms(), _models.size(),
             _prediction.last_error * 100, _prediction.max_error * 100, _prediction.mispredictions]
@@ -260,14 +293,23 @@ func _on_player_left(id: int) -> void:
         _models.erase(id)
 
 
-func _on_snapshot(tick: int, last_input_seq: int, entities: Array) -> void:
+func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Array) -> void:
     _last_tick = tick
     _last_ack = last_input_seq
-    _interp.push(tick, entities)
+    _interp.push(tick, entities, vehicles)
+    _latest_entities = entities
     for e in entities:
         _model(e.player_id)
         if e.player_id != Net.player_id:
             continue
+        # Getting in, the camera starts out behind the vehicle.
+        if e.vehicle >= 0 and _riding < 0:
+            for v in vehicles:
+                if v.id == e.vehicle:
+                    var ahead: Vector3 = v.rot * Vector3.FORWARD
+                    _yaw = atan2(-ahead.x, -ahead.z)
+                    _pitch = 0.0
+        _riding = e.vehicle
         if not _has_snapshot:
             _has_snapshot = true
             _prediction.reset(e)
@@ -281,14 +323,15 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array) -> void:
             _death_label.hide()
 
 
-func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int) -> void:
+func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int, vehicle: int) -> void:
     if hit >= 0:
         _last_hit[hit] = {"headshot": headshot, "weapon": weapon}
     if shooter == Net.player_id:
         # Our own tracer was drawn when we fired; only confirm hits. A
-        # headshot gets a bigger, yellow marker.
-        if hit >= 0:
-            _hit_marker.add_theme_color_override("font_color", Color(1.0, 0.85, 0.2) if headshot else Color(1.0, 0.3, 0.3))
+        # headshot gets a bigger, yellow marker, and a vehicle a grey one.
+        if hit >= 0 or vehicle >= 0:
+            var colour := Color(0.85, 0.85, 0.85) if vehicle >= 0 else Color(1.0, 0.85, 0.2) if headshot else Color(1.0, 0.3, 0.3)
+            _hit_marker.add_theme_color_override("font_color", colour)
             _hit_marker.add_theme_font_size_override("font_size", 40 if headshot else 28)
             _hit_marker.modulate.a = 1.0
             create_tween().tween_property(_hit_marker, "modulate:a", 0.0, 0.25)
@@ -297,19 +340,32 @@ func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, heads
     _spawn_tracer(origin, end, look.tracer, look.tracer_seconds)
 
 
-func _on_killed(killer: int, victim: int) -> void:
+func _on_killed(killer: int, victim: int, cause: int) -> void:
     var line := Label.new()
-    line.text = "%s killed %s" % [_names.get(killer, "?"), _names.get(victim, "?")]
+    var killer_name: String = _names.get(killer, "?")
+    var victim_name: String = _names.get(victim, "?")
+    line.text = "%s killed %s" % [killer_name, victim_name]
     var last: Dictionary = _last_hit.get(victim, {})
-    if not last.is_empty():
-        line.text += " (%s%s)" % [P.WEAPONS[last.weapon].name, ", headshot" if last.headshot else ""]
+    match cause:
+        P.KILL_ROADKILL:
+            line.text = "%s was roadkill" % victim_name if killer == victim else line.text + " (roadkill)"
+        P.KILL_EXPLOSION:
+            line.text = "%s blew up" % victim_name if killer == victim else line.text + " (explosion)"
+        _:
+            if not last.is_empty():
+                line.text += " (%s%s)" % [P.WEAPONS[last.weapon].name, ", headshot" if last.headshot else ""]
     line.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
     if killer == Net.player_id or victim == Net.player_id:
         line.add_theme_color_override("font_color", Color(1.0, 0.9, 0.3))
     _kill_feed.add_child(line)
     get_tree().create_timer(KILL_FEED_SECONDS).timeout.connect(line.queue_free)
     if victim == Net.player_id:
-        _death_label.text = "killed by %s\nrespawning..." % _names.get(killer, "?")
+        var how := "killed by %s" % killer_name
+        if cause == P.KILL_ROADKILL:
+            how = "roadkill" if killer == victim else "run over by %s" % killer_name
+        elif cause == P.KILL_EXPLOSION:
+            how = "you blew up" if killer == victim else "blown up by %s" % killer_name
+        _death_label.text = "%s\nrespawning..." % how
         _death_label.show()
 
 
@@ -325,6 +381,9 @@ func _on_disconnected() -> void:
     _scores.clear()
     _pickups.clear()
     _pickup_nodes.clear()
+    _vehicle_models.clear()
+    _latest_entities.clear()
+    _riding = -1
     if _map_node != null:
         _map_node.queue_free()
         _map_node = null
@@ -372,6 +431,7 @@ func _spawn_tracer(from: Vector3, to: Vector3, color: Color, seconds: float) -> 
 
 func _on_map_loaded(map, mode: String) -> void:
     _prediction.map = map
+    _vehicle_models.clear()
     if _map_node != null:
         _map_node.queue_free()
     _map_node = Node3D.new()
@@ -441,8 +501,8 @@ func _on_map_loaded(map, mode: String) -> void:
         node.add_child(label)
         _map_node.add_child(node)
         _pickup_nodes.append(node)
-    print("map %s (%s): %d boxes, %d of them rotated, %d weapon spawners" % [
-        map.name, mode, map.box_count(), map.obb_centre.size(), map.weapons.size()])
+    print("map %s (%s): %d boxes, %d of them rotated, %d weapon spawners, %d vehicles" % [
+        map.name, mode, map.box_count(), map.obb_centre.size(), map.weapons.size(), map.vehicles.size()])
 
 
 func _on_pickups(weapons: Array) -> void:
@@ -457,13 +517,17 @@ func _on_pickups(weapons: Array) -> void:
             label.text = P.WEAPONS[w].name
 
 
-## The weapon spawner a pickup press would take from, the way the server
-## picks (World::pick_up), or -1 if none.
-func _pickup_in_reach() -> int:
+## What an interact press would do, the way the server decides
+## (World::interact): {"exit": true} in a vehicle, else {"weapon": spawner}
+## or {"vehicle": id} for whichever is nearer, or {} for nothing. Vehicles
+## are where we draw them, which is close to where the server has them.
+func _interact_target() -> Dictionary:
     var me := _prediction.state
     if not me.alive or Net.map == null:
-        return -1
-    var best := -1
+        return {}
+    if me.vehicle >= 0:
+        return {"exit": true}
+    var best := {}
     var best_distance := INF
     for i in _pickups.size():
         var w: int = _pickups[i]
@@ -471,9 +535,34 @@ func _pickup_in_reach() -> int:
             continue
         var d: float = Net.map.weapons[i].pos.distance_to(me.pos)
         if d <= P.PICKUP_RADIUS and d < best_distance:
-            best = i
+            best = {"weapon": i}
+            best_distance = d
+    var middle := me.pos + Vector3.UP * (P.PLAYER_HEIGHT / 2)
+    for id in _interp.latest_vehicles():
+        var v := _interp.sample_vehicle(id)
+        if v.is_empty():
+            continue
+        var d := P.vehicle_distance(v.kind, v.pos, v.rot, middle)
+        # The server picks the weapon on a tie.
+        if d <= P.VEHICLE_REACH and d < best_distance:
+            best = {"vehicle": id}
             best_distance = d
     return best
+
+
+## Who's in a vehicle by the newest snapshot: player IDs in seat order, the
+## driver first.
+func _occupants(vehicle: int) -> Array[int]:
+    var seats := {}
+    for e in _latest_entities:
+        if e.vehicle == vehicle:
+            seats[e.seat] = e.player_id
+    var keys := seats.keys()
+    keys.sort()
+    var ids: Array[int] = []
+    for k in keys:
+        ids.append(seats[k])
+    return ids
 
 
 ## A gun: an empty node at the grip with a box running forward (-Z) from
@@ -557,7 +646,7 @@ func _update_match_hud() -> void:
 
 
 ## Both weapon slots, the one in hand marked, with the wait before a
-## semi-automatic weapon can fire again. And the pickup prompt.
+## semi-automatic weapon can fire again. And the interact prompt.
 func _update_weapon_hud() -> void:
     var me := _prediction.state
     var lines := PackedStringArray()
@@ -569,16 +658,218 @@ func _update_weapon_hud() -> void:
         lines.append(("> " if i == me.active_slot else "  ") + line)
     _weapon_label.text = "\n".join(lines)
 
-    var spawner := _pickup_in_reach()
-    _pickup_label.visible = spawner >= 0
-    if spawner < 0:
-        return
+    var target := _interact_target()
+    _pickup_label.visible = not target.is_empty()
     var key := "X" if _using_pad else "E"
-    var weapon_name: String = P.WEAPONS[_pickups[spawner]].name
-    if me.weapons.has(P.WEAPON_NONE):
-        _pickup_label.text = "[%s] pick up %s" % [key, weapon_name]
-    else:
-        _pickup_label.text = "[%s] swap %s for %s" % [key, P.WEAPONS[me.weapon()].name, weapon_name]
+    if target.has("exit"):
+        _pickup_label.text = "[%s] get out" % key
+    elif target.has("vehicle"):
+        var kind: String = P.VEHICLES[_interp.latest_vehicles()[target.vehicle].kind].name
+        var driven := not _occupants(target.vehicle).is_empty()
+        _pickup_label.text = "[%s] %s the %s" % [key, "ride in" if driven else "drive", kind]
+    elif target.has("weapon"):
+        var weapon_name: String = P.WEAPONS[_pickups[target.weapon]].name
+        if me.weapons.has(P.WEAPON_NONE):
+            _pickup_label.text = "[%s] pick up %s" % [key, weapon_name]
+        else:
+            _pickup_label.text = "[%s] swap %s for %s" % [key, P.WEAPONS[me.weapon()].name, weapon_name]
+
+
+## The vehicle we're in: its health, speed and our seat.
+func _update_vehicle_hud(riding: Dictionary) -> void:
+    _vehicle_label.visible = not riding.is_empty()
+    if riding.is_empty():
+        return
+    var inside := _occupants(_prediction.state.vehicle)
+    var seat := "driving" if not inside.is_empty() and inside[0] == Net.player_id else "passenger"
+    _vehicle_label.text = "%s %d HP   %d km/h   %s" % [
+        P.VEHICLES[riding.kind].name, riding.health, roundi(riding.vel.length() * 3.6), seat]
+
+
+## Places the camera behind and above a vehicle, turned by the mouse, and
+## pulls it in front of any wall in the way.
+func _chase(v: Dictionary) -> void:
+    var target: Vector3 = v.pos + Vector3.UP * CHASE_LOOK_HEIGHT
+    var up := clampf(CHASE_ELEVATION - _pitch, -0.2, 1.4)
+    var back := Vector3(sin(_yaw) * cos(up), sin(up), cos(_yaw) * cos(up))
+    var room: float = Net.map.raycast(target, back, CHASE_DISTANCE) if Net.map != null else CHASE_DISTANCE
+    var at := target + back * maxf(room - 0.3, 1.0)
+    at.y = maxf(at.y, 0.3)
+    _camera.position = at
+    _camera.look_at(target)
+
+
+## Shows each vehicle in the newest snapshot where interpolation puts it, in
+## its colour and with who's inside, and hides the rest.
+func _update_vehicles() -> void:
+    var present := _interp.latest_vehicles()
+    for id in present:
+        _vehicle_model(id, present[id].kind)
+    for id in _vehicle_models:
+        var model: Node3D = _vehicle_models[id]
+        var v := _interp.sample_vehicle(id) if present.has(id) else {}
+        model.visible = not v.is_empty()
+        if v.is_empty():
+            continue
+        model.transform = Transform3D(Basis(v.rot), v.pos)
+        if model.get_meta("colour") != v.colour:
+            model.set_meta("colour", v.colour)
+            model.get_meta("paint").albedo_color = _int_to_colour(v.colour)
+        var names := PackedStringArray()
+        for player in _occupants(id):
+            names.append(_names.get(player, "?"))
+        var label: Label3D = model.get_node("Label")
+        label.text = ", ".join(names)
+        label.visible = not names.is_empty() and id != _prediction.state.vehicle
+
+
+## Returns the model for a vehicle, creating it on first use: its boxes
+## from P.VEHICLES, matching what shots hit, with the body painted, the cabin
+## glazed, and wheels and lights for show.
+func _vehicle_model(id: int, kind: int) -> Node3D:
+    if _vehicle_models.has(id):
+        return _vehicle_models[id]
+    var stats: Dictionary = P.VEHICLES[kind]
+    var root := Node3D.new()
+    var paint := StandardMaterial3D.new()
+    var glass := StandardMaterial3D.new()
+    glass.albedo_color = Color(0.12, 0.15, 0.2)
+    glass.roughness = 0.15
+    var rubber := StandardMaterial3D.new()
+    rubber.albedo_color = Color(0.07, 0.07, 0.07)
+    var body: Array = stats.boxes[0]
+    var cabin: Array = stats.boxes[1]
+    root.add_child(_box(body[0], body[1] * 2, paint))
+    root.add_child(_box(cabin[0], cabin[1] * 2, glass))
+    # A roof over the glass, in the paint.
+    var roof := Vector3(cabin[1].x * 2 + 0.04, 0.08, cabin[1].z * 2 + 0.04)
+    root.add_child(_box(cabin[0] + Vector3.UP * cabin[1].y, roof, paint))
+    var lamp := StandardMaterial3D.new()
+    lamp.albedo_color = Color(1.0, 0.95, 0.75)
+    lamp.emission_enabled = true
+    lamp.emission = Color(1.0, 0.9, 0.6)
+    var tail := StandardMaterial3D.new()
+    tail.albedo_color = Color(0.8, 0.05, 0.05)
+    var front: float = body[0].z - body[1].z
+    var back: float = body[0].z + body[1].z
+    for side in [-1.0, 1.0]:
+        var x: float = side * (body[1].x - 0.3)
+        root.add_child(_box(Vector3(x, 0.1, front), Vector3(0.3, 0.14, 0.04), lamp))
+        root.add_child(_box(Vector3(x, 0.1, back), Vector3(0.3, 0.12, 0.04), tail))
+    for w in stats.wheels:
+        var tyre := CylinderMesh.new()
+        tyre.top_radius = stats.wheel_radius
+        tyre.bottom_radius = stats.wheel_radius
+        tyre.height = TYRE_WIDTH
+        tyre.radial_segments = 10
+        tyre.rings = 1
+        var wheel := MeshInstance3D.new()
+        wheel.mesh = tyre
+        wheel.material_override = rubber
+        # Flush with the body's side.
+        wheel.position = Vector3(signf(w.x) * (body[1].x - TYRE_WIDTH / 2), w.y, w.z)
+        wheel.rotation.z = PI / 2
+        root.add_child(wheel)
+    var label := Label3D.new()
+    label.name = "Label"
+    label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+    label.position.y = cabin[0].y + cabin[1].y + 0.5
+    root.add_child(label)
+    root.set_meta("paint", paint)
+    root.set_meta("colour", -1)
+    root.visible = false
+    _map_node.add_child(root)
+    _vehicle_models[id] = root
+    return root
+
+
+func _box(centre: Vector3, size: Vector3, material: Material) -> MeshInstance3D:
+    var mesh := BoxMesh.new()
+    mesh.size = size
+    var box := MeshInstance3D.new()
+    box.mesh = mesh
+    box.position = centre
+    box.material_override = material
+    return box
+
+
+func _on_vehicle_destroyed(id: int, pos: Vector3) -> void:
+    if _vehicle_models.has(id):
+        _vehicle_models[id].hide()
+    _explode(pos)
+
+
+## A fireball, smoke and flying bits, lit by a flash.
+func _explode(at: Vector3) -> void:
+    var node := Node3D.new()
+    node.position = at
+    add_child(node)
+
+    var puff := SphereMesh.new()
+    puff.radius = 0.4
+    puff.height = 0.8
+    puff.radial_segments = 8
+    puff.rings = 4
+    var puff_mat := StandardMaterial3D.new()
+    puff_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    puff_mat.vertex_color_use_as_albedo = true
+    puff_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+    puff.material = puff_mat
+    var fire := CPUParticles3D.new()
+    fire.mesh = puff
+    fire.amount = 64
+    fire.lifetime = 1.2
+    fire.one_shot = true
+    fire.explosiveness = 1.0
+    fire.direction = Vector3.UP
+    fire.spread = 180.0
+    fire.initial_velocity_min = 3.0
+    fire.initial_velocity_max = 9.0
+    fire.damping_min = 4.0
+    fire.damping_max = 6.0
+    # Hot gas rises.
+    fire.gravity = Vector3(0, 2.0, 0)
+    fire.scale_amount_min = 0.6
+    fire.scale_amount_max = 1.8
+    var ramp := Gradient.new()
+    ramp.set_color(0, Color(1.0, 0.95, 0.6))
+    ramp.set_color(1, Color(0.12, 0.12, 0.12, 0.0))
+    ramp.add_point(0.2, Color(1.0, 0.55, 0.1))
+    ramp.add_point(0.5, Color(0.35, 0.33, 0.32, 0.8))
+    fire.color_ramp = ramp
+    node.add_child(fire)
+
+    var bit := BoxMesh.new()
+    bit.size = Vector3.ONE * 0.18
+    var bit_mat := StandardMaterial3D.new()
+    bit_mat.albedo_color = Color(0.15, 0.15, 0.15)
+    bit.material = bit_mat
+    var debris := CPUParticles3D.new()
+    debris.mesh = bit
+    debris.amount = 20
+    debris.lifetime = 1.6
+    debris.one_shot = true
+    debris.explosiveness = 1.0
+    debris.direction = Vector3.UP
+    debris.spread = 70.0
+    debris.initial_velocity_min = 6.0
+    debris.initial_velocity_max = 13.0
+    debris.gravity = Vector3(0, -P.GRAVITY, 0)
+    debris.angular_velocity_min = -720.0
+    debris.angular_velocity_max = 720.0
+    node.add_child(debris)
+
+    var flash := OmniLight3D.new()
+    flash.light_color = Color(1.0, 0.6, 0.25)
+    flash.light_energy = 8.0
+    flash.omni_range = 14.0
+    flash.position.y = 1.0
+    node.add_child(flash)
+    create_tween().tween_property(flash, "light_energy", 0.0, 0.6)
+
+    fire.emitting = true
+    debris.emitting = true
+    get_tree().create_timer(2.5).timeout.connect(node.queue_free)
 
 
 func _cell(text: String, highlight: bool) -> Label:
@@ -681,7 +972,11 @@ func _setup_input_map() -> void:
         "look_down": [_stick(JOY_AXIS_RIGHT_Y, 1.0)],
         "jump": [_key(KEY_SPACE), _pad(JOY_BUTTON_A)],
         "fire": [_mouse(MOUSE_BUTTON_LEFT), _stick(JOY_AXIS_TRIGGER_RIGHT, 1.0)],
-        "pickup": [_key(KEY_E), _pad(JOY_BUTTON_X)],
+        "interact": [_key(KEY_E), _pad(JOY_BUTTON_X)],
+        "accelerate": [_key(KEY_W), _stick(JOY_AXIS_TRIGGER_RIGHT, 1.0)],
+        "reverse": [_key(KEY_S), _stick(JOY_AXIS_TRIGGER_LEFT, 1.0)],
+        "steer_left": [_key(KEY_A), _stick(JOY_AXIS_LEFT_X, -1.0)],
+        "steer_right": [_key(KEY_D), _stick(JOY_AXIS_LEFT_X, 1.0)],
         "swap": [_key(KEY_Q), _mouse(MOUSE_BUTTON_WHEEL_UP), _mouse(MOUSE_BUTTON_WHEEL_DOWN), _pad(JOY_BUTTON_Y)],
         "scoreboard": [_key(KEY_TAB), _pad(JOY_BUTTON_BACK)],
     }
@@ -761,8 +1056,8 @@ func _build_ui() -> void:
     _hud_stats.position = Vector2(8, 8)
     _hud.add_child(_hud_stats)
 
-    var crosshair := _centered_label("+")
-    _hud.add_child(crosshair)
+    _crosshair = _centered_label("+")
+    _hud.add_child(_crosshair)
     _hit_marker = _centered_label("x")
     _hit_marker.add_theme_color_override("font_color", Color(1.0, 0.3, 0.3))
     _hit_marker.add_theme_font_size_override("font_size", 28)
@@ -780,6 +1075,13 @@ func _build_ui() -> void:
     _health_label.position += Vector2(16, -48)
     _health_label.add_theme_font_size_override("font_size", 28)
     _hud.add_child(_health_label)
+
+    _vehicle_label = Label.new()
+    _vehicle_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+    _vehicle_label.position += Vector2(16, -84)
+    _vehicle_label.add_theme_font_size_override("font_size", 22)
+    _vehicle_label.hide()
+    _hud.add_child(_vehicle_label)
 
     _weapon_label = Label.new()
     _weapon_label.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)

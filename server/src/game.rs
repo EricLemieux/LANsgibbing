@@ -134,12 +134,14 @@ impl Game {
         self.start_round();
     }
 
-    /// Scores back to zero, everyone respawned, every spawner filled.
+    /// Scores back to zero, everyone respawned, every spawner filled and
+    /// every vehicle back at its spawner.
     fn start_round(&mut self) {
         self.scores.values_mut().for_each(|row| *row = ScoreRow::default());
         self.events.push(MatchEvent::Scores);
         self.world.respawn_all();
         self.world.reset_pickups();
+        self.world.reset_vehicles();
         self.forward_world_events();
         self.world.damage_enabled = true;
         self.set_phase(Phase::Playing);
@@ -178,7 +180,7 @@ impl Game {
     /// Moves World events into ours, counting kills on the way.
     fn forward_world_events(&mut self) {
         for event in self.world.drain_events() {
-            if let GameEvent::Killed { killer, victim } = event {
+            if let GameEvent::Killed { killer, victim, .. } = event {
                 if let Some(row) = self.scores.get_mut(&victim) {
                     row.deaths = row.deaths.saturating_add(1);
                 }
@@ -199,7 +201,7 @@ impl Game {
 mod tests {
     use super::*;
     use crate::mode::Deathmatch;
-    use crate::protocol::{Input, Weapon, BTN_FIRE, BTN_PICKUP, MAX_HEALTH, RESPAWN_TICKS};
+    use crate::protocol::{Input, Weapon, BTN_FIRE, BTN_INTERACT, MAX_HEALTH, RESPAWN_TICKS};
     use crate::sim::WeaponRules;
 
     /// Two spawns 10 m apart on the Z axis, facing each other, and a rifle
@@ -301,7 +303,7 @@ weapon 0 0 4 rifle
     #[test]
     fn new_round_refills_weapon_spawners() {
         let mut g = game(10, 10_000);
-        g.push_input(0, Input { seq: 1, buttons: BTN_PICKUP, ..Default::default() });
+        g.push_input(0, Input { seq: 1, buttons: BTN_INTERACT, ..Default::default() });
         g.step();
         assert_eq!(g.world.pickups(), vec![None]);
         assert_eq!(g.world.player(0).unwrap().weapons, [Some(Weapon::Pistol), Some(Weapon::Rifle)]);

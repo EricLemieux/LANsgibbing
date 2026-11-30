@@ -1,6 +1,6 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
-pub const PROTOCOL_VERSION: u16 = 9;
+pub const PROTOCOL_VERSION: u16 = 10;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -36,10 +36,20 @@ pub const WEAPON_RESPAWN_TICKS: u32 = 300;
 /// Lag compensation rewinds other players at most this far (~333 ms).
 pub const MAX_REWIND_TICKS: u32 = 10;
 pub const RESPAWN_TICKS: u32 = 90;
+/// A player can get into a vehicle from this close to it: the distance from
+/// the middle of their collision box to the nearest point of its boxes.
+pub const VEHICLE_REACH: f32 = 1.5;
+/// A vehicle going at least this fast (m/s) kills anyone on foot it touches.
+pub const ROADKILL_SPEED: f32 = 6.0;
+/// Server ticks from a vehicle blowing up to its spawner filling again (15 s).
+pub const VEHICLE_RESPAWN_TICKS: u32 = 450;
+/// A vehicle's colour until someone drives it.
+pub const VEHICLE_COLOUR: u32 = 0x808080;
 
 pub const BTN_JUMP: u8 = 1 << 0;
 pub const BTN_FIRE: u8 = 1 << 1;
-pub const BTN_PICKUP: u8 = 1 << 2;
+/// Picks up a weapon, or gets into or out of a vehicle.
+pub const BTN_INTERACT: u8 = 1 << 2;
 pub const BTN_SWAP: u8 = 1 << 3;
 
 pub const FLAG_ALIVE: u8 = 1 << 0;
@@ -47,6 +57,7 @@ pub const FLAG_ALIVE: u8 = 1 << 0;
 pub const FLAG_SECOND_SLOT: u8 = 1 << 1;
 const NO_PLAYER: u8 = 0xff;
 const NO_WEAPON: u8 = 0;
+const NO_VEHICLE: u8 = 0xff;
 
 /// The weapons, by wire ID. 0 on the wire means no weapon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +106,94 @@ impl Weapon {
     }
 }
 
+/// A box in a vehicle's own frame, which has its origin at the centre of
+/// mass, x to the right, y up and -z forward.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalBox {
+    pub centre: [f32; 3],
+    pub half: [f32; 3],
+}
+
+/// The kinds of vehicle, by wire ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum VehicleKind {
+    Car = 1,
+}
+
+pub struct VehicleStats {
+    /// Used in map files and the client's HUD.
+    pub name: &'static str,
+    pub health: u16,
+    /// The vehicle's shape. Shots, roadkills and getting in go by all of
+    /// them; the map collides with their surfaces.
+    pub boxes: &'static [LocalBox],
+    /// Wheel centres at rest, and their radius. Only drawn.
+    pub wheels: [[f32; 3]; 4],
+    pub wheel_radius: f32,
+    /// How high the centre of mass sits above the ground at rest. A vehicle
+    /// spawns this far above its spawner.
+    pub ride_height: f32,
+}
+
+const CAR_BOXES: [LocalBox; 2] = [
+    // Body, then the cabin on top of it, set back a little.
+    LocalBox { centre: [0.0, 0.0, 0.0], half: [1.0, 0.45, 2.1] },
+    LocalBox { centre: [0.0, 0.725, 0.2], half: [0.85, 0.275, 1.1] },
+];
+
+const VEHICLE_STATS: [VehicleStats; 1] = [VehicleStats {
+    name: "car",
+    health: 500,
+    boxes: &CAR_BOXES,
+    wheels: [[-0.85, -0.4, -1.35], [0.85, -0.4, -1.35], [-0.85, -0.4, 1.35], [0.85, -0.4, 1.35]],
+    wheel_radius: 0.35,
+    ride_height: 0.75,
+}];
+
+impl VehicleKind {
+    pub const ALL: [VehicleKind; 1] = [VehicleKind::Car];
+
+    pub fn stats(self) -> &'static VehicleStats {
+        &VEHICLE_STATS[self as usize - 1]
+    }
+
+    pub fn name(self) -> &'static str {
+        self.stats().name
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.name() == name)
+    }
+
+    pub fn from_u8(v: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|&k| k as u8 == v)
+    }
+}
+
+/// What killed a player, in `Killed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum KillCause {
+    /// The killer's last hit on them; `ShotFired` said with what.
+    Shot = 0,
+    /// Run over by a vehicle the killer was driving, or drove last.
+    Roadkill = 1,
+    /// In a vehicle that blew up. The killer destroyed it.
+    Explosion = 2,
+}
+
+impl KillCause {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        Some(match v {
+            0 => Self::Shot,
+            1 => Self::Roadkill,
+            2 => Self::Explosion,
+            _ => return None,
+        })
+    }
+}
+
 /// Colours are 0x00RRGGBB. In `Hello`, NO_COLOUR means "no choice": use the
 /// colour saved for this name, or a default.
 pub const NO_COLOUR: u32 = 0xffff_ffff;
@@ -125,6 +224,7 @@ const ID_SCOREBOARD: u8 = 0x0a;
 const ID_MATCH_STATE: u8 = 0x0b;
 const ID_PLAYER_COLOUR: u8 = 0x0c;
 const ID_PICKUPS: u8 = 0x0d;
+const ID_VEHICLE_DESTROYED: u8 = 0x0e;
 const ID_INPUT: u8 = 0x10;
 const ID_SNAPSHOT: u8 = 0x20;
 
@@ -199,6 +299,22 @@ pub struct EntityState {
     pub active_slot: u8,
     /// Per slot, simulated inputs until that weapon can fire again.
     pub cooldowns: [u8; 2],
+    /// The vehicle they're in, and their seat in it: 0 drives.
+    pub vehicle: Option<u8>,
+    pub seat: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VehicleState {
+    /// The vehicle spawner's index in the map.
+    pub id: u8,
+    pub kind: VehicleKind,
+    /// Centre of mass.
+    pub pos: [f32; 3],
+    /// Orientation as a unit quaternion (x, y, z, w).
+    pub rot: [f32; 4],
+    pub health: u16,
+    pub colour: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,8 +337,18 @@ pub enum ServerMsg {
     /// colour saved for their name.
     PlayerColour { player_id: u8, colour: u32 },
     PlayerLeft { player_id: u8 },
-    ShotFired { shooter: u8, origin: [f32; 3], end: [f32; 3], hit: Option<u8>, headshot: bool, weapon: Weapon },
-    Killed { killer: u8, victim: u8 },
+    /// `vehicle` is the vehicle the shot hit, if it hit one rather than a
+    /// player or the map.
+    ShotFired {
+        shooter: u8,
+        origin: [f32; 3],
+        end: [f32; 3],
+        hit: Option<u8>,
+        headshot: bool,
+        weapon: Weapon,
+        vehicle: Option<u8>,
+    },
+    Killed { killer: u8, victim: u8, cause: KillCause },
     MapData { name: String, mode: String, hash: u32, source: String },
     Spawned { player_id: u8, pos: [f32; 3], yaw: f32 },
     Scoreboard(Vec<ScoreEntry>),
@@ -230,7 +356,9 @@ pub enum ServerMsg {
     /// What each of the map's weapon spawners holds now, in map order. None
     /// while it waits to refill, or if this game doesn't use its weapon.
     Pickups(Vec<Option<Weapon>>),
-    Snapshot { tick: u32, last_input_seq: u32, entities: Vec<EntityState> },
+    /// A vehicle blew up at `pos`. It's gone from snapshots until it respawns.
+    VehicleDestroyed { vehicle: u8, pos: [f32; 3] },
+    Snapshot { tick: u32, last_input_seq: u32, entities: Vec<EntityState>, vehicles: Vec<VehicleState> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,6 +403,10 @@ impl<'a> Reader<'a> {
             NO_WEAPON => Ok(None),
             v => Weapon::from_u8(v).map(Some).ok_or(DecodeError),
         }
+    }
+
+    fn vehicle(&mut self) -> Result<Option<u8>, DecodeError> {
+        Ok(Some(self.u8()?).filter(|&v| v != NO_VEHICLE))
     }
 
     /// u32 byte length, then UTF-8.
@@ -434,8 +566,14 @@ impl ServerMsg {
                 hit: r.player()?,
                 headshot: r.u8()? != 0,
                 weapon: r.weapon()?.ok_or(DecodeError)?,
+                vehicle: r.vehicle()?,
             },
-            ID_KILLED => ServerMsg::Killed { killer: r.u8()?, victim: r.u8()? },
+            ID_KILLED => ServerMsg::Killed {
+                killer: r.u8()?,
+                victim: r.u8()?,
+                cause: KillCause::from_u8(r.u8()?).ok_or(DecodeError)?,
+            },
+            ID_VEHICLE_DESTROYED => ServerMsg::VehicleDestroyed { vehicle: r.u8()?, pos: r.vec3()? },
             ID_MAP_DATA => ServerMsg::MapData { name: r.str()?, mode: r.str()?, hash: r.u32()?, source: r.long_str()? },
             ID_SPAWNED => ServerMsg::Spawned { player_id: r.u8()?, pos: r.vec3()?, yaw: r.f32()? },
             ID_SCOREBOARD => {
@@ -481,9 +619,23 @@ impl ServerMsg {
                         weapons: [r.weapon()?, r.weapon()?],
                         active_slot: (flags & FLAG_SECOND_SLOT != 0) as u8,
                         cooldowns: [r.u8()?, r.u8()?],
+                        vehicle: r.vehicle()?,
+                        seat: r.u8()?,
                     });
                 }
-                ServerMsg::Snapshot { tick, last_input_seq, entities }
+                let count = r.u8()?;
+                let mut vehicles = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    vehicles.push(VehicleState {
+                        id: r.u8()?,
+                        kind: VehicleKind::from_u8(r.u8()?).ok_or(DecodeError)?,
+                        pos: r.vec3()?,
+                        rot: [r.f32()?, r.f32()?, r.f32()?, r.f32()?],
+                        health: r.u16()?,
+                        colour: r.u32()?,
+                    });
+                }
+                ServerMsg::Snapshot { tick, last_input_seq, entities, vehicles }
             }
             _ => return Err(DecodeError),
         };
@@ -519,7 +671,7 @@ impl ServerMsg {
                 w.u8(ID_PLAYER_LEFT);
                 w.u8(*player_id);
             }
-            ServerMsg::ShotFired { shooter, origin, end, hit, headshot, weapon } => {
+            ServerMsg::ShotFired { shooter, origin, end, hit, headshot, weapon, vehicle } => {
                 w.u8(ID_SHOT_FIRED);
                 w.u8(*shooter);
                 w.vec3(*origin);
@@ -527,11 +679,18 @@ impl ServerMsg {
                 w.u8(hit.unwrap_or(NO_PLAYER));
                 w.u8(*headshot as u8);
                 w.weapon(Some(*weapon));
+                w.u8(vehicle.unwrap_or(NO_VEHICLE));
             }
-            ServerMsg::Killed { killer, victim } => {
+            ServerMsg::Killed { killer, victim, cause } => {
                 w.u8(ID_KILLED);
                 w.u8(*killer);
                 w.u8(*victim);
+                w.u8(*cause as u8);
+            }
+            ServerMsg::VehicleDestroyed { vehicle, pos } => {
+                w.u8(ID_VEHICLE_DESTROYED);
+                w.u8(*vehicle);
+                w.vec3(*pos);
             }
             ServerMsg::MapData { name, mode, hash, source } => {
                 w.u8(ID_MAP_DATA);
@@ -569,7 +728,7 @@ impl ServerMsg {
                 w.u8(u8::try_from(weapons.len()).expect("over 255 pickups"));
                 weapons.iter().for_each(|&v| w.weapon(v));
             }
-            ServerMsg::Snapshot { tick, last_input_seq, entities } => {
+            ServerMsg::Snapshot { tick, last_input_seq, entities, vehicles } => {
                 w.u8(ID_SNAPSHOT);
                 w.u32(*tick);
                 w.u32(*last_input_seq);
@@ -585,6 +744,17 @@ impl ServerMsg {
                     w.u8(if e.alive { FLAG_ALIVE } else { 0 } | second);
                     e.weapons.iter().for_each(|&v| w.weapon(v));
                     e.cooldowns.iter().for_each(|&c| w.u8(c));
+                    w.u8(e.vehicle.unwrap_or(NO_VEHICLE));
+                    w.u8(e.seat);
+                }
+                w.u8(u8::try_from(vehicles.len()).expect("over 255 vehicles"));
+                for v in vehicles {
+                    w.u8(v.id);
+                    w.u8(v.kind as u8);
+                    w.vec3(v.pos);
+                    v.rot.iter().for_each(|&c| w.f32(c));
+                    w.u16(v.health);
+                    w.u32(v.colour);
                 }
             }
         }
@@ -642,6 +812,7 @@ mod tests {
                 hit: None,
                 headshot: false,
                 weapon: Weapon::Pistol,
+                vehicle: Some(2),
             },
             ServerMsg::ShotFired {
                 shooter: 1,
@@ -650,8 +821,11 @@ mod tests {
                 hit: Some(2),
                 headshot: true,
                 weapon: Weapon::Sniper,
+                vehicle: None,
             },
-            ServerMsg::Killed { killer: 1, victim: 2 },
+            ServerMsg::Killed { killer: 1, victim: 2, cause: KillCause::Shot },
+            ServerMsg::Killed { killer: 1, victim: 1, cause: KillCause::Explosion },
+            ServerMsg::VehicleDestroyed { vehicle: 3, pos: [1.0, 2.0, 3.0] },
             ServerMsg::MapData { name: "arena".into(), mode: "deathmatch".into(), hash: 7, source: "x\n".repeat(40_000) },
             ServerMsg::Spawned { player_id: 3, pos: [1.0, 0.0, 2.0], yaw: 1.5 },
             ServerMsg::Scoreboard(vec![
@@ -677,6 +851,8 @@ mod tests {
                         weapons: [Some(Weapon::Pistol), Some(Weapon::Sniper)],
                         active_slot: 1,
                         cooldowns: [0, 42],
+                        vehicle: None,
+                        seat: 0,
                     },
                     EntityState {
                         player_id: 1,
@@ -689,8 +865,18 @@ mod tests {
                         weapons: [None; 2],
                         active_slot: 0,
                         cooldowns: [0; 2],
+                        vehicle: Some(1),
+                        seat: 2,
                     },
                 ],
+                vehicles: vec![VehicleState {
+                    id: 1,
+                    kind: VehicleKind::Car,
+                    pos: [3.0, 0.75, -4.0],
+                    rot: [0.0, 0.38, 0.0, 0.92],
+                    health: 480,
+                    colour: VEHICLE_COLOUR,
+                }],
             },
         ];
         for m in msgs {
@@ -709,6 +895,7 @@ mod tests {
         input[5..9].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(ClientMsg::decode(&input).is_err(), "NaN");
         assert!(ServerMsg::decode(&[ID_PICKUPS, 1, 4]).is_err(), "unknown weapon");
+        assert!(ServerMsg::decode(&[ID_KILLED, 1, 2, 3]).is_err(), "unknown kill cause");
     }
 
     #[test]
@@ -720,6 +907,16 @@ mod tests {
         assert_eq!(Weapon::from_u8(NO_WEAPON), None);
         assert_eq!(Weapon::from_name("Rifle"), None);
         assert_eq!((Weapon::Rifle.stats().damage, Weapon::Rifle.stats().fire_interval), (20, 15));
+    }
+
+    #[test]
+    fn vehicle_names_and_ids() {
+        for k in VehicleKind::ALL {
+            assert_eq!(VehicleKind::from_name(k.name()), Some(k));
+            assert_eq!(VehicleKind::from_u8(k as u8), Some(k));
+        }
+        assert_eq!(VehicleKind::from_u8(0), None);
+        assert_eq!(VehicleKind::Car.stats().health, 500);
     }
 
     #[test]

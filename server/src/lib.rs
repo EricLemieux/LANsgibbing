@@ -14,3 +14,4 @@ pub mod protocol;
 pub mod rating;
 pub mod server;
 pub mod sim;
+pub mod vehicle;

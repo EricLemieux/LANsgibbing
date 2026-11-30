@@ -1,6 +1,6 @@
 # lan-fps wire protocol
 
-Version **9**. This file is the source of truth. `server/src/protocol.rs` and
+Version **10**. This file is the source of truth. `server/src/protocol.rs` and
 `client/net/protocol.gd` mirror it by hand, so change all three together and
 bump `PROTOCOL_VERSION` when the wire format changes.
 
@@ -33,7 +33,7 @@ packet it can't decode.
 
 | Name | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 9 | |
+| `PROTOCOL_VERSION` | 10 | |
 | `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
@@ -55,6 +55,10 @@ packet it can't decode.
 | `WEAPON_RESPAWN_TICKS` | 300 | Server ticks from a weapon being picked up to its spawner filling again (10 s) |
 | `RESPAWN_TICKS` | 90 | Server ticks from death to respawn (3 s) |
 | `MAX_REWIND_TICKS` | 10 | Lag compensation rewinds at most this far (~333 ms) |
+| `VEHICLE_REACH` | 1.5 | m from the middle of a player's collision box to the nearest point of a vehicle they can get into |
+| `ROADKILL_SPEED` | 6.0 | m/s; a vehicle this fast kills anyone on foot it touches |
+| `VEHICLE_RESPAWN_TICKS` | 450 | Server ticks from a vehicle blowing up to it being back at its spawner (15 s) |
+| `VEHICLE_COLOUR` | `0x808080` | A vehicle's colour until someone drives it |
 | `HELLO_TIMEOUT_MS` | 5000 | Server drops connections that don't say `Hello` in time |
 
 ## Weapons
@@ -75,10 +79,11 @@ slot empty. Each slot has its own cooldown, and both count down on every
 simulated input, so swapping to the other weapon and back doesn't skip a
 wait. Swap moves to the other slot if it holds a weapon.
 
-Pickup takes the nearest weapon lying within `PICKUP_RADIUS` that the player
-isn't already holding. It goes into an empty slot if there is one, or
-replaces the weapon in hand, and it's in hand afterwards with no cooldown.
-A replaced weapon is gone. Dead players can't pick up.
+Interact (see Vehicles) picks up the nearest weapon lying within
+`PICKUP_RADIUS` that the player isn't already holding, unless a vehicle is
+nearer. The weapon goes into an empty slot if there is one, or replaces
+the weapon in hand, and it's in hand afterwards with no cooldown. A
+replaced weapon is gone. Dead players can't pick up.
 
 Weapons lie at weapon spawners (see Maps). A spawner that's been emptied
 fills again `WEAPON_RESPAWN_TICKS` later. A spawner that names a weapon
@@ -108,6 +113,10 @@ spawn X Y Z YAW                     up to 64; at least one
 weapon X Y Z [NAME]                 weapon spawner, up to 64; NAME is a
                                     weapon from the table in Weapons, or
                                     leave it out for a random one
+vehicle X Y Z YAW [KIND]            vehicle spawner, up to 16; X Y Z is the
+                                    ground under the vehicle's centre and
+                                    KIND a vehicle from the table in
+                                    Vehicles, `car` if left out
 ```
 
 A box runs from MIN to MAX. With three more numbers (radians) it's rotated
@@ -116,9 +125,11 @@ about its centre: its own X, Y and Z axes are the columns of
 Positive pitch raises the box's -Z end, so a tilted box makes a ramp. All
 three zero is the same as leaving them out.
 
-The server rejects maps over 64 KiB, boxes with min not below max, and
-spawns or weapon spawners outside the bounds or where a player standing
-there would overlap a box. It loads a map at
+The server rejects maps over 64 KiB, boxes with min not below max, spawns
+or weapon spawners outside the bounds or where a player standing there
+would overlap a box, and vehicle spawners below the floor or where the
+corners or centre of one of the vehicle's boxes, at rest there, would be
+outside the bounds or inside a box. It loads a map at
 startup (`--map`), the admin can switch to another (see Rounds), and it
 sends the map's text to each client in `MapData`, so clients never need
 their own copy. `client/tools/export_map.gd` writes this
@@ -126,9 +137,10 @@ format from a Godot scene (`just export-map NAME`): `CSGBox3D` nodes, or
 `MeshInstance3D` nodes with a `BoxMesh`, become boxes, and `Marker3D` nodes
 named `Spawn*` become spawns that face along their Y rotation.
 `WeaponSpawner` nodes (`client/tools/weapon_spawner.gd`) become weapon
-spawners, for the weapon picked in their inspector or a random one. Rotated
-nodes become rotated boxes, except that a box turned only by quarter turns
-is written axis-aligned.
+spawners, for the weapon picked in their inspector or a random one, and
+`VehicleSpawner` nodes (`client/tools/vehicle_spawner.gd`) become vehicle
+spawners facing along their Y rotation. Rotated nodes become rotated boxes,
+except that a box turned only by quarter turns is written axis-aligned.
 
 ## Collision
 
@@ -205,6 +217,7 @@ yaw, pitch = input (pitch clamped to ±MAX_PITCH)
 cooldown[slot] = max(cooldown[slot] - 1, 0), for both slots
 pressed = buttons held now that weren't on the previous simulated input
 if dead: stop
+if in a vehicle: interact = interact pressed; stop (see Vehicles)
 resting = (vel_y == 0)
 step = (right * move_x + forward * move_y) * MOVE_SPEED * dt
 walk(X, step.x), then walk(Z, step.z)
@@ -220,43 +233,52 @@ if swap pressed and the other slot has a weapon: switch to it
 weapon = the one in hand; if there's none: stop
 if (automatic ? fire held : fire pressed) and cooldown[in hand] == 0:
     fire weapon, cooldown[in hand] = fire_interval
-pickup = pickup pressed (the server resolves it after shots; see Server tick)
+interact = interact pressed (the server resolves it last; see Server tick)
 ```
 
 The previous input's buttons are remembered even while dead, so fire held
 through a respawn isn't a press. `vel_y` is exactly 0 only after an input that ended with the player
-standing on something or bumping a ceiling, or after spawning, so
-`resting` needs no extra state.
+standing on something or bumping a ceiling, after spawning, or after
+getting out of a vehicle, so `resting` needs no extra state.
 
 ## Server tick
 
 1. Respawn players whose `RESPAWN_TICKS` are up, at full health with the
    spawn loadout, at the map spawn farthest from other living players,
    facing the spawn's yaw. Then fill weapon spawners whose
-   `WEAPON_RESPAWN_TICKS` are up.
+   `WEAPON_RESPAWN_TICKS` are up, and put back vehicles whose
+   `VEHICLE_RESPAWN_TICKS` are up.
 2. Each player with a queued input pops one and runs the per-input
    simulation. A player with no queued input isn't simulated at all that
    tick, so their state depends only on which inputs arrived. Prediction
-   can then match it exactly.
-3. Trace every shot fired this tick, then apply damage. Two players who
+   can then match it exactly. A driver's input also sets their vehicle's
+   controls.
+3. Step every vehicle, move everyone inside to its centre, and apply crash
+   damage and roadkills (see Vehicles).
+4. Trace every shot fired this tick, then apply damage. Two players who
    fire on the same tick can kill each other. A shot is a ray from
    `pos + (0, EYE_HEIGHT, 0)` along
    `(-sin yaw cos pitch, sin pitch, -cos yaw cos pitch)`. It stops at the
-   nearest hitbox of a living player other than the shooter, the nearest
-   map box (rotated ones too), the floor (y = 0), or `WEAPON_RANGE`. The shooter's eye is where
-   they are now, but other players are rewound to the input's view time
-   (see Lag compensation). During intermission shots fire but do no damage.
+   nearest hitbox of a living player on foot other than the shooter, the
+   nearest vehicle's box, the nearest map box (rotated ones too), the floor
+   (y = 0), or `WEAPON_RANGE`. The shooter's eye is where they are now, but
+   other players and vehicles are rewound to the input's view time (see Lag
+   compensation). During intermission shots fire but do no damage.
 
    Each player has two hitboxes (see Hitboxes). A hit does the weapon's
-   head or body damage (see Weapons).
-4. Players who pressed pickup and are still alive pick up (see Weapons),
-   lowest player ID first, so if two reach for one weapon the lower ID
-   gets it.
-5. Count kills and deaths, let the game mode score them, and check whether
+   head or body damage (see Weapons). A vehicle takes the weapon's body
+   damage.
+5. Vehicles with no health left blow up (see Vehicles).
+6. Players who pressed interact and are still alive interact (see
+   Vehicles), lowest player ID first, so if two reach for one weapon the
+   lower ID gets it, and if two get into an empty vehicle the lower ID
+   drives.
+7. Count kills and deaths, let the game mode score them, and check whether
    the round is over (see Rounds).
-6. Send `ShotFired`, `Killed`, `Spawned` and `MatchState` events, one
-   `Scoreboard` if any score changed, one `Pickups` if any weapon spawner
-   changed, then a `Snapshot` to each client.
+8. Send `ShotFired`, `VehicleDestroyed`, `Killed`, `Spawned` and
+   `MatchState` events, one `Scoreboard` if any score changed, one
+   `Pickups` if any weapon spawner changed, then a `Snapshot` to each
+   client.
 
 ## Hitboxes
 
@@ -270,6 +292,93 @@ A player is a box body with a ball head, both relative to `pos`:
 
 A ray hits whichever it enters first. Clients draw players with the same
 shapes, so what you see is what you can hit.
+
+## Vehicles
+
+| ID | Name | Health | Boxes (centre; half size) | Wheels (centre at rest; radius) | Ride height |
+|---|---|---|---|---|---|
+| 1 | `car` | 500 | body (0, 0, 0; 1.0, 0.45, 2.1), cabin (0, 0.725, 0.2; 0.85, 0.275, 1.1) | (±0.85, -0.4, ±1.35); 0.35 | 0.75 |
+
+A vehicle's boxes and wheels are in its own frame: origin at its centre of
+mass, X to its right, Y up, -Z forward. Its position on the wire is the
+centre of mass and its orientation a unit quaternion. Shots, roadkills and
+getting in go by its boxes, and clients draw them, so what you see is what
+you can hit. The wheels are only drawn. A vehicle spawns at rest with its
+centre `ride height` above its spawner, facing the spawner's yaw.
+
+Each vehicle spawner has one vehicle. Every vehicle is in place when the
+server starts and at the start of each round, whole, empty and in
+`VEHICLE_COLOUR`.
+
+**Only the server simulates vehicles.** Clients don't predict them; they
+interpolate them from snapshots like other players (see Client prediction
+and interpolation). So none of this section is mirrored in GDScript except
+the shapes and `vehicle_distance`. Each tick the server steps each vehicle
+in 8 substeps:
+
+- A car is a 1200 kg rigid body. Each wheel's suspension is a ray down the
+  car's -Y from a mount point (±0.85, -0.2, ±1.35), 0.7 m long (0.35 m of
+  spring plus the wheel's radius), against the map's boxes and the floor.
+  A spring (40000 N/m) and damper (3500 N·s/m) push along the car's up.
+- A tyre on the ground holds against sliding: half its sideways slip each
+  substep, and all of gravity's pull along the ground. Its pull is at most
+  0.9 times the weight on it.
+- All four wheels drive, 3000 N each at full throttle, fading to nothing at
+  25 m/s forward or 10 m/s in reverse. Throttle against the way the car is
+  rolling (faster than 0.5 m/s) brakes at up to 6000 N a wheel. With no
+  throttle it coasts to a stop (500 N a wheel). With nobody driving it
+  coasts too, until it's slower than 1 m/s, and then holds still.
+- The front wheels turn toward the steering at 3 rad/s, at most 0.6 rad,
+  halved at 12 m/s, so a fast car doesn't spin out on a tap.
+- Points spread over the surfaces of the car's boxes, at most 0.75 m apart,
+  collide with the map's boxes, the floor and the bounds (as walls). An
+  impulse stops each point going in, bouncing back 20% of hits faster than
+  2 m/s, with friction 0.5, and the car is pushed back out.
+
+So cars take jumps, land on their wheels or roll over, and stay on their
+roof or side until they're destroyed.
+
+Vehicles don't collide with players or with each other. A vehicle going at
+least `ROADKILL_SPEED` kills (cause roadkill) every living player on foot
+whose collision capsule it touches: points up the middle of their collision
+box from `PLAYER_HALF_WIDTH` above their feet to `PLAYER_HALF_WIDTH` below
+the top of their head, `PLAYER_HALF_WIDTH` thick. The kill goes to the
+driver, or with nobody driving to the last player who drove it, or else the
+victim. Slower vehicles pass through people.
+
+A vehicle that hits the map faster than 10 m/s, along the contact normal,
+takes 25 damage for every m/s over, blamed on the driver or the last
+driver. Shots do their weapon's body damage. A vehicle with no health left
+blows up: everyone inside dies (cause explosion), credited to whoever did
+the damage that finished it, or with nobody to blame, to themselves. It's
+gone until `VEHICLE_RESPAWN_TICKS` later, when it's back at its spawner.
+During intermission vehicles take no damage and run nobody over.
+
+Interact (button bit 2) is how players get in and out:
+
+- A living player in a vehicle gets out. They land on the first spot that's
+  inside the bounds and clear of map boxes: beside the vehicle's left
+  (driver's) side, its right, behind it, in front, or on top. Its sides are
+  `half width + PLAYER_HALF_WIDTH + 0.3` from its centre along its level
+  right, its ends `half length + PLAYER_HALF_WIDTH + 0.3` along its level
+  forward, and their feet `ride height` below its centre (not below the
+  floor), or on top, `vel_y` 0. With nowhere clear they stay in.
+- A player on foot picks up the nearest weapon in reach (see Weapons) or
+  gets into the nearest vehicle within `VEHICLE_REACH`, whichever is
+  nearer, the weapon on a tie. A weapon's distance is from the player's
+  position to the spawner; a vehicle's from the middle of the player's
+  collision box (`pos + (0, PLAYER_HEIGHT / 2, 0)`) to the nearest point of
+  its boxes.
+
+There's no limit on how many fit. The first in drives; the rest are
+passengers, in seat order. When the driver gets out or dies, the next in
+takes the wheel. Whenever someone takes the wheel the vehicle turns their
+colour, and keeps it after they leave. Inside, a player's position is the
+vehicle's centre, `vel_y` 0; they can't walk, shoot, swap weapons or be shot,
+and their model isn't drawn. The driver's `move_x` steers (positive right)
+and `move_y` is the throttle (positive forward), each clamped to -1..1.
+The vehicle keeps the driver's last controls on ticks with no input from
+them.
 
 ## Lag compensation
 
@@ -285,8 +394,12 @@ clamps the view time to `[tick - MAX_REWIND_TICKS, tick]` and places each
 other player there, interpolating linearly between the two recorded ticks
 around it (yaw the short way round), the same way the client does. If the player was alive in one of
 those ticks and dead in the other, or moved more than 3 m between them, it
-uses the nearer tick instead. A player hit this way must be alive both at
-the view time and now. Map boxes don't move and aren't rewound.
+uses the nearer tick instead. A player hit this way must be alive and on
+foot both at the view time and now; players in vehicles are recorded as if
+dead. Vehicles are recorded and rewound the same way, rotation interpolated
+by slerp, and one destroyed in either tick uses the nearer tick (so it
+can't be hit if that's when it was destroyed). Map boxes don't move and
+aren't rewound.
 
 ## Rounds
 
@@ -308,7 +421,7 @@ and the next round starts on the same map.
 
 The web admin can also start a new round straight away, on any map in the
 server's maps folder (`--maps`, default `maps`) and with any set of the
-weapons (at least one). A round in progress ends there and isn't scored or saved.
+weapons (at least one). Vehicles go back to that map's spawners. A round in progress ends there and isn't scored or saved.
 Players spawn with `--spawn-weapon` if it's one of the new weapons, or else
 the first of them in the order of the table in Weapons. The server sends
 everyone `MapData`, even for the same map, and then on that tick `Spawned`
@@ -337,8 +450,9 @@ The client sends one `Input` per client tick, with `seq` starting at 1 and
 going up by 1 each time. The server queues them per player and simulates one
 per server tick, so every input is simulated once. It keeps at most 4 queued
 and drops the oldest past that. Inputs with `seq` at or below the last one
-queued are dropped. `buttons`: bit 0 jump, bit 1 fire, bit 2 pickup, bit 3
-swap, all meaning "held this tick". A press is a bit that's set and wasn't
+queued are dropped. `buttons`: bit 0 jump, bit 1 fire, bit 2 interact,
+bit 3 swap, all meaning "held this tick". While a player drives,
+`move_x` and `move_y` steer and accelerate (see Vehicles). A press is a bit that's set and wasn't
 on the previous input the server simulated, so a tap shorter than a tick
 must still be sent as one input with the bit set. `view_tick` and
 `view_frac` are for lag compensation.
@@ -357,19 +471,31 @@ after a frame hitch, stays well inside the allowance.
 | 0x03 | `Reject` | 1 | `u8 reason` |
 | 0x04 | `PlayerJoined` | 1 | `u8 player_id`, `str name`, `u32 colour` |
 | 0x05 | `PlayerLeft` | 1 | `u8 player_id` |
-| 0x06 | `ShotFired` | 1 | `u8 shooter`, `f32×3 origin`, `f32×3 end`, `u8 hit` (0xff = miss), `u8 headshot` (1 if `hit` was in the head), `u8 weapon` |
-| 0x07 | `Killed` | 1 | `u8 killer`, `u8 victim` |
+| 0x06 | `ShotFired` | 1 | `u8 shooter`, `f32×3 origin`, `f32×3 end`, `u8 hit` (0xff = no player), `u8 headshot` (1 if `hit` was in the head), `u8 weapon`, `u8 vehicle` (the vehicle it hit, 0xff = none) |
+| 0x07 | `Killed` | 1 | `u8 killer`, `u8 victim`, `u8 cause` (0 shot, 1 roadkill, 2 explosion) |
 | 0x08 | `MapData` | 1 | `str map_name`, `str mode`, `u32 hash`, `u32 length`, then `length` bytes of map text |
 | 0x09 | `Spawned` | 1 | `u8 player_id`, `f32×3 pos`, `f32 yaw` |
 | 0x0A | `Scoreboard` | 1 | `u8 count`, then `count` × (`u8 player_id`, `i16 score`, `u16 kills`, `u16 deaths`, `u16 rating`) |
 | 0x0B | `MatchState` | 1 | `u8 phase` (1 playing, 2 intermission), `u32 ends_at_tick`, `i16 score_limit`, `u8 winner` (0xff = none or draw) |
 | 0x0C | `PlayerColour` | 1 | `u8 player_id`, `u32 colour` |
 | 0x0D | `Pickups` | 1 | `u8 count`, then `count` × `u8 weapon` (0 = empty) |
-| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`) |
+| 0x0E | `VehicleDestroyed` | 1 | `u8 vehicle`, `f32×3 pos` |
+| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`) |
 
 Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand.
 `weapons` are the two slots' weapon IDs (0 = empty) and `cooldowns` each
-slot's inputs left before it can fire.
+slot's inputs left before it can fire. A player's `vehicle` is the one
+they're in and `seat` their place in it (0 drives).
+
+A snapshot lists every vehicle that isn't destroyed. A vehicle's `id` is its
+spawner's index in the map text. `VehicleDestroyed` goes to everyone on the
+tick a vehicle blows up, before the `Killed` for anyone inside, so clients
+can draw the explosion where it was.
+
+`Killed.cause` 0 means the killer's last hit, which a `ShotFired` reported
+with its weapon and whether it was a headshot. 1 is a roadkill and 2 a
+vehicle blowing up with the victim inside (see Vehicles). With nobody to
+blame, `killer` is the victim.
 
 `Pickups` lists what each of the map's weapon spawners holds, in the order
 they appear in the map text. A client drops one whose count doesn't match
@@ -422,6 +548,12 @@ up to `last_input_seq`, and replays the rest. It tells presses from holds
 in the replay using the buttons of input `last_input_seq`, which is the
 input the server last simulated. Swaps and shots are predicted this way;
 pickups aren't, since they depend on other players, so a picked-up weapon
-shows up with the snapshot that acks the press. Remote players render 2 ticks (~67 ms) behind the newest snapshot,
-interpolated between the two snapshots around that time. A jump over 3 m
-between snapshots is treated as a respawn and not interpolated.
+shows up with the snapshot that acks the press. Getting into or out of a
+vehicle isn't predicted either, and a player inside one isn't predicted at
+all: its snapshots place them. Prediction error only counts for inputs
+where both the prediction and the server had the player on foot. Remote
+players and vehicles render 2 ticks (~67 ms) behind the newest snapshot,
+interpolated between the two snapshots around that time (a vehicle's
+rotation by slerp). A jump over 3 m between snapshots is treated as a
+respawn and not interpolated. Clients draw only the vehicles in the newest
+snapshot.
