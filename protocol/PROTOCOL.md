@@ -319,7 +319,10 @@ the first thing on the way:
 It blows up 0.05 m short of what it hit. One that's flown for
 `ROCKET_LIFETIME_TICKS` without hitting anything blows up where it is.
 Rockets aren't lag compensated: they meet players and vehicles where they
-are on that tick.
+are on that tick. Players and vehicles move before rockets, so one coming
+the other way can move over the point a rocket has reached. A rocket that
+starts its move inside such a player's body box or a vehicle's box has hit
+it, and blows up where it is.
 
 A rocket's blast hurts every living player on foot and every vehicle near
 it, the shooter included. What the rocket hit directly takes the weapon's

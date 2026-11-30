@@ -543,7 +543,10 @@ impl World {
     }
 
     /// How far a rocket flying from `from` along `dir` gets, up to `max_t`,
-    /// and the player or vehicle it hits there, if it does.
+    /// and the player or vehicle it hits there, if it does. Players and
+    /// vehicles move before rockets, so one can move over the point a rocket
+    /// has reached. The ray tests miss from inside a box, so that's checked
+    /// first: a rocket inside someone's body or a vehicle hits it there.
     fn rocket_hit(&self, owner: Option<u8>, from: Vec3, dir: Vec3, max_t: f32) -> (f32, Option<Target>) {
         let mut max_t = self.map.raycast(from, dir, max_t);
         // The bounds are walls to rockets, as to players.
@@ -556,14 +559,20 @@ impl World {
         }
         let mut target = None;
         for (id, p) in self.players().filter(|&(id, p)| Some(id) != owner && p.alive && p.vehicle.is_none()) {
-            if let Some((t, head)) = ray_hitboxes(from, dir, p.pos, p.yaw).filter(|&(t, _)| t < max_t) {
+            let hit = if in_body(from, p.pos, p.yaw) { Some((0.0, false)) } else { ray_hitboxes(from, dir, p.pos, p.yaw) };
+            if let Some((t, head)) = hit.filter(|&(t, _)| t < max_t) {
                 max_t = t;
                 target = Some(Target::Player(id, head));
             }
         }
         for (v, car) in self.vehicles.iter().enumerate().filter(|(_, c)| c.alive) {
-            let b = car.model.body();
-            if let Some(t) = vehicle::ray_hit(car.model.kind(), b.pos, b.rot, from, dir).filter(|&t| t < max_t) {
+            let (kind, b) = (car.model.kind(), car.model.body());
+            let hit = if vehicle::distance(kind, b.pos, b.rot, from) == 0.0 {
+                Some(0.0)
+            } else {
+                vehicle::ray_hit(kind, b.pos, b.rot, from, dir)
+            };
+            if let Some(t) = hit.filter(|&t| t < max_t) {
                 max_t = t;
                 target = Some(Target::Vehicle(v));
             }
@@ -1118,18 +1127,28 @@ fn ray_hitboxes(origin: Vec3, dir: Vec3, pos: Vec3, yaw: f32) -> Option<(f32, bo
     }
 }
 
-/// The body box, turned with the player: the ray is moved into the box's
-/// frame (x along the player's right, z along their forward) and slab-tested.
-fn ray_body(origin: Vec3, dir: Vec3, pos: Vec3, yaw: f32) -> Option<f32> {
+/// The body box in the player's own frame: x along their right, z along
+/// their forward, feet at the origin.
+const BODY: Aabb =
+    Aabb { min: [-BODY_HALF_WIDTH, 0.0, -BODY_HALF_DEPTH], max: [BODY_HALF_WIDTH, BODY_HEIGHT, BODY_HALF_DEPTH] };
+
+/// `v` in the frame of a player facing `yaw`, as for BODY.
+fn body_frame(v: Vec3, yaw: f32) -> Vec3 {
     let (sin, cos) = yaw.sin_cos();
-    let right = [cos, 0.0, -sin];
-    let forward = [-sin, 0.0, -cos];
-    let to_local = |v: Vec3| [dot(v, right), v[1], dot(v, forward)];
-    let body = Aabb {
-        min: [-BODY_HALF_WIDTH, 0.0, -BODY_HALF_DEPTH],
-        max: [BODY_HALF_WIDTH, BODY_HEIGHT, BODY_HALF_DEPTH],
-    };
-    ray_aabb(to_local(sub(origin, pos)), to_local(dir), &body)
+    [dot(v, [cos, 0.0, -sin]), v[1], dot(v, [-sin, 0.0, -cos])]
+}
+
+/// The body box, turned with the player: the ray is moved into the box's
+/// frame and slab-tested.
+fn ray_body(origin: Vec3, dir: Vec3, pos: Vec3, yaw: f32) -> Option<f32> {
+    ray_aabb(body_frame(sub(origin, pos), yaw), body_frame(dir, yaw), &BODY)
+}
+
+/// Whether `p` is inside the body box of a player standing at `pos` facing
+/// `yaw`.
+fn in_body(p: Vec3, pos: Vec3, yaw: f32) -> bool {
+    let local = body_frame(sub(p, pos), yaw);
+    (0..3).all(|i| local[i] >= BODY.min[i] && local[i] <= BODY.max[i])
 }
 
 /// Entry distance along a unit ray to a sphere, or None on a miss. 0 if the
@@ -2443,6 +2462,59 @@ weapon 0 0 9 rifle
         assert_eq!(Weapon::Rocket.stats().damage, VehicleKind::Car.stats().health);
         assert!(events.iter().any(|e| matches!(e, GameEvent::VehicleDestroyed { vehicle: 0, .. })), "{events:?}");
         assert!(events.contains(&GameEvent::Killed { killer: 1, victim: 0, cause: KillCause::Explosion }), "{events:?}");
+    }
+
+    #[test]
+    fn rockets_hit_cars_that_drive_onto_them() {
+        // Head on, the car can cover the point a rocket has reached between
+        // ticks, so that the rocket's next stretch starts inside it. Shifting
+        // the shooter back 0.1 m at a time puts that point everywhere along
+        // a tick's travel; every one is a direct hit on the cabin.
+        for shift in 0..10 {
+            let mut w = garage();
+            let mut seq = drive_off(&mut w);
+            place(&mut w, 1, [0.0, 0.0, -20.0 - shift as f32 * 0.1]);
+            arm(&mut w, 1, Weapon::Rocket);
+            for _ in 0..10 {
+                seq += 1;
+                act(&mut w, 0, seq, 1.0, 0);
+            }
+            let level = Input { seq: 1, yaw: std::f32::consts::PI, buttons: BTN_FIRE, ..Default::default() };
+            w.push_input(1, level);
+            // Through the car, it would fly on to the bounds, 50 m away.
+            let (_, _, events) = fly(&mut w, 70);
+            assert!(
+                events.contains(&GameEvent::Killed { killer: 1, victim: 0, cause: KillCause::Explosion }),
+                "shift {shift}: {events:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rockets_hit_players_who_walk_onto_them() {
+        // The same for someone walking into one, aimed under their head at
+        // their body, which they can walk over a rocket between ticks. The
+        // shooter steps back, as the bounds stop the target 20 m out.
+        for shift in 0..10 {
+            let mut w = duel(18.0);
+            place(&mut w, 0, [0.0, 0.0, shift as f32 * 0.1]);
+            arm(&mut w, 0, Weapon::Rocket);
+            let pitch = (-0.6f32 / 18.0).atan();
+            w.push_input(0, Input { seq: 1, pitch, buttons: BTN_FIRE, ..Default::default() });
+            let mut events = Vec::new();
+            for seq in 1..40 {
+                w.push_input(1, input(seq, 0.0, 1.0, std::f32::consts::PI));
+                w.step();
+                events.extend(w.drain_events());
+                if events.iter().any(|e| matches!(e, GameEvent::RocketExploded { .. })) {
+                    break;
+                }
+            }
+            assert!(
+                events.contains(&GameEvent::Killed { killer: 0, victim: 1, cause: KillCause::Rocket }),
+                "shift {shift}: {events:?}"
+            );
+        }
     }
 
     #[test]
