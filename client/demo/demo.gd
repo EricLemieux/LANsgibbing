@@ -179,7 +179,7 @@ func _direct() -> void:
 func _actor(player_name: String, colour: int) -> Actor:
     var a := Actor.new()
     add_child(a)
-    var parts := _address.text.rsplit(":", true, 1)
+    var parts := _menu.address().rsplit(":", true, 1)
     a.join(parts[0], int(parts[1]), player_name, colour)
     return a
 

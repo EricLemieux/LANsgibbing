@@ -12,14 +12,13 @@ extends Node3D
 const P := preload("res://net/protocol.gd")
 const Movement := preload("res://net/movement.gd")
 const Prediction := preload("res://game/prediction.gd")
-## Remembers the colour picked in the menu between runs.
-const SETTINGS_PATH := "user://settings.cfg"
 const Interpolation := preload("res://game/interpolation.gd")
 const Controls := preload("res://game/controls.gd")
 const Effects := preload("res://game/effects.gd")
 const Models := preload("res://game/models.gd")
 const Rockets := preload("res://game/rockets.gd")
 const Hud := preload("res://game/hud.gd")
+const Menu := preload("res://game/menu.gd")
 
 const MOUSE_SENSITIVITY := 0.0025
 ## Radians per second with the right stick all the way over.
@@ -95,7 +94,6 @@ var _riding := -1
 var _using_pad := false
 var _last_tick := 0
 var _last_ack := 0
-var _reject_reason := 0
 var _has_snapshot := false
 var _map_node: Node3D
 
@@ -103,15 +101,8 @@ var _camera: Camera3D
 var _effects: Effects
 var _rockets: Rockets
 var _hud: Hud
+var _menu: Menu
 var _viewmodel: Node3D
-var _menu: Control
-var _address: LineEdit
-var _name: LineEdit
-var _colour_picker: ColorPickerButton
-## False until a colour is picked, loaded from settings, or given on the
-## command line. Until then the server chooses (saved colour or default).
-var _colour_chosen := false
-var _status: Label
 
 
 func _ready() -> void:
@@ -119,7 +110,6 @@ func _ready() -> void:
     _build_world()
     _build_ui()
     Net.welcomed.connect(_on_welcomed)
-    Net.rejected.connect(func(reason: int) -> void: _reject_reason = reason)
     Net.player_joined.connect(_on_player_joined)
     Net.player_colour.connect(_on_player_colour)
     Net.player_left.connect(_on_player_left)
@@ -131,7 +121,7 @@ func _ready() -> void:
     Net.pickups.connect(_on_pickups)
     Net.vehicle_destroyed.connect(_on_vehicle_destroyed)
     Net.disconnected.connect(_on_disconnected)
-    _apply_cmdline()
+    _menu.apply_cmdline()
 
 
 func _input(event: InputEvent) -> void:
@@ -238,24 +228,7 @@ func _process(delta: float) -> void:
             _prediction.last_error * 100, _prediction.max_error * 100, _prediction.mispredictions])
 
 
-func _on_connect_pressed() -> void:
-    var parts := _address.text.strip_edges().rsplit(":", true, 1)
-    var host := parts[0]
-    var port := P.DEFAULT_PORT
-    if parts.size() == 2:
-        if not parts[1].is_valid_int():
-            _status.text = "bad port %s" % parts[1]
-            return
-        port = parts[1].to_int()
-    _reject_reason = 0
-    var colour := _colour_to_int(_colour_picker.color) if _colour_chosen else P.NO_COLOUR
-    var err := Net.connect_to_server(host, port, _name.text, colour)
-    _status.text = "connecting to %s:%d..." % [host, port] if err == OK else "connect failed: %s" % error_string(err)
-
-
 func _on_welcomed(_player_id: int) -> void:
-    _menu.hide()
-    _status.text = ""
     _has_snapshot = false
     Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -271,35 +244,18 @@ func _on_player_joined(id: int, player_name: String, colour: int) -> void:
 func _on_player_colour(id: int, colour: int) -> void:
     _set_colour(id, colour)
     if id == Net.player_id:
-        _colour_picker.color = _int_to_colour(colour)
-        _remember_colour()
+        _menu.set_colour(colour)
 
 
 func _set_colour(id: int, colour: int) -> void:
     _colours[id] = colour
     if _models.has(id):
-        Models.paint(_models[id], _int_to_colour(colour))
-
-
-func _remember_colour() -> void:
-    _colour_chosen = true
-    var cfg := ConfigFile.new()
-    cfg.load(SETTINGS_PATH)  # Missing on first run; that's fine.
-    cfg.set_value("player", "colour", _colour_to_int(_colour_picker.color))
-    cfg.save(SETTINGS_PATH)
+        Models.paint(_models[id], Models.colour(colour))
 
 
 ## A player's colour from the server, grey until it says.
 func _colour_of(id: int) -> Color:
-    return _int_to_colour(_colours.get(id, 0x808080))
-
-
-static func _colour_to_int(c: Color) -> int:
-    return (c.r8 << 16) | (c.g8 << 8) | c.b8
-
-
-static func _int_to_colour(rgb: int) -> Color:
-    return Color.hex((rgb << 8) | 0xff)
+    return Models.colour(_colours.get(id, 0x808080))
 
 
 func _on_player_left(id: int) -> void:
@@ -387,13 +343,6 @@ func _on_disconnected() -> void:
         _map_node.queue_free()
         _map_node = null
     Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-    _menu.show()
-    if _reject_reason != 0:
-        _status.text = "rejected: %s" % P.reject_text(_reject_reason)
-    elif not Net.error.is_empty():
-        _status.text = Net.error
-    else:
-        _status.text = "disconnected"
 
 
 func _local_tracer(weapon: int) -> void:
@@ -660,7 +609,7 @@ func _update_vehicles() -> void:
         model.transform = Transform3D(Basis(v.rot), v.pos)
         if model.get_meta("colour") != v.colour:
             model.set_meta("colour", v.colour)
-            model.get_meta("paint").albedo_color = _int_to_colour(v.colour)
+            model.get_meta("paint").albedo_color = Models.colour(v.colour)
         var names := PackedStringArray()
         for player in _occupants(id):
             names.append(_names.get(player, "?"))
@@ -735,75 +684,6 @@ func _build_ui() -> void:
     add_child(_hud)
 
     # The connect screen, over the HUD.
-    var layer := CanvasLayer.new()
-    add_child(layer)
-    var center := CenterContainer.new()
-    center.set_anchors_preset(Control.PRESET_FULL_RECT)
-    layer.add_child(center)
-    _menu = center
-    var box := VBoxContainer.new()
-    box.custom_minimum_size.x = 320
-    center.add_child(box)
-
-    var title := Label.new()
-    # Release builds stamp application/config/version (see `just release`).
-    var version: String = ProjectSettings.get_setting("application/config/version", "")
-    title.text = "LANsgibbing %s" % version if not version.is_empty() else "LANsgibbing"
-    title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-    box.add_child(title)
-    _address = LineEdit.new()
-    _address.placeholder_text = "server address (host:port)"
-    _address.text = "127.0.0.1:%d" % P.DEFAULT_PORT
-    box.add_child(_address)
-    _name = LineEdit.new()
-    _name.placeholder_text = "name"
-    _name.max_length = P.MAX_NAME_BYTES
-    var user := OS.get_environment("USER")
-    if user.is_empty():
-        user = OS.get_environment("USERNAME")  # Windows
-    _name.text = user.left(P.MAX_NAME_BYTES)
-    box.add_child(_name)
-    var colour_row := HBoxContainer.new()
-    var colour_label := Label.new()
-    colour_label.text = "colour"
-    colour_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-    colour_row.add_child(colour_label)
-    _colour_picker = ColorPickerButton.new()
-    _colour_picker.edit_alpha = false
-    _colour_picker.custom_minimum_size = Vector2(96, 0)
-    _colour_picker.color = Color(0.5, 0.5, 0.5)
-    _colour_picker.tooltip_text = "Your model's colour. Until you pick one, the server uses the colour it saved for your name."
-    var cfg := ConfigFile.new()
-    if cfg.load(SETTINGS_PATH) == OK and cfg.has_section_key("player", "colour"):
-        _colour_picker.color = _int_to_colour(int(cfg.get_value("player", "colour")))
-        _colour_chosen = true
-    _colour_picker.color_changed.connect(func(_c: Color) -> void: _remember_colour())
-    colour_row.add_child(_colour_picker)
-    box.add_child(colour_row)
-    var button := Button.new()
-    button.text = "Connect"
-    button.pressed.connect(_on_connect_pressed)
-    box.add_child(button)
-    _status = Label.new()
-    _status.autowrap_mode = TextServer.AUTOWRAP_WORD
-    box.add_child(_status)
-
-
-func _apply_cmdline() -> void:
-    var args := OS.get_cmdline_user_args()
-    var i := 0
-    var auto := false
-    while i < args.size() - 1:
-        match args[i]:
-            "--connect":
-                _address.text = args[i + 1]
-                auto = true
-            "--name":
-                _name.text = args[i + 1]
-            "--colour":
-                if args[i + 1].is_valid_hex_number():
-                    _colour_picker.color = _int_to_colour(args[i + 1].hex_to_int())
-                    _colour_chosen = true
-        i += 2
-    if auto:
-        _on_connect_pressed()
+    _menu = Menu.new()
+    _menu.name = "Menu"
+    add_child(_menu)

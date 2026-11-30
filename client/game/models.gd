@@ -24,6 +24,16 @@ const HEALTH_PACK_RED := Color(0.9, 0.05, 0.05)
 const HEALTH_PACK_DEPTH := 0.12
 
 
+## A colour as the protocol sends it, 0xRRGGBB.
+static func colour(rgb_value: int) -> Color:
+	return Color.hex((rgb_value << 8) | 0xff)
+
+
+## The other way: a Color as 0xRRGGBB.
+static func rgb(c: Color) -> int:
+	return (c.r8 << 16) | (c.g8 << 8) | c.b8
+
+
 ## A gun: an empty node at the grip with a box running forward (-Z) from
 ## it. Hidden until show_gun gives it a weapon.
 static func gun() -> Node3D:
