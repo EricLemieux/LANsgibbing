@@ -112,7 +112,7 @@ impl Server {
                 ..Default::default()
             },
         )
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("enet host: {e:?}")))?;
+        .map_err(|e| io::Error::other(format!("enet host: {e:?}")))?;
         let bans = persist.as_mut().map(Persist::take_bans).unwrap_or_default();
         Ok(Self {
             host,

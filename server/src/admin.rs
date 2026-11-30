@@ -431,7 +431,7 @@ async fn leaderboard(State(s): State<Shared>) -> Response {
     .await;
     let rows = match rows {
         Ok(r) => r,
-        Err(e) => return e,
+        Err(e) => return *e,
     };
     let mut h = String::from("<h1>Leaderboard</h1>");
     if rows.is_empty() {
@@ -507,7 +507,7 @@ async fn matches(State(s): State<Shared>, Query(q): Query<HashMap<String, String
     .await;
     let mut rows = match rows {
         Ok(r) => r,
-        Err(e) => return e,
+        Err(e) => return *e,
     };
     let more = rows.len() as i64 > PAGE_SIZE;
     rows.truncate(PAGE_SIZE as usize);
@@ -573,7 +573,7 @@ async fn match_detail(State(s): State<Shared>, Path(id): Path<i64>) -> Response 
     let (m, players) = match found {
         Ok(Some(found)) => found,
         Ok(None) => return not_found(&format!("There's no round {id}.")),
-        Err(e) => return e,
+        Err(e) => return *e,
     };
     let mut h = format!(
         "<h1>Round {}</h1><p class=\"summary\">{} · {} · ended {} · {} long · winner {}</p>",
@@ -660,7 +660,7 @@ async fn player(State(s): State<Shared>, Path(name): Path<String>) -> Response {
     let (name, created, seen, colour, ratings, recent) = match found {
         Ok(Some(found)) => found,
         Ok(None) => return not_found(&format!("No player is called {}.", esc(&name))),
-        Err(e) => return e,
+        Err(e) => return *e,
     };
     let mut h = format!(
         "<h1>{}{}</h1><p class=\"summary\">first seen {} · last seen {}</p>",
@@ -713,10 +713,10 @@ async fn player(State(s): State<Shared>, Path(name): Path<String>) -> Response {
 async fn query<T: Send + 'static>(
     s: &AppState,
     f: impl FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
-) -> Result<T, Response> {
+) -> Result<T, Box<Response>> {
     let Some(path) = s.db.clone() else {
         let body = "<h1>No database</h1><p>The server was started with <code>--no-db</code>, so nothing is saved.</p>";
-        return Err((StatusCode::NOT_FOUND, page("No database", body)).into_response());
+        return Err(Box::new((StatusCode::NOT_FOUND, page("No database", body)).into_response()));
     };
     let result = tokio::task::spawn_blocking(move || {
         let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
@@ -726,8 +726,8 @@ async fn query<T: Send + 'static>(
     .await;
     match result {
         Ok(Ok(v)) => Ok(v),
-        Ok(Err(e)) => Err(server_error(&e.to_string())),
-        Err(e) => Err(server_error(&e.to_string())),
+        Ok(Err(e)) => Err(Box::new(server_error(&e.to_string()))),
+        Err(e) => Err(Box::new(server_error(&e.to_string()))),
     }
 }
 
