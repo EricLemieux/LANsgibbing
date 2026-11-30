@@ -48,6 +48,8 @@ const CHASE_ELEVATION := 0.35
 const TYRE_WIDTH := 0.3
 ## Space between a tyre's inner face and the side of the car's body.
 const TYRE_GAP := 0.03
+const BLOOD := Color(0.5, 0.0, 0.02)
+const GIB := Color(0.65, 0.2, 0.22)
 
 var _yaw := 0.0
 var _pitch := 0.0
@@ -327,6 +329,9 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
 func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int, vehicle: int) -> void:
     if hit >= 0:
         _last_hit[hit] = {"headshot": headshot, "weapon": weapon}
+        # Our own model isn't drawn, so neither is our blood.
+        if hit != Net.player_id:
+            _bleed(end, (end - origin).normalized())
     if shooter == Net.player_id:
         # Our own tracer was drawn when we fired; only confirm hits. A
         # headshot gets a bigger, yellow marker, and a vehicle a grey one.
@@ -361,6 +366,7 @@ func _on_killed(killer: int, victim: int, cause: int) -> void:
     _kill_feed.add_child(line)
     get_tree().create_timer(KILL_FEED_SECONDS).timeout.connect(line.queue_free)
     if victim == Net.player_id:
+        _gib(_prediction.render_pos(), victim)
         var how := "killed by %s" % killer_name
         if cause == P.KILL_ROADKILL:
             how = "roadkill" if killer == victim else "run over by %s" % killer_name
@@ -368,6 +374,11 @@ func _on_killed(killer: int, victim: int, cause: int) -> void:
             how = "you blew up" if killer == victim else "blown up by %s" % killer_name
         _death_label.text = "%s\nrespawning..." % how
         _death_label.show()
+    else:
+        # Where the victim is drawn, which is inside their vehicle if in one.
+        var s := _interp.sample(victim)
+        if not s.is_empty():
+            _gib(s.pos, victim)
 
 
 func _on_disconnected() -> void:
@@ -871,6 +882,68 @@ func _explode(at: Vector3) -> void:
     fire.emitting = true
     debris.emitting = true
     get_tree().create_timer(2.5).timeout.connect(node.queue_free)
+
+
+## Blood from a hit at `at`, most of it carried on `along` the shot and a
+## little splashing back toward the shooter.
+func _bleed(at: Vector3, along: Vector3) -> void:
+    _play(at, 1.0, [
+        _chunks(BLOOD, 14, 0.06, along, 30.0, Vector2(1.5, 4.5), 0.5),
+        _chunks(BLOOD, 6, 0.05, -along, 45.0, Vector2(1.0, 2.5), 0.4),
+    ])
+
+
+## Gibs for a player killed standing at `pos`: a spray of blood all round
+## and chunks thrown up from their whole body, some in their colour.
+func _gib(pos: Vector3, id: int) -> void:
+    var spray := _chunks(BLOOD, 48, 0.07, Vector3.UP, 180.0, Vector2(2.0, 6.0), 0.8)
+    var meat := _chunks(GIB, 12, 0.16, Vector3.UP, 60.0, Vector2(3.0, 7.0), 1.0)
+    var cloth := _chunks(_int_to_colour(_colours.get(id, 0x808080)), 8, 0.14, Vector3.UP, 60.0, Vector2(3.0, 7.0), 1.0)
+    for p in [meat, cloth]:
+        p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+        p.emission_box_extents = Vector3(P.BODY_HALF_WIDTH, P.BODY_HEIGHT / 2, P.BODY_HALF_DEPTH)
+    _play(pos + Vector3.UP * P.BODY_HEIGHT / 2, 1.5, [spray, meat, cloth])
+
+
+## A one-shot burst of `amount` cubes `size` across, thrown along
+## `direction` within `spread` degrees at `speed` m/s (min, max), falling
+## and then shrinking away by the end of `lifetime` seconds.
+func _chunks(colour: Color, amount: int, size: float, direction: Vector3, spread: float, speed: Vector2, lifetime: float) -> CPUParticles3D:
+    var cube := BoxMesh.new()
+    cube.size = Vector3.ONE * size
+    var mat := StandardMaterial3D.new()
+    mat.albedo_color = colour
+    cube.material = mat
+    var p := CPUParticles3D.new()
+    p.mesh = cube
+    p.amount = amount
+    p.lifetime = lifetime
+    p.one_shot = true
+    p.explosiveness = 1.0
+    p.direction = direction
+    p.spread = spread
+    p.initial_velocity_min = speed.x
+    p.initial_velocity_max = speed.y
+    p.gravity = Vector3(0, -P.GRAVITY, 0)
+    p.scale_amount_min = 0.5
+    p.scale_amount_max = 1.5
+    var shrink := Curve.new()
+    shrink.add_point(Vector2(0.0, 1.0))
+    shrink.add_point(Vector2(0.6, 1.0))
+    shrink.add_point(Vector2(1.0, 0.0))
+    p.scale_amount_curve = shrink
+    return p
+
+
+## Starts one-shot `emitters` at `at` and frees them after `seconds`.
+func _play(at: Vector3, seconds: float, emitters: Array) -> void:
+    var node := Node3D.new()
+    node.position = at
+    add_child(node)
+    for e in emitters:
+        node.add_child(e)
+        e.emitting = true
+    get_tree().create_timer(seconds).timeout.connect(node.queue_free)
 
 
 func _cell(text: String, highlight: bool) -> Label:
