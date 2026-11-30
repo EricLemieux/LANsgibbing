@@ -53,19 +53,20 @@ test:
     cargo test --manifest-path server/Cargo.toml
     just e2e
 
-# Godot bots against throwaway servers on ports 7791-7799
+# Godot bots and the client against throwaway servers on ports 7790-7799
 e2e:
     #!/usr/bin/env bash
     set -euo pipefail
     srv=server/target/debug/lansgibbing-server
     cargo build -q --manifest-path server/Cargo.toml
     pids=()
-    trap 'kill "${pids[@]}" 2>/dev/null; rm -f "$big" "$db" "$db-wal" "$db-shm" "$kicklog" "$maplog"' EXIT
+    trap 'kill "${pids[@]}" 2>/dev/null; rm -f "$big" "$db" "$db-wal" "$db-shm" "$kicklog" "$maplog" "$smokelog"' EXIT
     # A ~50 KB map, so MapData reaches Godot in several ENet fragments.
     big=$(mktemp --suffix .map)
     db=$(mktemp -u --suffix .db)
     kicklog=$(mktemp)
     maplog=$(mktemp)
+    smokelog=$(mktemp)
     {
         printf 'lansgibbing-map 1\nname big\nbounds -100 -100 100 100\nspawn 0 0 0 0\n'
         for i in $(seq 0 1999); do
@@ -83,6 +84,8 @@ e2e:
     $srv --bind 127.0.0.1:7792 --map maps/garage.map --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
     # The only server that adds bots of its own: one, which walks about.
     $srv --bind 127.0.0.1:7791 --map maps/duel.map --lobby 2 --bot-skill 1 --no-db --no-admin 2>/dev/null & pids+=($!)
+    # A full game of good bots for the client's smoke test.
+    $srv --bind 127.0.0.1:7790 --lobby 6 --bot-skill 8 --no-db --no-admin 2>/dev/null & pids+=($!)
     sleep 0.3
 
     {{bot}} --server 127.0.0.1:7799 --name ada
@@ -176,6 +179,11 @@ e2e:
     curl -sf -X POST -H 'HX-Request: true' http://127.0.0.1:8796/kick/0
     echo
     wait $kicked && cat "$kicklog" || { cat "$kicklog"; exit 1; }
+
+    # The game client itself, headless, among bots. Godot logs script errors
+    # and carries on, so any in the output fail it too.
+    godot --headless --path client --scene res://tests/smoke.tscn -- --connect 127.0.0.1:7790 --name smoke 2>&1 | tee "$smokelog"
+    ! grep -qE '^(SCRIPT )?ERROR' "$smokelog" || { echo "smoke: errors above" >&2; exit 1; }
 
 # Needs xvfb-run and ffmpeg. Vulkan renders on the GPU even under Xvfb; on
 # OpenGL there Godot falls back to llvmpipe and manages about 24 fps.

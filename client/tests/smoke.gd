@@ -1,0 +1,100 @@
+extends Node
+## Smoke test for the game client (game/main.gd and what it builds), run by
+## `just e2e`. tests/smoke.tscn puts this node under the main scene, which
+## joins a server full of AI bots from the command line:
+##
+##   godot --headless --path client --scene res://tests/smoke.tscn -- --connect 127.0.0.1:7790 --name smoke
+##
+## Headless Godot draws nothing, but every script still runs. Once joined, the
+## driver fakes one of each event the client draws (a shot into a wall and one
+## into a player, a rocket, a burning car, a kill, an intermission, a map
+## change) by emitting Net's own signals, so it uses no names inside the
+## client. The bots supply real ones. Then it drops the connection, joins
+## again, and plays on. It prints PASS and exits 0, or FAIL and exits 1 if
+## a step never happens. Godot only logs script errors and carries on, so
+## `just e2e` also fails if the output has any.
+
+const P := preload("res://net/protocol.gd")
+## Any wait longer than this has gone wrong.
+const TIMEOUT := 15.0
+## Real play, with the bots, after each join.
+const PLAY_SECONDS := 4.0
+
+var _tick := 0
+var _others: Array[int] = []
+var _vehicles: Array = []
+
+
+func _ready() -> void:
+	Net.snapshot_received.connect(_on_snapshot)
+	_run()
+
+
+func _on_snapshot(tick: int, _seq: int, entities: Array, vehicles: Array) -> void:
+	_tick = tick
+	_others.clear()
+	for e in entities:
+		if e.player_id != Net.player_id:
+			_others.append(e.player_id)
+	_vehicles = vehicles
+
+
+func _run() -> void:
+	var address: String = OS.get_cmdline_user_args()[OS.get_cmdline_user_args().find("--connect") + 1]
+	var host_port := address.rsplit(":", true, 1)
+	if not await _until(func() -> bool: return not _others.is_empty() and not _vehicles.is_empty(), "joined with bots and vehicles"):
+		return
+	_fake_events()
+	await _sleep(PLAY_SECONDS)
+
+	# As if the server went away, then the player joins again.
+	Net.close()
+	Net.disconnected.emit()
+	await _sleep(0.5)
+	_tick = 0
+	_others.clear()
+	Net.connect_to_server(host_port[0], host_port[1].to_int(), "smoke")
+	if not await _until(func() -> bool: return _tick > 0 and not _others.is_empty(), "joined again"):
+		return
+	_fake_events()
+	await _sleep(PLAY_SECONDS)
+	print("PASS")
+	get_tree().quit(0)
+
+
+func _fake_events() -> void:
+	var me := Net.player_id
+	var other: int = _others[0]
+	var car: Dictionary = _vehicles[0]
+	var here := Vector3(0, 1.5, 0)
+	# Into a wall, into a car and into a player.
+	Net.shot_fired.emit(other, here, here + Vector3(5, 0, 0), -1, false, P.WEAPON_RIFLE, -1)
+	Net.shot_fired.emit(other, here, car.pos, -1, false, P.WEAPON_PISTOL, car.id)
+	Net.shot_fired.emit(me, here, here + Vector3(0, 0, 5), other, true, P.WEAPON_SNIPER, -1)
+	# Ours and someone else's, both blowing up a few metres out.
+	for shooter in [me, other]:
+		Net.rocket_fired.emit(0xfff0 + shooter, shooter, _tick, here, Vector3.FORWARD)
+		Net.rocket_exploded.emit(0xfff0 + shooter, here + Vector3.FORWARD * 3, false)
+	Net.vehicle_destroyed.emit(car.id, car.pos)
+	for cause in [P.KILL_SHOT, P.KILL_ROADKILL, P.KILL_EXPLOSION, P.KILL_ROCKET]:
+		Net.killed.emit(me, other, cause)
+	Net.match_state.emit(P.PHASE_INTERMISSION, _tick + 30, 20, other)
+	Net.match_state.emit(P.PHASE_PLAYING, _tick + 3000, 20, -1)
+	Net.map_loaded.emit(Net.map, "deathmatch")
+
+
+## Waits for `done` to return true, or fails naming `what`.
+func _until(done: Callable, what: String) -> bool:
+	var waited := 0.0
+	while not done.call():
+		if waited > TIMEOUT:
+			print("FAIL: never %s" % what)
+			get_tree().quit(1)
+			return false
+		await get_tree().process_frame
+		waited += get_process_delta_time()
+	return true
+
+
+func _sleep(seconds: float) -> void:
+	await get_tree().create_timer(seconds).timeout
