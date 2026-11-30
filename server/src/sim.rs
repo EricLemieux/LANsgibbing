@@ -1382,7 +1382,7 @@ spawn 0 0 -12 3.1416
     }
 
     #[test]
-    fn pistol_fires_once_per_press_twice_a_second() {
+    fn pistol_fires_once_per_press_every_8_inputs() {
         let mut w = duel(10.0);
         place(&mut w, 1, [5.0, 0.0, -10.0]);
         // Held for five inputs: one shot.
@@ -1394,7 +1394,7 @@ spawn 0 0 -12 3.1416
         // Presses during the wait are wasted; the first one after it fires.
         press(&mut w, 6, 0);
         let mut seq = 6;
-        assert_eq!(click(&mut w, &mut seq, 15), vec![17, 33]);
+        assert_eq!(click(&mut w, &mut seq, 15), vec![9, 17, 25, 33]);
     }
 
     #[test]
