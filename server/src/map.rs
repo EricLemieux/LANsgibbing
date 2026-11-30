@@ -408,10 +408,8 @@ impl Map {
         if !flat.blocked {
             return flat.pos;
         }
-        if resting && !flat.wall {
-            if let Some(p) = self.step_up(pos, axis, delta, flat.pos) {
-                return p;
-            }
+        if resting && !flat.wall && let Some(p) = self.step_up(pos, axis, delta, flat.pos) {
+            return p;
         }
         match flat.normal {
             Some(n) if n[1].abs() < WALKABLE_NORMAL_Y => self.slide(pos, axis, delta, flat.pos, n),

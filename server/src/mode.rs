@@ -67,19 +67,15 @@ impl GameMode for Deathmatch {
     }
 
     fn on_kill(&mut self, scores: &mut Scores, killer: u8, victim: u8) {
-        if killer != victim {
-            if let Some(row) = scores.get_mut(&killer) {
-                row.score = row.score.saturating_add(1);
-            }
+        if killer != victim && let Some(row) = scores.get_mut(&killer) {
+            row.score = row.score.saturating_add(1);
         }
     }
 
     fn round_end(&self, scores: &Scores, elapsed_ticks: u32) -> Option<RoundEnd> {
         let leader = leader(scores);
-        if let Some((id, score)) = leader {
-            if self.score_limit > 0 && score >= self.score_limit {
-                return Some(RoundEnd::Winner(id));
-            }
+        if let Some((id, score)) = leader && self.score_limit > 0 && score >= self.score_limit {
+            return Some(RoundEnd::Winner(id));
         }
         if elapsed_ticks < self.time_limit_ticks {
             return None;

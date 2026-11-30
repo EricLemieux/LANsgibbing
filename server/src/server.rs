@@ -621,10 +621,10 @@ impl Server {
                         self.ratings.insert(slot, rating);
                         changed = true;
                         // A player who didn't choose gets their saved colour.
-                        if let (Some(saved), Some(&(current, false))) = (colour, self.colours.get(&slot)) {
-                            if saved != current {
-                                recoloured.push((slot, saved));
-                            }
+                        if let (Some(saved), Some(&(current, false))) = (colour, self.colours.get(&slot))
+                            && saved != current
+                        {
+                            recoloured.push((slot, saved));
                         }
                     }
                 }

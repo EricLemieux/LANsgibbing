@@ -184,10 +184,8 @@ impl Game {
                 if let Some(row) = self.scores.get_mut(&victim) {
                     row.deaths = row.deaths.saturating_add(1);
                 }
-                if killer != victim {
-                    if let Some(row) = self.scores.get_mut(&killer) {
-                        row.kills = row.kills.saturating_add(1);
-                    }
+                if killer != victim && let Some(row) = self.scores.get_mut(&killer) {
+                    row.kills = row.kills.saturating_add(1);
                 }
                 self.mode.on_kill(&mut self.scores, killer, victim);
                 self.events.push(MatchEvent::Scores);
