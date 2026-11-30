@@ -1,6 +1,6 @@
 # LANsgibbing wire protocol
 
-Version **16**. This file is the source of truth. `server/src/protocol.rs` and
+Version **17**. This file is the source of truth. `server/src/protocol.rs` and
 `client/net/protocol.gd` mirror it by hand, so change all three together and
 bump `PROTOCOL_VERSION` when the wire format changes.
 
@@ -33,7 +33,7 @@ packet it can't decode.
 
 | Name | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 16 | |
+| `PROTOCOL_VERSION` | 17 | |
 | `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
@@ -53,6 +53,9 @@ packet it can't decode.
 | `WEAPON_RANGE` | 100.0 | m, for every weapon |
 | `PICKUP_RADIUS` | 1.5 | m from a player's position to a weapon they can pick up |
 | `WEAPON_RESPAWN_TICKS` | 300 | Server ticks from a weapon being picked up to its spawner filling again (10 s) |
+| `HEALTH_PACK_HALF_WIDTH` | 0.3 | Half the width of a health pack's box, on X and Z |
+| `HEALTH_PACK_HEIGHT` | 0.8 | Height of a health pack's box |
+| `HEALTH_RESPAWN_TICKS` | 600 | Server ticks from a health pack being taken to it coming back (20 s) |
 | `RESPAWN_TICKS` | 90 | Server ticks from death to respawn (3 s) |
 | `MAX_REWIND_TICKS` | 10 | Lag compensation rewinds at most this far (~333 ms) |
 | `VEHICLE_REACH` | 1.5 | m from the middle of a player's collision box to the nearest point of a vehicle they can get into |
@@ -100,6 +103,20 @@ without a name picks one of the game's weapons at random each time it
 fills. Every spawner fills when the server starts and at the start of each
 round.
 
+## Health packs
+
+A health pack heals a player back to `MAX_HEALTH`. Its box runs
+`HEALTH_PACK_HALF_WIDTH` either side of the pack's position on X and Z, and
+`HEALTH_PACK_HEIGHT` up from it. A living player on foot with less than
+`MAX_HEALTH` takes a pack when their collision box touches its box (overlaps
+it or meets it face to face). There's no button to press. A player at full
+health walks through one and leaves it, and so does anyone in a vehicle. A
+pack that's been taken comes back `HEALTH_RESPAWN_TICKS` later. Every pack
+is there when the server starts and at the start of each round.
+
+Clients draw a pack as a red plus of two bars, as wide as its box and with
+its top at the box's top, turning about the pack's vertical axis.
+
 ## Coordinates
 
 Godot conventions: Y up, -Z forward, metres. `yaw` is radians around +Y, 0
@@ -125,6 +142,8 @@ vehicle X Y Z YAW [KIND]            vehicle spawner, up to 16; X Y Z is the
                                     ground under the vehicle's centre and
                                     KIND a vehicle from the table in
                                     Vehicles, `car` if left out
+health X Y Z                        health pack, up to 64; X Y Z is the
+                                    middle of the bottom of its box
 ```
 
 A box runs from MIN to MAX. With three more numbers (radians) it's rotated
@@ -133,9 +152,9 @@ about its centre: its own X, Y and Z axes are the columns of
 Positive pitch raises the box's -Z end, so a tilted box makes a ramp. All
 three zero is the same as leaving them out.
 
-The server rejects maps over 64 KiB, boxes with min not below max, spawns
-or weapon spawners outside the bounds or where a player standing there
-would overlap a box, and vehicle spawners below the floor or where the
+The server rejects maps over 64 KiB, boxes with min not below max, spawns,
+weapon spawners or health packs outside the bounds or where a player
+standing there would overlap a box, and vehicle spawners below the floor or where the
 corners or centre of one of the vehicle's boxes, at rest there, would be
 outside the bounds or inside a box. It loads a map at
 startup (`--map`), the admin can switch to another (see Rounds), and it
@@ -148,7 +167,8 @@ named `Spawn*` become spawns that face along their Y rotation.
 `WeaponSpawner` nodes (`client/tools/weapon_spawner.gd`) become weapon
 spawners, for the weapon picked in their inspector or a random one, and
 `VehicleSpawner` nodes (`client/tools/vehicle_spawner.gd`) become vehicle
-spawners facing along their Y rotation. Rotated nodes become rotated boxes,
+spawners facing along their Y rotation, and `HealthPack` nodes
+(`client/tools/health_pack.gd`) become health packs. Rotated nodes become rotated boxes,
 except that a box turned only by quarter turns is written axis-aligned.
 
 ## Collision
@@ -255,7 +275,8 @@ getting out of a vehicle, so `resting` needs no extra state.
 1. Respawn players whose `RESPAWN_TICKS` are up, at full health with the
    spawn loadout, at the map spawn farthest from other living players,
    facing the spawn's yaw. Then fill weapon spawners whose
-   `WEAPON_RESPAWN_TICKS` are up, and put back vehicles whose
+   `WEAPON_RESPAWN_TICKS` are up, put back health packs whose
+   `HEALTH_RESPAWN_TICKS` are up, and put back vehicles whose
    `VEHICLE_RESPAWN_TICKS` are up.
 2. Each player with a queued input pops one and runs the per-input
    simulation. A player with no queued input isn't simulated at all that
@@ -281,16 +302,20 @@ getting out of a vehicle, so `resting` needs no extra state.
    those that hit something (see Rockets). Then launch the rockets fired
    this tick, which first move on the next tick.
 6. Vehicles with no health left blow up (see Vehicles).
-7. Players who pressed interact and are still alive interact (see
-   Vehicles), lowest player ID first, so if two reach for one weapon the
-   lower ID gets it, and if two get into an empty vehicle the lower ID
-   drives.
+7. Hurt players take the health packs they touch (see Health packs),
+   lowest player ID first, so if two touch one pack the lower ID gets it.
+   Every player is checked, whether or not they had an input to simulate,
+   and this comes after damage, so a shot that hurts someone standing on a
+   pack is healed on the same tick. Then players who pressed interact and
+   are still alive interact (see Vehicles), lowest player ID first, so if
+   two reach for one weapon the lower ID gets it, and if two get into an
+   empty vehicle the lower ID drives.
 8. Count kills and deaths, let the game mode score them, and check whether
    the round is over (see Rounds).
 9. Send `ShotFired`, `RocketFired`, `RocketExploded`, `VehicleDestroyed`,
    `Killed`, `Spawned` and `MatchState` events, one `Scoreboard` if any
-   score changed, one `Pickups` if any weapon spawner changed, then a
-   `Snapshot` to each client.
+   score changed, one `Pickups` if any weapon spawner or health pack
+   changed, then a `Snapshot` to each client.
 
 ## Hitboxes
 
@@ -468,7 +493,7 @@ the first of `--weapons`, or `none`). There is one mode so far:
 After a round comes an intermission (`--intermission`, default 10 s).
 Players can move and shoot, but nothing does damage. Then scores reset to
 zero, everyone respawns with the spawn loadout, every weapon spawner fills,
-and the next round starts on the same map.
+every health pack comes back, and the next round starts on the same map.
 
 The web admin can also start a new round straight away, on any map in the
 server's maps folder (`--maps`, default `maps`) and with any set of the
@@ -554,7 +579,7 @@ after a frame hitch, stays well inside the allowance.
 | 0x0A | `Scoreboard` | 1 | `u8 count`, then `count` × (`u8 player_id`, `i16 score`, `u16 kills`, `u16 deaths`, `u16 rating`) |
 | 0x0B | `MatchState` | 1 | `u8 phase` (1 playing, 2 intermission), `u32 ends_at_tick`, `i16 score_limit`, `u8 winner` (0xff = none or draw) |
 | 0x0C | `PlayerColour` | 1 | `u8 player_id`, `u32 colour` |
-| 0x0D | `Pickups` | 1 | `u8 count`, then `count` × `u8 weapon` (0 = empty) |
+| 0x0D | `Pickups` | 1 | `u8 count`, then `count` × `u8 weapon` (0 = empty), then `u8 health_count` and `health_count` × `u8` (1 = there, 0 = taken) |
 | 0x0E | `VehicleDestroyed` | 1 | `u8 vehicle`, `f32×3 pos` |
 | 0x0F | `RocketFired` | 1 | `u16 rocket`, `u8 shooter`, `u32 tick`, `f32×3 origin`, `f32×3 dir` |
 | 0x11 | `RocketExploded` | 1 | `u16 rocket`, `f32×3 pos`, `u8 hit` (1 if the blast reached a player other than the shooter) |
@@ -584,8 +609,9 @@ the server tick the rocket was at `origin`, so clients can place it on any
 later tick (see Rockets) without it being in snapshots.
 
 `Pickups` lists what each of the map's weapon spawners holds, in the order
-they appear in the map text. A client drops one whose count doesn't match
-its own parse of the map.
+they appear in the map text, then whether each of its health packs is
+there, also in map order. A client drops one whose counts don't match its
+own parse of the map.
 
 `Reject` reasons: 1 version mismatch, 2 server full, 3 bad name (empty,
 over `MAX_NAME_BYTES`, a space at either end, control characters, or
@@ -610,8 +636,8 @@ the game, including the new player. It broadcasts the new player's
 player's `Spawned` and a `Scoreboard`.
 `PlayerLeft` goes to everyone when a player disconnects. `PlayerColour` goes
 to everyone when a player's colour changes after `PlayerJoined`. `Pickups`
-goes to everyone at the end of any tick in which a weapon was picked up or
-a spawner filled.
+goes to everyone at the end of any tick in which a weapon was picked up, a
+spawner filled, or a health pack was taken or came back.
 
 `MapData.hash` is 32-bit FNV-1a over the map text with `\r` bytes removed.
 The client checks it and its own parse of the text, and disconnects if
@@ -637,7 +663,8 @@ up to `last_input_seq`, and replays the rest. It tells presses from holds
 in the replay using the buttons of input `last_input_seq`, which is the
 input the server last simulated. Swaps and shots are predicted this way;
 pickups aren't, since they depend on other players, so a picked-up weapon
-shows up with the snapshot that acks the press. Getting into or out of a
+shows up with the snapshot that acks the press. Health isn't predicted at
+all: it comes from snapshots, health packs included. Getting into or out of a
 vehicle isn't predicted either, and a player inside one isn't predicted at
 all: its snapshots place them. Prediction error only counts for inputs
 where both the prediction and the server had the player on foot. Remote

@@ -35,8 +35,9 @@ signal scoreboard(rows: Array)
 ## `winner` is -1 for none or a draw.
 signal match_state(phase: int, ends_at_tick: int, score_limit: int, winner: int)
 ## What each of the map's weapon spawners holds, in map order (P.WEAPON_NONE
-## when empty). Comes after `map_loaded`.
-signal pickups(weapons: Array)
+## when empty), and whether each health pack is there. Comes after
+## `map_loaded`.
+signal pickups(weapons: Array, health: Array)
 signal disconnected
 
 enum State { DISCONNECTED, CONNECTING, JOINED }
@@ -160,10 +161,10 @@ func _on_packet(data: PackedByteArray) -> void:
 		P.ID_MATCH_STATE:
 			match_state.emit(msg.phase, msg.ends_at_tick, msg.score_limit, msg.winner)
 		P.ID_PICKUPS:
-			if map == null or msg.weapons.size() != map.weapons.size():
-				push_warning("dropping Pickups for %d spawners" % msg.weapons.size())
+			if map == null or msg.weapons.size() != map.weapons.size() or msg.health.size() != map.health_packs.size():
+				push_warning("dropping Pickups for %d spawners and %d health packs" % [msg.weapons.size(), msg.health.size()])
 				return
-			pickups.emit(msg.weapons)
+			pickups.emit(msg.weapons, msg.health)
 		P.ID_SNAPSHOT:
 			if map != null:
 				snapshot_received.emit(msg.tick, msg.last_input_seq, msg.entities, msg.vehicles)

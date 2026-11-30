@@ -42,8 +42,8 @@ Maps start as Godot scenes in `client/maps_src/`. Open the client in the
 editor (`godot -e --path client`) and pick the Map tab at the top, beside 2D,
 3D and Script. With a map scene open, the tab has three parts:
 
-- On the left, a palette adds a block, a ramp, a spawn, a spawner for each
-  weapon (or a random one) and a car spawner, on whatever surface is in the
+- On the left, a palette adds a block, a ramp, a spawn, a health pack, a
+  spawner for each weapon (or a random one) and a car spawner, on whatever surface is in the
   middle of the view. Spawns, cars and ramps face away from the camera.
 - In the middle, a 3D view. Click selects, Shift+click adds to the
   selection, and dragging a node slides it along the floor. Q, W, E and R
@@ -56,8 +56,8 @@ editor (`godot -e --path client`) and pick the Map tab at the top, beside 2D,
   position, a block's size and yaw, pitch and roll, a spawn's facing, or a
   spawner's weapon or vehicle.
 
-Spawns show as a player-sized box with an arrow the way players face, and
-weapon spawners as their pad. The dark floor is the play area the map gets,
+Spawns show as a player-sized box with an arrow the way players face,
+weapon spawners as their pad, and health packs as the red plus players see. The dark floor is the play area the map gets,
 which is the X and Z extent of all the blocks.
 
 Saving the scene writes `maps/NAME.map`, unless Export on save is unticked.
@@ -179,6 +179,19 @@ Random spawners pick from `--weapons`, and spawners for any other weapon
 stay empty. Players spawn holding `--spawn-weapon`, which defaults to the
 first of `--weapons`. The web admin can change the weapons for a new round.
 
+## Health packs
+
+A red plus is a health pack. Walk into one while you're hurt and you're
+back to 100 health, with a green flash. At full health you walk straight
+through and leave it for someone else. A pack comes back 20 s after it's
+taken, and every pack is back at the start of a round. The arena has two,
+behind the low walls on opposite sides.
+
+Maps place them with `health X Y Z` lines, where X Y Z is the floor under
+the plus. In a map scene, add one from the Map tab's palette or with Add
+Node > HealthPack, and put it where it should sit. Saving the scene, or
+`just export-map NAME`, writes the lines.
+
 ## Vehicles
 
 Cars sit at spawners on the arena and ramps maps (`maps/garage.map` is a
@@ -234,7 +247,7 @@ round, so a game mixes good bots and bad ones. One number, like
 | 0 | Stands still: target practice |
 | 1 | Walks about and never shoots |
 | 2 | Stands and shoots once it notices you, nearly a second later, and mostly misses |
-| 3 | Also hears shots, picks up better weapons and swaps between them |
+| 3 | Also hears shots, picks up better weapons and swaps between them, and goes for a health pack when down to 60 health |
 | 4 to 6 | Strafes, keeps its distance, hunts people it's heard or lost sight of, and won't blow itself up with a rocket. From 5 it leads rockets |
 | 7 to 9 | Hops about in fights and swaps off a sniper while it waits to fire again |
 | 10 | About as good as a person: reacts in a quarter of a second, and aims for the head |

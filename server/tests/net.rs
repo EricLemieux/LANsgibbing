@@ -566,7 +566,7 @@ fn admin_starts_a_new_round_on_another_map() {
     // The duel map's sniper and rocket spawners have nothing to hold.
     assert!(flash.contains("New round on duel with rifle. 2 weapon spawners stay empty"), "{flash}");
     let duel = std::fs::read_to_string(format!("{MAPS}/duel.map")).unwrap();
-    a.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Pickups(p) if p.len() == 3)));
+    a.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Pickups { weapons, .. } if weapons.len() == 3)));
     // Everything about the new round comes after its map. The join's
     // messages are still in the inbox before it.
     let msgs = a.take();
@@ -576,7 +576,8 @@ fn admin_starts_a_new_round_on_another_map() {
         ServerMsg::MapData { name: "duel".into(), mode: "deathmatch".into(), hash: fnv1a(&duel), source: duel.clone() }
     );
     assert!(round.iter().any(|m| matches!(m, ServerMsg::MatchState { phase: 1, .. })), "{round:?}");
-    assert!(round.contains(&ServerMsg::Pickups(vec![Some(Weapon::Rifle), None, None])), "{round:?}");
+    let pickups = ServerMsg::Pickups { weapons: vec![Some(Weapon::Rifle), None, None], health: vec![] };
+    assert!(round.contains(&pickups), "{round:?}");
     let spawn = round.iter().find_map(|m| match m {
         ServerMsg::Spawned { player_id, pos, .. } if *player_id == id => Some(*pos),
         _ => None,
@@ -731,7 +732,14 @@ fn colours_are_chosen_saved_and_restored() {
 
 fn pickups(c: &Client) -> Option<Vec<Option<Weapon>>> {
     c.inbox.iter().rev().find_map(|m| match m {
-        ServerMsg::Pickups(p) => Some(p.clone()),
+        ServerMsg::Pickups { weapons, .. } => Some(weapons.clone()),
+        _ => None,
+    })
+}
+
+fn health_packs(c: &Client) -> Option<Vec<bool>> {
+    c.inbox.iter().rev().find_map(|m| match m {
+        ServerMsg::Pickups { health, .. } => Some(health.clone()),
         _ => None,
     })
 }
@@ -770,6 +778,39 @@ fn weapon_rules_pickups_and_swaps() {
     c.play(seq, |_| Input { buttons: BTN_SWAP, ..Default::default() }, |c| {
         loadout(c, id) == Some(([Some(Pistol), Some(Rifle)], 0))
     });
+}
+
+#[test]
+fn health_packs_heal_whoever_stands_on_them_when_hurt() {
+    use lansgibbing_server::protocol::MAX_HEALTH;
+    // The second player spawns at (-12, 0, 0), on the pack, and the first
+    // at (12, 0, 0).
+    let addr = start_server_with(&format!("{OPEN_MAP}health -12 0 0\n"));
+    let mut a = Client::connect(addr);
+    let a_id = a.hello("a");
+    let mut b = Client::connect(addr);
+    let b_id = b.hello("b");
+    a.wait_until(|c| c.latest_snapshot().is_some_and(|(_, _, e)| e.len() == 2));
+    // At full health they leave it there.
+    assert_eq!(health_packs(&a), Some(vec![true]));
+
+    // One pistol shot, at the body 24 m off.
+    let pitch = (-0.9f32 / 24.0).atan();
+    let yaw = std::f32::consts::FRAC_PI_2;
+    let input = |seq| Input { yaw, pitch, buttons: if seq == 1 { BTN_FIRE } else { 0 }, ..Default::default() };
+    a.play(0, input, |c| health_packs(c) == Some(vec![false]));
+    let body_shot = |m: &ServerMsg| match m {
+        ServerMsg::ShotFired { shooter, hit: Some(h), headshot, .. } => (*shooter, *h, *headshot) == (a_id, b_id, false),
+        _ => false,
+    };
+    assert!(a.inbox.iter().any(body_shot), "{:?}", a.inbox);
+    // It took the pack on the tick the shot hurt them, so no snapshot shows
+    // the hurt.
+    a.take();
+    a.wait_until(|c| c.latest_snapshot().is_some());
+    let (_, _, entities) = a.latest_snapshot().unwrap();
+    let b_now = entities.iter().find(|e| e.player_id == b_id).unwrap();
+    assert!(b_now.alive && b_now.health == MAX_HEALTH, "{b_now:?}");
 }
 
 fn vehicles(c: &Client) -> Option<Vec<lansgibbing_server::protocol::VehicleState>> {

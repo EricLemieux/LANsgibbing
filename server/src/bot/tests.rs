@@ -8,8 +8,8 @@ use super::{Brain, Nav};
 use crate::game::{Game, MatchEvent};
 use crate::map::{Map, Vec3};
 use crate::mode::Deathmatch;
-use crate::protocol::{Input, ServerMsg, Weapon, TICK_RATE};
-use crate::server::event_msg;
+use crate::protocol::{Input, ServerMsg, Weapon, MAX_HEALTH, TICK_RATE};
+use crate::server::{event_msg, pickups_msg};
 use crate::sim::WeaponRules;
 
 fn load(name: &str) -> Arc<Map> {
@@ -26,6 +26,11 @@ struct Played {
 
 /// Bots of the given skills play `secs` of deathmatch on `map`.
 fn play(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32) -> Played {
+    play_after(map, rules, skills, secs, |_| {})
+}
+
+/// As `play`, with `setup` run on the game once the bots are in.
+fn play_after(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32, setup: impl FnOnce(&mut Game)) -> Played {
     let nav = Arc::new(Nav::build(&map));
     let mode = Deathmatch { score_limit: 0, time_limit_ticks: u32::MAX / 2, weapons: rules };
     let mut game = Game::new(map.clone(), Box::new(mode), 300);
@@ -35,9 +40,10 @@ fn play(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32) -> Played {
         let mut b = Brain::new(i as u8, skill, 1000 + i as u64);
         b.set_map(map.clone());
         b.set_nav(nav.clone());
-        b.handle(&ServerMsg::Pickups(game.world.pickups()));
+        b.handle(&pickups_msg(&game.world));
         brains.push(b);
     }
+    setup(&mut game);
     let mut played = Played { game, events: Vec::new(), trail: vec![Vec::new(); skills.len()] };
     for seq in 1..=secs * TICK_RATE as u32 {
         let game = &mut played.game;
@@ -51,7 +57,7 @@ fn play(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32) -> Played {
             })
             .collect();
         played.events.extend(msgs.iter().cloned());
-        msgs.push(ServerMsg::Pickups(game.world.pickups()));
+        msgs.push(pickups_msg(&game.world));
         let (entities, vehicles) = (game.world.snapshot(), game.world.vehicle_states());
         msgs.push(ServerMsg::Snapshot { tick: game.world.tick, last_input_seq: 0, entities, vehicles });
         for (i, b) in brains.iter_mut().enumerate() {
@@ -115,6 +121,23 @@ weapon 0 2 0 sniper
     let p = play(Arc::new(Map::parse(tower).unwrap()), WeaponRules::default(), &[7], 20);
     let me = p.game.world.player(0).unwrap();
     assert_eq!(me.weapons, [Some(Weapon::Pistol), Some(Weapon::Sniper)]);
+}
+
+#[test]
+fn hurt_bots_fetch_health_from_behind_a_wall() {
+    let clinic = "\
+lansgibbing-map 1
+name clinic
+bounds -10 -10 10 10
+box -4 0 -1 4 2 1
+spawn 0 0 5 0
+health 0 0 -5
+";
+    let p = play_after(Arc::new(Map::parse(clinic).unwrap()), WeaponRules::default(), &[5], 10, |g| {
+        g.world.set_health(0, 40)
+    });
+    assert_eq!(p.game.world.player(0).unwrap().health, MAX_HEALTH);
+    assert_eq!(p.game.world.health_packs(), vec![false]);
 }
 
 /// Not a check: a table of two-minute duels between skill levels, for

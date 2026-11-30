@@ -20,7 +20,7 @@ use crate::protocol::{
     PROTOCOL_VERSION, TICK_RATE,
 };
 use crate::rng::Rng;
-use crate::sim::GameEvent;
+use crate::sim::{GameEvent, World};
 
 /// Extra ENet slots beyond MAX_PLAYERS, so a client on a full server gets a
 /// `Reject(ServerFull)` instead of a silent connection timeout.
@@ -311,7 +311,7 @@ impl Server {
         }
         self.send(peer, &self.map_data.clone());
         self.send(peer, &self.match_state());
-        self.send(peer, &ServerMsg::Pickups(self.game.world.pickups()));
+        self.send(peer, &pickups_msg(&self.game.world));
         let roster: Vec<_> = self
             .game
             .world
@@ -435,7 +435,7 @@ impl Server {
             }
         }
         if pickups_changed {
-            let pickups = ServerMsg::Pickups(self.game.world.pickups());
+            let pickups = pickups_msg(&self.game.world);
             for &peer in &peers {
                 self.send(peer, &pickups);
             }
@@ -818,8 +818,13 @@ impl Server {
     }
 }
 
+/// What every weapon spawner holds and which health packs are there.
+pub(crate) fn pickups_msg(world: &World) -> ServerMsg {
+    ServerMsg::Pickups { weapons: world.pickups(), health: world.health_packs() }
+}
+
 /// The message that tells clients about a world event. Pickups has none:
-/// the server sends one `Pickups` for all of a tick's.
+/// the server sends one `Pickups` (`pickups_msg`) for all of a tick's.
 pub(crate) fn event_msg(event: GameEvent) -> Option<ServerMsg> {
     Some(match event {
         GameEvent::Shot { shooter, weapon, origin, end, hit, headshot, vehicle } => {

@@ -171,7 +171,7 @@ func _initialize() -> void:
 		prediction.map = m
 		if phase == "awaiting_map" and m.name == opts.new_map:
 			new_map_seen = true)
-	net.pickups.connect(func(weapons: Array) -> void: pickups = weapons)
+	net.pickups.connect(func(weapons: Array, _health: Array) -> void: pickups = weapons)
 	net.match_state.connect(func(phase: int, _ends: int, _limit: int, winner: int) -> void:
 		phase_seen.append(phase)
 		if phase == P.PHASE_INTERMISSION and winner == net.player_id:

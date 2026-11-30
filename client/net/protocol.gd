@@ -1,7 +1,7 @@
 ## Wire format. Mirrors protocol/PROTOCOL.md and server/src/protocol.rs; keep
 ## all three in sync.
 
-const PROTOCOL_VERSION := 16
+const PROTOCOL_VERSION := 17
 const TICK_RATE := 30
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
@@ -24,6 +24,12 @@ const MAX_HEALTH := 100
 const WEAPON_RANGE := 100.0
 const PICKUP_RADIUS := 1.5
 const WEAPON_RESPAWN_TICKS := 300
+## Health packs; see protocol.rs. A pack's box is HEALTH_PACK_HALF_WIDTH
+## either side of its position on X and Z and HEALTH_PACK_HEIGHT tall, and a
+## hurt player whose collision box touches it takes it.
+const HEALTH_PACK_HALF_WIDTH := 0.3
+const HEALTH_PACK_HEIGHT := 0.8
+const HEALTH_RESPAWN_TICKS := 600
 const RESPAWN_TICKS := 90
 ## Vehicles; see protocol.rs. Players get in from VEHICLE_REACH of one, and
 ## one going ROADKILL_SPEED (m/s) kills anyone on foot it touches.
@@ -333,10 +339,10 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			var winner := b.get_u8()
 			msg.winner = -1 if winner == NO_PLAYER else winner
 		ID_PICKUPS:
-			if n < 2:
+			if n < 3:
 				return {}
 			var count := b.get_u8()
-			if n != 2 + count:
+			if n < 3 + count:
 				return {}
 			msg.weapons = []
 			for i in count:
@@ -344,6 +350,15 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				if w != WEAPON_NONE and not WEAPONS.has(w):
 					return {}
 				msg.weapons.append(w)
+			var packs := b.get_u8()
+			if n != 3 + count + packs:
+				return {}
+			msg.health = []
+			for i in packs:
+				var there := b.get_u8()
+				if there > 1:
+					return {}
+				msg.health.append(there == 1)
 		ID_SNAPSHOT:
 			if n < SNAPSHOT_HEADER_BYTES:
 				return {}

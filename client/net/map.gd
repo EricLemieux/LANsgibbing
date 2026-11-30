@@ -42,6 +42,8 @@ var weapons: Array[Dictionary] = []
 ## Vehicle spawners, in map order: {pos: Vector3, yaw: float, kind: int}.
 ## `pos` is the ground under the vehicle's centre.
 var vehicles: Array[Dictionary] = []
+## Where each health pack sits, in map order: the bottom of its box.
+var health_packs := PackedVector3Array()
 ## Empty if the text parsed.
 var error := ""
 
@@ -122,6 +124,11 @@ static func parse(text: String):
 					m.error = "line %d: unknown vehicle %s" % [i + 1, vehicle_name]
 					return m
 				m.vehicles.append({"pos": Vector3(nums[0], nums[1], nums[2]), "yaw": nums[3], "kind": kind})
+			"health":
+				if nums.size() != 3:
+					m.error = "line %d: health takes 3 numbers" % (i + 1)
+					return m
+				m.health_packs.append(Vector3(nums[0], nums[1], nums[2]))
 			_:
 				m.error = "line %d: unknown keyword %s" % [i + 1, words[0]]
 				return m

@@ -6,10 +6,11 @@ use std::sync::Arc;
 use crate::map::{add, dot, len, ray_aabb, scale, sub, Aabb, Map, Spawn, Vec3};
 use crate::protocol::{
     EntityState, Input, KillCause, VehicleState, Weapon, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_FIRE,
-    BTN_INTERACT, BTN_JUMP, BTN_SWAP, DEFAULT_COLOURS, EYE_HEIGHT, GRAVITY, HEAD_RADIUS, JUMP_SPEED, MAX_HEALTH,
-    MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HALF_WIDTH, PLAYER_HEIGHT,
-    RESPAWN_TICKS, ROADKILL_SPEED, ROCKET_LIFETIME_TICKS, ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_COLOUR,
-    VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RANGE, WEAPON_RESPAWN_TICKS,
+    BTN_INTERACT, BTN_JUMP, BTN_SWAP, DEFAULT_COLOURS, EYE_HEIGHT, GRAVITY, HEAD_RADIUS, HEALTH_PACK_HALF_WIDTH,
+    HEALTH_PACK_HEIGHT, HEALTH_RESPAWN_TICKS, JUMP_SPEED, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS,
+    MOVE_SPEED, PICKUP_RADIUS, PLAYER_HALF_WIDTH, PLAYER_HEIGHT, RESPAWN_TICKS, ROADKILL_SPEED, ROCKET_LIFETIME_TICKS,
+    ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_COLOUR, VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RANGE,
+    WEAPON_RESPAWN_TICKS,
 };
 use crate::rng::Rng;
 use crate::vehicle::{self, rotate, slerp, Controls, Quat, Vehicle};
@@ -110,7 +111,8 @@ pub enum GameEvent {
     Killed { killer: u8, victim: u8, cause: KillCause },
     /// A player appeared at a spawn point, on joining or respawning.
     Spawned { player: u8, pos: Vec3, yaw: f32 },
-    /// Some weapon spawner was emptied or refilled; see `World::pickups`.
+    /// Some weapon spawner was emptied or refilled, or a health pack taken
+    /// or put back; see `World::pickups` and `World::health_packs`.
     Pickups,
     /// A vehicle blew up at `pos`, killing everyone inside.
     VehicleDestroyed { vehicle: u8, pos: Vec3 },
@@ -216,6 +218,9 @@ pub struct World {
     rules: WeaponRules,
     /// One per map weapon spawner, in map order.
     pickups: Vec<Pickup>,
+    /// One per map health pack, in map order: None while it's there, or the
+    /// tick it comes back on.
+    health_packs: Vec<Option<u32>>,
     /// One per map vehicle spawner, in map order.
     vehicles: Vec<VehicleSlot>,
     rockets: Vec<Rocket>,
@@ -227,6 +232,7 @@ pub struct World {
 impl World {
     pub fn new(map: Arc<Map>, rules: WeaponRules) -> Self {
         let pickups = vec![Pickup { weapon: None, refill_tick: None }; map.weapons.len()];
+        let health_packs = vec![None; map.health_packs.len()];
         let mut w = Self {
             tick: 0,
             map,
@@ -236,6 +242,7 @@ impl World {
             history: VecDeque::new(),
             rules,
             pickups,
+            health_packs,
             vehicles: Vec::new(),
             rockets: Vec::new(),
             next_rocket: 0,
@@ -251,6 +258,11 @@ impl World {
         self.pickups.iter().map(|p| p.weapon).collect()
     }
 
+    /// Whether each map health pack is there now, in map order.
+    pub fn health_packs(&self) -> Vec<bool> {
+        self.health_packs.iter().map(Option::is_none).collect()
+    }
+
     /// Swaps in another map and weapon rules for a round there. Its spawners
     /// start empty and everyone is left dead, so `respawn_all` places players
     /// without regard to where they stood on the old map, and `reset_pickups`
@@ -258,6 +270,7 @@ impl World {
     /// in flight there are gone.
     pub fn change_map(&mut self, map: Arc<Map>, rules: WeaponRules) {
         self.pickups = vec![Pickup { weapon: None, refill_tick: None }; map.weapons.len()];
+        self.health_packs = vec![None; map.health_packs.len()];
         self.vehicles = new_vehicles(&map);
         self.rockets.clear();
         self.map = map;
@@ -304,10 +317,19 @@ impl World {
         }
     }
 
-    /// Fills every weapon spawner, as at the start of a round.
+    /// Fills every weapon spawner and puts back every health pack, as at the
+    /// start of a round.
     pub fn reset_pickups(&mut self) {
         (0..self.pickups.len()).for_each(|i| self.fill(i));
+        self.health_packs.fill(None);
         self.events.push(GameEvent::Pickups);
+    }
+
+    /// Leaves a player with `health`, as if hurt, for tests outside this
+    /// module.
+    #[cfg(test)]
+    pub(crate) fn set_health(&mut self, id: u8, health: u8) {
+        self.players[id as usize].as_mut().unwrap().health = health;
     }
 
     pub fn player(&self, id: u8) -> Option<&Player> {
@@ -372,7 +394,7 @@ impl World {
 
     /// One tick: respawns and spawner refills, then every player's input,
     /// then vehicles, then every shot, then rockets, then vehicles blowing up,
-    /// then interactions. Each shot is traced against other players and
+    /// then health packs and interactions. Each shot is traced against other players and
     /// vehicles as they were at the input's view time (see `pose_at`), and
     /// against the map as it is. Rockets meet everything as it is now.
     ///
@@ -393,6 +415,11 @@ impl World {
                 self.fill(i);
                 refilled = true;
             }
+        }
+        let tick = self.tick;
+        for pack in self.health_packs.iter_mut().filter(|p| p.is_some_and(|t| tick >= t)) {
+            *pack = None;
+            refilled = true;
         }
         if refilled {
             self.events.push(GameEvent::Pickups);
@@ -454,7 +481,9 @@ impl World {
         }
         self.blow_up_wrecks();
 
-        // Lowest player ID first, if two reach for one weapon or seat.
+        // Lowest player ID first, if two reach for one health pack, weapon or
+        // seat.
+        self.take_health_packs();
         for id in interacting {
             self.interact(id);
         }
@@ -851,6 +880,22 @@ impl World {
         self.pickups[i] = Pickup { weapon, refill_tick: None };
     }
 
+    /// Every hurt player on foot takes a health pack they touch, if there's
+    /// one there, and is back to full health.
+    fn take_health_packs(&mut self) {
+        for p in self.players.iter_mut().flatten() {
+            if !p.alive || p.vehicle.is_some() || p.health >= MAX_HEALTH {
+                continue;
+            }
+            let packs = &self.map.health_packs;
+            let there = |i: &usize| self.health_packs[*i].is_none() && touches_health_pack(p.pos, packs[*i]);
+            let Some(i) = (0..packs.len()).find(there) else { continue };
+            p.health = MAX_HEALTH;
+            self.health_packs[i] = Some(self.tick + HEALTH_RESPAWN_TICKS);
+            self.events.push(GameEvent::Pickups);
+        }
+    }
+
     /// Interact pressed: a player in a vehicle gets out. Otherwise they pick
     /// up the nearest weapon in reach or get into the nearest vehicle in
     /// reach, whichever is nearer, the weapon on a tie.
@@ -1002,6 +1047,16 @@ impl World {
         }
         best.1
     }
+}
+
+/// True if the collision box of a player at `pos` touches the box of a
+/// health pack at `pack`.
+pub fn touches_health_pack(pos: Vec3, pack: Vec3) -> bool {
+    let reach = PLAYER_HALF_WIDTH + HEALTH_PACK_HALF_WIDTH;
+    (pos[0] - pack[0]).abs() <= reach
+        && (pos[2] - pack[2]).abs() <= reach
+        && pos[1] <= pack[1] + HEALTH_PACK_HEIGHT
+        && pack[1] <= pos[1] + PLAYER_HEIGHT
 }
 
 /// Movement and weapon rules from PROTOCOL.md; the client mirrors this in
@@ -1882,6 +1937,93 @@ weapon 10 0 10
             }
         }
         assert!(seen.len() == 2 && !seen.contains(&Sniper), "{seen:?}");
+    }
+
+    /// A spawn at the origin, a health pack 2 m along X and another out of
+    /// the way.
+    const CLINIC_MAP: &str = "\
+lansgibbing-map 1
+name clinic
+bounds -20 -20 20 20
+spawn 0 0 0 0
+spawn 10 0 10 0
+health 2 0 0
+health -10 0 -10
+";
+
+    /// Player 0 at the origin with `health` left.
+    fn clinic(health: u8) -> World {
+        let mut w = map_world(CLINIC_MAP);
+        w.add_player(0, "a".into());
+        w.players[0].as_mut().unwrap().health = health;
+        w.drain_events();
+        w
+    }
+
+    #[test]
+    fn hurt_players_take_health_packs_they_touch() {
+        let mut w = clinic(40);
+        w.step();
+        assert_eq!((w.player(0).unwrap().health, w.health_packs()), (40, vec![true, true]));
+        // Boxes 0.4 and 0.3 m wide either side touch with their centres 0.7 m
+        // apart. Standing still, with no input to simulate, is enough.
+        place(&mut w, 0, [1.31, 0.0, 0.0]);
+        w.step();
+        assert_eq!((w.player(0).unwrap().health, w.health_packs()), (MAX_HEALTH, vec![false, true]));
+        assert_eq!(w.drain_events(), vec![GameEvent::Pickups]);
+    }
+
+    #[test]
+    fn health_packs_stay_for_the_unhurt_the_dead_and_anyone_above() {
+        let mut w = clinic(MAX_HEALTH);
+        place(&mut w, 0, [2.0, 0.0, 0.0]);
+        w.step();
+        assert_eq!(w.health_packs(), vec![true, true]);
+        // Hurt, but with their feet just over the top of the pack.
+        let p = w.players[0].as_mut().unwrap();
+        (p.health, p.pos) = (40, [2.0, HEALTH_PACK_HEIGHT + 0.01, 0.0]);
+        w.step();
+        assert_eq!(w.health_packs(), vec![true, true]);
+        let p = w.players[0].as_mut().unwrap();
+        (p.health, p.alive, p.respawn_tick, p.pos) = (0, false, 1000, [2.0, 0.0, 0.0]);
+        w.step();
+        assert_eq!(w.health_packs(), vec![true, true]);
+        assert!(w.drain_events().is_empty());
+    }
+
+    #[test]
+    fn the_lowest_id_gets_a_health_pack_two_touch() {
+        let mut w = clinic(40);
+        w.add_player(1, "b".into());
+        w.players[1].as_mut().unwrap().health = 30;
+        place(&mut w, 0, [2.0, 0.0, 0.0]);
+        place(&mut w, 1, [2.0, 0.0, 0.0]);
+        w.step();
+        assert_eq!((w.player(0).unwrap().health, w.player(1).unwrap().health), (MAX_HEALTH, 30));
+    }
+
+    #[test]
+    fn health_packs_come_back_after_a_wait_or_at_a_new_round() {
+        let mut w = clinic(40);
+        place(&mut w, 0, [2.0, 0.0, 0.0]);
+        w.step();
+        place(&mut w, 0, [0.0; 3]);
+        w.drain_events();
+        for _ in 1..HEALTH_RESPAWN_TICKS {
+            w.step();
+        }
+        assert_eq!(w.health_packs(), vec![false, true]);
+        assert!(w.drain_events().is_empty());
+        w.step();
+        assert_eq!(w.health_packs(), vec![true, true]);
+        assert_eq!(w.drain_events(), vec![GameEvent::Pickups]);
+
+        let p = w.players[0].as_mut().unwrap();
+        (p.health, p.pos) = (40, [2.0, 0.0, 0.0]);
+        w.step();
+        assert_eq!(w.health_packs(), vec![false, true]);
+        w.reset_pickups();
+        assert_eq!(w.health_packs(), vec![true, true]);
     }
 
     /// Shooter at z = 10 facing -Z, target at the origin.

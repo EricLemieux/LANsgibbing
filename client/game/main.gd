@@ -74,6 +74,12 @@ const TYRE_WIDTH := 0.3
 const TYRE_GAP := 0.03
 const BLOOD := Color(0.5, 0.0, 0.02)
 const GIB := Color(0.65, 0.2, 0.22)
+const HEALTH_PACK_RED := Color(0.9, 0.05, 0.05)
+## A health pack's plus is this deep. Its arms are as wide as the pack's box.
+const HEALTH_PACK_DEPTH := 0.12
+## The screen flashes these colours when we're hit and when we heal.
+const HURT_FLASH := Color(0.8, 0.0, 0.0, 0.35)
+const HEAL_FLASH := Color(0.1, 0.8, 0.25, 0.25)
 ## A rocket's blast next to a vehicle's: its fireball reaches about
 ## P.SPLASH_RADIUS.
 const ROCKET_BLAST_SIZE := 0.6
@@ -103,6 +109,8 @@ var _last_hit := {}  # player_id -> {headshot: bool, weapon: int}
 ## What each weapon spawner holds, from the server, and its node.
 var _pickups: Array = []
 var _pickup_nodes: Array[Node3D] = []
+## Each health pack's plus, shown while the server says it's there.
+var _health_nodes: Array[Node3D] = []
 ## Vehicle models by vehicle ID. They live under the map node, which takes
 ## them with it when the map changes.
 var _vehicle_models := {}  # id -> Node3D
@@ -144,7 +152,7 @@ var _vehicle_label: Label
 var _crosshair: Label
 var _weapon_label: Label
 var _pickup_label: Label
-var _damage_flash: ColorRect
+var _screen_flash: ColorRect
 var _death_label: Label
 var _kill_feed: VBoxContainer
 var _match_label: Label
@@ -251,6 +259,8 @@ func _process(delta: float) -> void:
     _crosshair.visible = riding.is_empty()
     for node in _pickup_nodes:
         node.get_node("Gun").rotation.y += delta * 1.5
+    for node in _health_nodes:
+        node.rotation.y += delta * 1.5
 
     for id in _models:
         if id == Net.player_id:
@@ -374,6 +384,9 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
             _prediction.reconcile(e, last_input_seq)
         if e.health < _health:
             _hurt(_health - e.health)
+        elif e.health > _health and _health > 0:
+            # A health pack. Respawning comes up from 0 and doesn't count.
+            _flash(HEAL_FLASH)
         _health = e.health
         _health_label.text = "%d HP" % _health
         if e.alive:
@@ -446,6 +459,7 @@ func _on_disconnected() -> void:
     _scores.clear()
     _pickups.clear()
     _pickup_nodes.clear()
+    _health_nodes.clear()
     _vehicle_models.clear()
     _rockets.clear()
     _latest_entities.clear()
@@ -570,11 +584,22 @@ func _on_map_loaded(map, mode: String) -> void:
         node.add_child(label)
         _map_node.add_child(node)
         _pickup_nodes.append(node)
-    print("map %s (%s): %d boxes, %d of them rotated, %d weapon spawners, %d vehicles" % [
-        map.name, mode, map.box_count(), map.obb_centre.size(), map.weapons.size(), map.vehicles.size()])
+
+    # Health packs: a red plus turning where each one sits, shown once the
+    # server says it's there.
+    _health_nodes.clear()
+    for pos in map.health_packs:
+        var node := _new_health_pack()
+        node.position = pos
+        node.visible = false
+        _map_node.add_child(node)
+        _health_nodes.append(node)
+    print("map %s (%s): %d boxes, %d of them rotated, %d weapon spawners, %d health packs, %d vehicles" % [
+        map.name, mode, map.box_count(), map.obb_centre.size(), map.weapons.size(), map.health_packs.size(),
+        map.vehicles.size()])
 
 
-func _on_pickups(weapons: Array) -> void:
+func _on_pickups(weapons: Array, health: Array) -> void:
     _pickups = weapons
     for i in mini(weapons.size(), _pickup_nodes.size()):
         var w: int = weapons[i]
@@ -584,6 +609,8 @@ func _on_pickups(weapons: Array) -> void:
         label.visible = w != P.WEAPON_NONE
         if label.visible:
             label.text = P.WEAPONS[w].name
+    for i in mini(health.size(), _health_nodes.size()):
+        _health_nodes[i].visible = health[i]
 
 
 ## What an interact press would do, the way the server decides
@@ -632,6 +659,29 @@ func _occupants(vehicle: int) -> Array[int]:
     for k in keys:
         ids.append(seats[k])
     return ids
+
+
+## A health pack: a red plus of two bars, as wide as the pack's box and
+## as high as its top, turning about the node's Y axis inside the box.
+## tools/health_pack.gd shows the same plus in the editor.
+func _new_health_pack() -> Node3D:
+    var node := Node3D.new()
+    var mat := StandardMaterial3D.new()
+    mat.albedo_color = HEALTH_PACK_RED
+    # Lit a little from inside, so it reads as red in the shade too.
+    mat.emission_enabled = true
+    mat.emission = HEALTH_PACK_RED
+    mat.emission_energy_multiplier = 0.4
+    var arm := P.HEALTH_PACK_HALF_WIDTH * 2
+    for size in [Vector3(arm, arm / 3, HEALTH_PACK_DEPTH), Vector3(arm / 3, arm, HEALTH_PACK_DEPTH)]:
+        var mesh := BoxMesh.new()
+        mesh.size = size
+        var bar := MeshInstance3D.new()
+        bar.mesh = mesh
+        bar.material_override = mat
+        bar.position.y = P.HEALTH_PACK_HEIGHT - arm / 2
+        node.add_child(bar)
+    return node
 
 
 ## A gun: an empty node at the grip with a box running forward (-Z) from
@@ -1150,14 +1200,19 @@ func _checker_material(dark: Color, light: Color) -> StandardMaterial3D:
 
 ## Flashes the screen red and shakes the view, harder for a bigger hit.
 func _hurt(damage: int) -> void:
+    _flash(HURT_FLASH)
+    _trauma = minf(_trauma + damage / SHAKE_DAMAGE, 1.0)
+
+
+## Tints the screen `colour` and fades it out.
+func _flash(colour: Color) -> void:
     # A rifle hits again before the last flash has faded, and that fade
     # would keep setting the alpha over this one.
     if _flash_tween != null:
         _flash_tween.kill()
-    _damage_flash.color.a = 0.35
+    _screen_flash.color = colour
     _flash_tween = create_tween()
-    _flash_tween.tween_property(_damage_flash, "color:a", 0.0, 0.3)
-    _trauma = minf(_trauma + damage / SHAKE_DAMAGE, 1.0)
+    _flash_tween.tween_property(_screen_flash, "color:a", 0.0, 0.3)
 
 
 ## Tips the view up by the recoil and shakes it by the trauma, on top of
@@ -1328,11 +1383,11 @@ func _build_ui() -> void:
     _hud.hide()
     layer.add_child(_hud)
 
-    _damage_flash = ColorRect.new()
-    _damage_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
-    _damage_flash.color = Color(0.8, 0.0, 0.0, 0.0)
-    _damage_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
-    _hud.add_child(_damage_flash)
+    _screen_flash = ColorRect.new()
+    _screen_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+    _screen_flash.color = Color(HURT_FLASH, 0.0)
+    _screen_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    _hud.add_child(_screen_flash)
 
     _hud_stats = Label.new()
     _hud_stats.position = Vector2(8, 8)

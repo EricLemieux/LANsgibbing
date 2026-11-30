@@ -1,6 +1,6 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
-pub const PROTOCOL_VERSION: u16 = 16;
+pub const PROTOCOL_VERSION: u16 = 17;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -33,6 +33,13 @@ pub const WEAPON_RANGE: f32 = 100.0;
 pub const PICKUP_RADIUS: f32 = 1.5;
 /// Server ticks from a weapon being picked up to its spawner refilling (10 s).
 pub const WEAPON_RESPAWN_TICKS: u32 = 300;
+/// A health pack's box: this far either side of its position on X and Z,
+/// and this tall from it. A hurt player whose collision box touches it
+/// takes it.
+pub const HEALTH_PACK_HALF_WIDTH: f32 = 0.3;
+pub const HEALTH_PACK_HEIGHT: f32 = 0.8;
+/// Server ticks from a health pack being taken to it coming back (20 s).
+pub const HEALTH_RESPAWN_TICKS: u32 = 600;
 /// Lag compensation rewinds other players at most this far (~333 ms).
 pub const MAX_REWIND_TICKS: u32 = 10;
 pub const RESPAWN_TICKS: u32 = 90;
@@ -380,8 +387,9 @@ pub enum ServerMsg {
     Scoreboard(Vec<ScoreEntry>),
     MatchState { phase: u8, ends_at_tick: u32, score_limit: i16, winner: Option<u8> },
     /// What each of the map's weapon spawners holds now, in map order. None
-    /// while it waits to refill, or if this game doesn't use its weapon.
-    Pickups(Vec<Option<Weapon>>),
+    /// while it waits to refill, or if this game doesn't use its weapon. Then
+    /// whether each of its health packs is there, also in map order.
+    Pickups { weapons: Vec<Option<Weapon>>, health: Vec<bool> },
     /// A vehicle blew up at `pos`. It's gone from snapshots until it respawns.
     VehicleDestroyed { vehicle: u8, pos: [f32; 3] },
     /// A rocket left `origin` on server tick `tick`, flying along the unit
@@ -443,6 +451,15 @@ impl<'a> Reader<'a> {
 
     fn vehicle(&mut self) -> Result<Option<u8>, DecodeError> {
         Ok(Some(self.u8()?).filter(|&v| v != NO_VEHICLE))
+    }
+
+    /// A u8 that must be 0 or 1.
+    fn flag(&mut self) -> Result<bool, DecodeError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(DecodeError),
+        }
     }
 
     /// u32 byte length, then UTF-8.
@@ -647,7 +664,10 @@ impl ServerMsg {
             },
             ID_PICKUPS => {
                 let count = r.u8()?;
-                ServerMsg::Pickups((0..count).map(|_| r.weapon()).collect::<Result<_, _>>()?)
+                let weapons = (0..count).map(|_| r.weapon()).collect::<Result<_, _>>()?;
+                let count = r.u8()?;
+                let health = (0..count).map(|_| r.flag()).collect::<Result<_, _>>()?;
+                ServerMsg::Pickups { weapons, health }
             }
             ID_SNAPSHOT => {
                 let tick = r.u32()?;
@@ -790,10 +810,12 @@ impl ServerMsg {
                 w.i16(*score_limit);
                 w.u8(winner.unwrap_or(NO_PLAYER));
             }
-            ServerMsg::Pickups(weapons) => {
+            ServerMsg::Pickups { weapons, health } => {
                 w.u8(ID_PICKUPS);
                 w.u8(u8::try_from(weapons.len()).expect("over 255 pickups"));
                 weapons.iter().for_each(|&v| w.weapon(v));
+                w.u8(u8::try_from(health.len()).expect("over 255 health packs"));
+                health.iter().for_each(|&there| w.u8(there.into()));
             }
             ServerMsg::Snapshot { tick, last_input_seq, entities, vehicles } => {
                 w.u8(ID_SNAPSHOT);
@@ -913,8 +935,11 @@ mod tests {
             ]),
             ServerMsg::MatchState { phase: PHASE_PLAYING, ends_at_tick: 9000, score_limit: 20, winner: None },
             ServerMsg::MatchState { phase: PHASE_INTERMISSION, ends_at_tick: 9300, score_limit: 20, winner: Some(4) },
-            ServerMsg::Pickups(vec![Some(Weapon::Rifle), None, Some(Weapon::Sniper)]),
-            ServerMsg::Pickups(vec![]),
+            ServerMsg::Pickups {
+                weapons: vec![Some(Weapon::Rifle), None, Some(Weapon::Sniper)],
+                health: vec![true, false],
+            },
+            ServerMsg::Pickups { weapons: vec![], health: vec![] },
             ServerMsg::Snapshot {
                 tick: 5,
                 last_input_seq: 4,
@@ -973,7 +998,9 @@ mod tests {
         let mut input = ClientMsg::Input(Input::default()).encode();
         input[5..9].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(ClientMsg::decode(&input).is_err(), "NaN");
-        assert!(ServerMsg::decode(&[ID_PICKUPS, 1, 5]).is_err(), "unknown weapon");
+        assert!(ServerMsg::decode(&[ID_PICKUPS, 1, 5, 0]).is_err(), "unknown weapon");
+        assert!(ServerMsg::decode(&[ID_PICKUPS, 0, 1, 2]).is_err(), "health pack neither there nor gone");
+        assert!(ServerMsg::decode(&[ID_PICKUPS, 1, 0]).is_err(), "no health pack count");
         assert!(ServerMsg::decode(&[ID_KILLED, 1, 2, 4]).is_err(), "unknown kill cause");
     }
 

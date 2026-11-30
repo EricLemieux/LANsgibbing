@@ -39,11 +39,15 @@ const HOVER := Color(1, 1, 1, 0.45)
 const SPAWN_COLOUR := Color(0.35, 0.95, 0.45)
 const WEAPON_COLOUR := Color(1, 0.85, 0.2)
 const VEHICLE_COLOUR := Color(0.55, 0.8, 1)
-## The player's collision box at a spawn, and the space a weapon pad and its
-## floating gun take (client/game/main.gd draws them).
+const HEALTH_COLOUR := Color(1, 0.3, 0.3)
+## The player's collision box at a spawn, the space a weapon pad and its
+## floating gun take (client/game/main.gd draws them), and a health pack's
+## box, which its plus turns inside.
 const PLAYER_BOX := AABB(Vector3(-P.PLAYER_HALF_WIDTH, 0, -P.PLAYER_HALF_WIDTH),
 	Vector3(P.PLAYER_HALF_WIDTH * 2, P.PLAYER_HEIGHT, P.PLAYER_HALF_WIDTH * 2))
 const PAD_BOX := AABB(Vector3(-0.4, 0, -0.4), Vector3(0.8, 1.0, 0.8))
+const HEALTH_BOX := AABB(Vector3(-P.HEALTH_PACK_HALF_WIDTH, 0, -P.HEALTH_PACK_HALF_WIDTH),
+	Vector3(P.HEALTH_PACK_HALF_WIDTH * 2, P.HEALTH_PACK_HEIGHT, P.HEALTH_PACK_HALF_WIDTH * 2))
 ## Gizmo length as a share of the view's height.
 const GIZMO_SHARE := 0.12
 ## How near the mouse must be to a handle, in pixels.
@@ -576,6 +580,8 @@ func _shapes(node: Node3D, kind: int) -> Array:
 			return [[Transform3D(Basis(), node.global_position), PLAYER_BOX]]
 		MapExport.Kind.WEAPON:
 			return [[Transform3D(Basis(), node.global_position), PAD_BOX]]
+		MapExport.Kind.HEALTH:
+			return [[Transform3D(Basis(), node.global_position), HEALTH_BOX]]
 		MapExport.Kind.VEHICLE:
 			var out := []
 			var stats: Dictionary = P.VEHICLES.get(node.kind, {})
@@ -599,8 +605,8 @@ func _shapes_under(node: Node) -> Array:
 
 
 ## The node under the mouse and where the ray meets it: {node, point}, or
-## empty. Spawns and weapons are drawn through walls, so they win over
-## blocks and vehicles; otherwise the nearest wins, and a selected node wins
+## empty. Spawns, weapons and health packs are drawn through walls, so they
+## win over blocks and vehicles; otherwise the nearest wins, and a selected node wins
 ## a tie, so a duplicate on top of its original can be dragged off it.
 func _pick(m: Vector2) -> Dictionary:
 	var o := _camera.project_ray_origin(m)
@@ -610,7 +616,7 @@ func _pick(m: Vector2) -> Dictionary:
 	var best_t := INF
 	var best_marker := false
 	for item in _items:
-		var marker: bool = item.kind == MapExport.Kind.SPAWN or item.kind == MapExport.Kind.WEAPON
+		var marker: bool = item.kind in [MapExport.Kind.SPAWN, MapExport.Kind.WEAPON, MapExport.Kind.HEALTH]
 		if best_marker and not marker:
 			continue
 		for s in _shapes(item.node, item.kind):
@@ -650,8 +656,8 @@ func _gizmo_axes(node: Node3D) -> Basis:
 	return node.global_basis.orthonormalized() if local_space else Basis()
 
 
-## Spawns, weapons and vehicles only turn about Y, so only that ring shows
-## unless a block or group is selected.
+## Spawns, weapons, health packs and vehicles only turn about Y, so only
+## that ring shows unless a block or group is selected.
 func _ring_axes() -> Array[int]:
 	for node in _transformable():
 		var kind := MapExport.kind_of(node)
@@ -994,6 +1000,16 @@ func _draw_overlay() -> void:
 					var b := TAU * (n + 1) / 24
 					_line(p + Vector3(cos(a), 0, sin(a)) * 0.4, p + Vector3(cos(b), 0, sin(b)) * 0.4, WEAPON_COLOUR)
 				_line(p, p + Vector3.UP * 0.8, WEAPON_COLOUR)
+			MapExport.Kind.HEALTH:
+				# A plus on the floor, as wide as the pack.
+				var a := P.HEALTH_PACK_HALF_WIDTH
+				var t := a / 3
+				var corners: Array[Vector2] = [Vector2(-t, -a), Vector2(t, -a), Vector2(t, -t), Vector2(a, -t), Vector2(a, t),
+					Vector2(t, t), Vector2(t, a), Vector2(-t, a), Vector2(-t, t), Vector2(-a, t), Vector2(-a, -t), Vector2(-t, -t)]
+				for n in corners.size():
+					var c := corners[n]
+					var d := corners[(n + 1) % corners.size()]
+					_line(p + Vector3(c.x, 0, c.y), p + Vector3(d.x, 0, d.y), HEALTH_COLOUR)
 			MapExport.Kind.VEHICLE:
 				_arrow(p, _flat_forward(node) * 3.0, VEHICLE_COLOUR)
 	var selected := _selected()

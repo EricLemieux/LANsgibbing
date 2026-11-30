@@ -92,11 +92,12 @@ fn main() {
     let map = Map::load(map_path.as_ref()).unwrap_or_else(|e| fail(&format!("can't load map {map_path}: {e}")));
     let boxes = map.boxes.len() + map.obbs.len();
     eprintln!(
-        "map {:?}: {boxes} boxes ({} rotated), {} spawns, {} weapon spawners",
+        "map {:?}: {boxes} boxes ({} rotated), {} spawns, {} weapon spawners, {} health packs",
         map.name,
         map.obbs.len(),
         map.spawns.len(),
-        map.weapons.len()
+        map.weapons.len(),
+        map.health_packs.len()
     );
     let spawn_weapon = spawn_weapon.unwrap_or(Some(weapons[0]));
     if let Some(w) = spawn_weapon.filter(|w| !weapons.contains(w)) {

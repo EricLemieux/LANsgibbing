@@ -1,9 +1,9 @@
 //! A bot's mind. It learns about the game only from the server's messages,
 //! as a client does, and sees only what's in front of it with nothing in
 //! the way. Once a tick it decides an input: where to walk, where to look,
-//! and when to shoot, swap weapons or pick one up. How well it does all that
-//! is its skill, from 0 (stands still) through 1 (walks about) to 10 (about
-//! as good as a person).
+//! and when to shoot, swap weapons or pick one up. Hurt, it goes for a
+//! health pack. How well it does all that is its skill, from 0 (stands
+//! still) through 1 (walks about) to 10 (about as good as a person).
 //!
 //! Aim works like a hand on a mouse. The bot turns toward where it means to
 //! look, as fast as its skill allows, and its view wobbles around that by an
@@ -17,11 +17,11 @@ use super::nav::{flat_dist, Nav};
 use crate::map::{add, dot, len, scale, sub, Map, Vec3};
 use crate::protocol::{
     EntityState, Input, ServerMsg, VehicleState, Weapon, BODY_HALF_WIDTH, BTN_FIRE, BTN_INTERACT, BTN_JUMP, BTN_SWAP,
-    EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT,
-    ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH, WEAPON_RANGE,
+    EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, PICKUP_RADIUS,
+    PLAYER_HEIGHT, ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH, WEAPON_RANGE,
 };
 use crate::rng::Rng;
-use crate::sim::{aim_dir, move_on_foot};
+use crate::sim::{aim_dir, move_on_foot, touches_health_pack};
 use crate::vehicle;
 
 const DT: f32 = 1.0 / TICK_RATE as f32;
@@ -43,8 +43,10 @@ const STUCK_TICKS: u32 = SECOND;
 const WANDER_TICKS: u32 = 20 * SECOND;
 const PICKUP_TICKS: u32 = 15 * SECOND;
 const HUNT_TICKS: u32 = 10 * SECOND;
-/// Weapons further than this aren't worth the walk (m).
+/// Weapons and health packs further than this aren't worth the walk (m).
 const PICKUP_RANGE: f32 = 30.0;
+/// A bot with this much health or less goes for a health pack.
+const HURT: u8 = 60;
 
 /// What a skill level means in practice.
 #[derive(Debug, Clone, Copy)]
@@ -83,6 +85,8 @@ pub struct Skill {
     hops: bool,
     /// Goes for better weapons, and swaps to suit the range.
     arms: bool,
+    /// Goes for a health pack when hurt (3 and up).
+    heals: bool,
     /// Share of a target's movement it leads rockets by.
     lead: f32,
     /// Keeps clear of its own rocket blasts, keeps its distance, and goes
@@ -115,6 +119,7 @@ impl Skill {
             strafe: if level >= 4 { lerp(0.4, 0.95) } else { 0.0 },
             hops: level >= 7,
             arms: level >= 3,
+            heals: level >= 3,
             lead: if level >= 5 { t } else { 0.0 },
             canny: level >= 4,
         }
@@ -146,6 +151,8 @@ enum Why {
     Wander,
     /// The weapon at this spawner.
     Pickup(usize),
+    /// This health pack.
+    Heal(usize),
     /// Someone seen or heard there.
     Hunt,
 }
@@ -184,6 +191,8 @@ pub struct Brain {
     players: [Option<Seen>; MAX_PLAYERS],
     vehicles: Vec<VehicleState>,
     pickups: Vec<Option<Weapon>>,
+    /// Whether each health pack is there.
+    health_packs: Vec<bool>,
     /// Where it means to look (yaw, pitch), and the wobble on top.
     aim: [f32; 2],
     wobble: [f32; 2],
@@ -221,6 +230,7 @@ impl Brain {
             players: Default::default(),
             vehicles: Vec::new(),
             pickups: Vec::new(),
+            health_packs: Vec::new(),
             aim: [0.0; 2],
             wobble: [0.0; 2],
             shake: 1.0,
@@ -290,7 +300,9 @@ impl Brain {
             ServerMsg::RocketFired { shooter, origin, .. } if *shooter != self.id && self.hears(*origin) => {
                 self.notice(*origin);
             }
-            ServerMsg::Pickups(p) => self.pickups = p.clone(),
+            ServerMsg::Pickups { weapons, health } => {
+                (self.pickups, self.health_packs) = (weapons.clone(), health.clone());
+            }
             ServerMsg::PlayerLeft { player_id } => {
                 self.players[*player_id as usize] = None;
                 if self.target == Some(*player_id) {
@@ -574,9 +586,18 @@ impl Brain {
             return m;
         }
         // There, or there's no way there. Beside a weapon, wait for the
-        // pickup; after a noise, it's been looked into.
+        // pickup; beside a health pack, step onto it; after a noise, it's
+        // been looked into.
         match goal.why {
             Why::Pickup(i) if map.weapons.get(i).is_some_and(|w| len(sub(w.pos, me.pos)) <= PICKUP_RADIUS) => {}
+            Why::Heal(i) if let Some(&pack) = map.health_packs.get(i) => {
+                let (dx, dz) = (pack[0] - me.pos[0], pack[2] - me.pos[2]);
+                let d = dx.hypot(dz);
+                if d > 0.1 {
+                    return ([dx / d, dz / d], false);
+                }
+                self.goal = None;
+            }
             Why::Hunt => (self.goal, self.alert) = (None, None),
             _ => self.goal = None,
         }
@@ -630,16 +651,27 @@ impl Brain {
         (walk, hop)
     }
 
-    /// Settles what to do outside a fight. Going after someone it's heard
-    /// or lost, or a better weapon, beats wandering about.
+    /// Settles what to do outside a fight. Hurt, a health pack comes first.
+    /// Going after someone it's heard or lost, or a better weapon, beats
+    /// wandering about.
     fn pick_goal(&mut self, me: &EntityState, nav: &Nav) {
         let tick = self.tick;
         if let Some(g) = self.goal {
-            let gone = matches!(g.why, Why::Pickup(i) if self.pickup_gain(me, i) <= 0.0);
+            let gone = match g.why {
+                Why::Pickup(i) => self.pickup_gain(me, i) <= 0.0,
+                Why::Heal(i) => me.health >= MAX_HEALTH || self.health_packs.get(i) != Some(&true),
+                _ => false,
+            };
             if tick >= g.until || gone || self.stuck >= 3 {
                 self.goal = None;
                 self.stuck = 0;
             }
+        }
+        if !self.goal.is_some_and(|g| matches!(g.why, Why::Heal(_)))
+            && let Some((i, node)) = self.best_health_pack(me, nav)
+        {
+            self.goal = Some(Goal { node, until: tick + PICKUP_TICKS, why: Why::Heal(i) });
+            return;
         }
         if self.goal.is_some_and(|g| g.why != Why::Wander) {
             return;
@@ -697,6 +729,27 @@ impl Brain {
             .filter(|&(d, _)| d < PICKUP_RANGE)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .and_then(|(_, i)| Some((i, nav.nearest(map.weapons[i].pos).filter(|&n| nav.nodes[n as usize].reachable)?)))
+    }
+
+    /// The nearest health pack, if the bot is hurt enough to want one, and
+    /// the node beside it. Packs it can't touch from there, like one hung up
+    /// out of reach, are left alone.
+    fn best_health_pack(&self, me: &EntityState, nav: &Nav) -> Option<(usize, u32)> {
+        let map = self.map.as_ref()?;
+        if !self.skill.heals || me.health > HURT {
+            return None;
+        }
+        (0..self.health_packs.len().min(map.health_packs.len()))
+            .filter(|&i| self.health_packs[i])
+            .map(|i| (len(sub(map.health_packs[i], me.pos)), i))
+            .filter(|&(d, _)| d < PICKUP_RANGE)
+            .filter_map(|(d, i)| {
+                let pack = map.health_packs[i];
+                let node = nav.nearest(pack).filter(|&n| nav.nodes[n as usize].reachable)?;
+                touches_health_pack(nav.pos(node), pack).then_some((d, i, node))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, i, node)| (i, node))
     }
 
     /// How much better off picking up spawner `i`'s weapon would leave us:
