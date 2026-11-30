@@ -23,6 +23,8 @@ var prediction := Prediction.new()
 var me := {}
 ## Vehicles in the newest snapshot, by ID.
 var vehicles := {}
+## Our vehicle's velocity between the last two snapshots, zero on foot.
+var vehicle_vel := Vector3.ZERO
 ## Where we face and aim, in radians. Walking turns us to face the way we go.
 var yaw := 0.0
 var pitch := 0.0
@@ -126,6 +128,8 @@ func _physics_process(_delta: float) -> void:
 
 
 func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicle_list: Array) -> void:
+	var ticks := tick - _tick
+	var was := vehicle()
 	_tick = tick
 	vehicles.clear()
 	for v in vehicle_list:
@@ -138,3 +142,7 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicle_list:
 		else:
 			prediction.reconcile(e, last_input_seq)
 		me = e
+	var now := vehicle()
+	vehicle_vel = Vector3.ZERO
+	if not was.is_empty() and not now.is_empty() and was.id == now.id and ticks > 0:
+		vehicle_vel = (now.pos - was.pos) / ticks * P.TICK_RATE

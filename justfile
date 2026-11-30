@@ -194,12 +194,13 @@ demo out="dist/demo.mp4":
     cargo build -q --manifest-path server/Cargo.toml
     out=$(realpath -m '{{out}}')
     work=$(mktemp -d)
-    server/target/debug/lansgibbing-server --bind 127.0.0.1:7788 --map maps/demo.map --weapons sniper,rocket \
-        --lobby 0 --no-db --no-admin 2>/dev/null & server=$!
+    server/target/debug/lansgibbing-server --bind 127.0.0.1:7788 --map maps/demo.map \
+        --score-limit 0 --time-limit 3600 --lobby 0 --bot-skill 4-7 --no-db --no-admin 2>/dev/null & server=$!
     trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
     sleep 0.3
     xvfb-run -a -s "-screen 0 1280x720x24" godot --path client --rendering-driver vulkan --resolution 1280x720 \
-        --position 0,0 --scene res://demo/demo.tscn -- --connect 127.0.0.1:7788 --name p0 --record "$work"
+        --position 0,0 --scene res://demo/demo.tscn -- --connect 127.0.0.1:7788 --name p0 \
+        --bots "$PWD/server/target/debug/lansgibbing-bot" --record "$work"
     # Cut most of the black each clip starts with, and join them.
     clips=("$work"/clip*.mkv)
     inputs=() filter="" joined=""

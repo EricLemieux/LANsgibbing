@@ -1,43 +1,114 @@
 lansgibbing-map 1
-# The stage for `just demo`: client/demo/demo.gd walks its players to marks
-# here, so moving anything means moving the marks in that script too.
+# The stage for `just demo`. client/demo/demo.gd drives its actors to marks
+# here, so moving anything below means moving the marks in that script too.
 #
-# Lane 1 runs north up x = 0: a car at z = 22, a jump ramp rising to 1.6 m
-# at z = 4, and the landing, where the second player stands to be run over.
-# Lane 2 runs west along z = 16: a second car at its east end, and at the
-# west end, beside the ramp, the mark where that player stands to shoot it
-# with the rocket launcher. The
-# crates keep clear of the straight lines the players walk between spawns
-# and marks.
+# The stunt lane runs north up the west side at x = -32: car A at its south
+# end, a kicker rising to a lip at z = -5, a 6.5 m gap with car B parked
+# across it, a landing ramp down to z = -20.5, and at the north end, the
+# nest Boomer fires from, with car C parked below it. Everything east of x = -24
+# is the arena the bots fight over: a platform with ramps in the middle,
+# four towers round it and cover between them, with room to drive between
+# them all. The camera hides in a sealed bunker in the north-east corner,
+# where nobody can see or reach it.
 name demo
-bounds -30 -32 30 32
+bounds -40 -40 40 40
 
 # Walls
-box -30 0 -32 30 3 -31
-box -30 0 31 30 3 32
-box -30 0 -31 -29 3 31
-box 29 0 -31 30 3 31
+box -40 0 -40 40 4 -39
+box -40 0 39 40 4 40
+box -40 0 -39 -39 4 39
+box 39 0 -39 40 4 39
 
-# Jump ramp: 6 m wide, rising 15 degrees from the floor at z = 10 to a 1.6 m
-# lip at z = 4. Most of the box is under the floor.
-box -3 -0.9265 3.6674 3 0.8299 9.8493 0 0.26180 0
+# The camera's bunker: two walls and a roof, closed by the corner.
+box 33 0 -33.5 39 4 -33
+box 33 0 -39 33.5 4 -33.5
+box 33 4 -39 39 4.5 -33
 
-# Crates
-box 22 0 -12 24 2 -10
-box 24 0 -12 26 1 -10
-box 22 2 -12 23 3 -11
-box -24 0 -6 -22 2 -4
-box -22 0 -5.5 -21 1 -4.5
-box -27 0 24 -25 1.5 27
-box 10 0 -30 13 1 -29
+# Stunt lane: the kicker (15 degrees, lip 1.8 m up at z = -5) and the
+# landing ramp (8 degrees, from 1.3 m at z = -11.5). Most of each box is
+# under the floor. Car A takes the kicker at about 16 m/s, clears car B by
+# half a metre and comes down on the landing ramp's slope.
+box -35 -1.1955 -5.3954 -29 0.8045 2.5422 0 0.26246 0
+box -35 -1.4112 -21.3986 -29 0.5888 -11.3052 0 -0.14345 0
 
-# The first spawn is the camera's: whoever joins an empty server gets it.
-spawn -8 0 14 -2.356
-spawn -24 0 28 3.1416
-spawn 24 0 -28 0
-spawn -24 0 -28 0
-spawn 24 0 28 3.1416
+# The nest: a block 2.6 m up in the north-west corner, too high to climb,
+# with Boomer's spawn and the rocket launcher on top. Parapets hide whoever's
+# up there, but for a window in the south one, chest high, looking down the
+# lane. Its sill is low enough to hop over and drop down from.
+box -39 0 -39 -29.5 2.6 -33
+box -39 2.6 -33.3 -33 4.6 -33
+box -31 2.6 -33.3 -29.5 4.6 -33
+box -33 2.6 -33.3 -31 3.4 -33
+box -29.8 2.6 -39 -29.5 4.6 -33.3
 
-weapon -3 0 13 rocket
-vehicle 0 0 22 0 car
-vehicle 26 0 16 1.5708 car
+# The platform in the middle, 2 m up, with a ramp down each end.
+box -4 0 -4 4 2 4
+box -2 -1.0951 -12.3565 2 0.9049 -3.5944 0 -0.26060 0
+box -2 -1.0951 3.5944 2 0.9049 12.3565 0 0.26060 0
+
+# Towers
+box 14 0 -20 17 5 -17
+box 14 0 17 17 5 20
+box -14 0 -20 -11 5 -17
+box -14 0 17 -11 5 20
+
+# Walls round the arena, so fights are fewer and closer, and nobody can
+# shoot across the whole map.
+box 6 0 -12.5 13 2.5 -12
+box -13 0 12 -6 2.5 12.5
+box 18 0 -6 18.5 2.5 6
+box -18.5 0 -6 -18 2.5 6
+box 26 0 -14 34 2.5 -13.5
+box 26 0 13.5 34 2.5 14
+box 4 0 30 10 2.5 30.5
+box -6 0 -30.5 0 2.5 -30
+box -24.5 0 14 -24 2.5 28
+box 24 0 -24 24.5 2.5 -18
+box -6 0 21 -5.5 2.5 28
+
+# Cover
+box 23 0 -1 25 1.5 1
+box 25 0 -0.5 26 1 0.5
+box -17 0 -1 -15 1.5 1
+box -1 0 23 1 1.5 25
+box 1 0 23.5 2 1 24.5
+box -1 0 -25 1 1.5 -23
+box 26 0 27 31 1.2 27.6
+box 24 0 -27.6 29 1.2 -27
+box 7 0 8 9 2 10
+box -9 0 -10 -7 2 -8
+box 7.5 0 -9.5 8.5 1 -8.5
+box -8.5 0 8.5 -7.5 1 9.5
+
+# The first spawn is the camera's, in the bunker: whoever joins an empty
+# server gets it. Next to join gets the one farthest from it, by car A,
+# and the one after the one on the nest.
+spawn 36.2 0 -36.2 0
+spawn -37 0 37 0
+spawn -37 2.6 -36 3.1416
+spawn 28 0 34 0.6893
+spawn 34 0 0 1.5708
+spawn 34 0 -20 2.1033
+spawn 10 0 34 0.2860
+spawn -20 0 30 -0.5880
+spawn -20 0 -30 -2.5536
+spawn 0 0 -34 3.1416
+spawn 12 0 0 1.5708
+spawn -20 0 0 -1.5708
+spawn 20 0 -10 2.0344
+
+# Everyone spawns with a pistol; a few bots find a rifle or a sniper.
+weapon -35 2.6 -37.5 rocket
+weapon 0 0 -16 rifle
+weapon 0 0 16 rifle
+weapon 22 0 -30 sniper
+weapon -18 0 20 sniper
+
+health 0 2 0
+health 24 0 -12
+health -18 0 12
+health 12 0 28
+
+vehicle -32 0 36 0 car
+vehicle -32 0 -8.25 -1.5708 car
+vehicle -26 0 -30 3.1416 car

@@ -13,8 +13,11 @@ const HIGHLIGHT := Color(1.0, 0.9, 0.3)
 
 ## Player names by ID. main.gd owns and fills this; it's shared, not copied.
 var names := {}
-## The debug line at the top left. The demo turns it off.
-var show_stats := true
+## Hides everything but the kill feed. The demo turns it on.
+var kill_feed_only := false:
+	set(value):
+		kill_feed_only = value
+		_overlay.visible = not value
 
 var _scores: Array = []  # rows from the latest Scoreboard
 var _phase := P.PHASE_PLAYING
@@ -26,6 +29,8 @@ var _last_hit := {}  # player_id -> {headshot: bool, weapon: int}
 var _flash_tween: Tween
 
 var _root: Control
+## Everything but the kill feed.
+var _overlay: Control
 var _stats: Label
 var _health_label: Label
 var _vehicle_label: Label
@@ -108,7 +113,6 @@ func set_vehicle(riding: Dictionary, driving: bool) -> void:
 
 
 func set_stats(text: String) -> void:
-	_stats.visible = show_stats
 	_stats.text = text
 
 
@@ -208,38 +212,42 @@ func _build() -> void:
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.hide()
 	add_child(_root)
+	_overlay = Control.new()
+	_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_overlay)
 
 	_screen_flash = ColorRect.new()
 	_screen_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_screen_flash.color = Color(HURT_FLASH, 0.0)
 	_screen_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_root.add_child(_screen_flash)
+	_overlay.add_child(_screen_flash)
 
 	_stats = Label.new()
 	_stats.position = Vector2(8, 8)
-	_root.add_child(_stats)
+	_overlay.add_child(_stats)
 
 	_crosshair = _centered_label("+")
-	_root.add_child(_crosshair)
+	_overlay.add_child(_crosshair)
 
 	_death_label = _centered_label("")
 	_death_label.add_theme_font_size_override("font_size", 32)
 	_death_label.position.y -= 80
 	_death_label.hide()
-	_root.add_child(_death_label)
+	_overlay.add_child(_death_label)
 
 	_health_label = Label.new()
 	_health_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	_health_label.position += Vector2(16, -48)
 	_health_label.add_theme_font_size_override("font_size", 28)
-	_root.add_child(_health_label)
+	_overlay.add_child(_health_label)
 
 	_vehicle_label = Label.new()
 	_vehicle_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	_vehicle_label.position += Vector2(16, -84)
 	_vehicle_label.add_theme_font_size_override("font_size", 22)
 	_vehicle_label.hide()
-	_root.add_child(_vehicle_label)
+	_overlay.add_child(_vehicle_label)
 
 	_weapon_label = Label.new()
 	_weapon_label.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
@@ -247,32 +255,32 @@ func _build() -> void:
 	_weapon_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_weapon_label.position += Vector2(-16, -16)
 	_weapon_label.add_theme_font_size_override("font_size", 22)
-	_root.add_child(_weapon_label)
+	_overlay.add_child(_weapon_label)
 
 	_prompt_label = _centered_label("")
 	_prompt_label.add_theme_font_size_override("font_size", 20)
 	_prompt_label.position.y += 60
 	_prompt_label.hide()
-	_root.add_child(_prompt_label)
+	_overlay.add_child(_prompt_label)
 
 	_match_label = Label.new()
 	_match_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_match_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_match_label.position.y = 8
 	_match_label.add_theme_font_size_override("font_size", 22)
-	_root.add_child(_match_label)
+	_overlay.add_child(_match_label)
 
 	_banner = _centered_label("")
 	_banner.add_theme_font_size_override("font_size", 40)
 	_banner.add_theme_color_override("font_color", HIGHLIGHT)
 	_banner.position.y -= 160
 	_banner.hide()
-	_root.add_child(_banner)
+	_overlay.add_child(_banner)
 
 	var board_center := CenterContainer.new()
 	board_center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	board_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_root.add_child(board_center)
+	_overlay.add_child(board_center)
 	_scoreboard_panel = PanelContainer.new()
 	_scoreboard_panel.hide()
 	board_center.add_child(_scoreboard_panel)
