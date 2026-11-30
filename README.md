@@ -14,8 +14,8 @@ follow.
 just server                      # 0.0.0.0:7777, maps/arena.map, data/lansgibbing.db,
                                  # admin at http://127.0.0.1:7780/
 just client 192.168.1.20:7777 ada
-just dev                         # local playtest: server + 2 tiled client windows,
-                                 # and 6 bots to make 8 players
+just dev                         # local playtest: server + a client window,
+                                 # and 3 bots to make 4 players
 just dev 4 --map maps/duel.map   # 4 clients; extra args go to the server
 just bots --count 3 192.168.1.20:7777   # 3 bots that join a server from here
 just test                        # Rust tests, then Godot bots against live servers

@@ -15,16 +15,17 @@ client addr="127.0.0.1:7777" name=env_var("USER"):
     godot --path client -- --connect {{addr}} --name {{name}}
 
 # Clients are named dev1, dev2, ... Extra args go to the server, e.g.
-# `just dev 3 --map maps/duel.map`; bots fill the rest of the server's
-# 8-player lobby (`--lobby 0` for none). Closing every window or Ctrl-C stops it all.
+# `just dev 3 --map maps/duel.map`; bots fill the rest of a 4-player lobby
+# (`--lobby 0` for none). Closing every window or Ctrl-C stops it all.
 # Local playtest: build and start a server, then open CLIENTS windows that join it
-dev clients="2" *args:
+dev clients="1" *args:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo build -q --manifest-path server/Cargo.toml
     pids=()
     trap 'kill "${pids[@]}" 2>/dev/null; wait 2>/dev/null' EXIT
-    server/target/debug/lansgibbing-server --bind 127.0.0.1:7777 {{args}} & server=$!
+    # Extra args come last, so their --lobby wins.
+    server/target/debug/lansgibbing-server --bind 127.0.0.1:7777 --lobby 4 {{args}} & server=$!
     pids+=($server)
     # Wait for the admin page, which comes up just before the game port.
     for _ in $(seq 50); do
