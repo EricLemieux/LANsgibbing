@@ -1,5 +1,7 @@
 [gd_scene format=3]
 
+[ext_resource type="Script" uid="uid://dce84yvsfinft" path="res://tools/weapon_spawner.gd" id="1_quf0d"]
+
 [node name="Arena" type="Node3D" unique_id=1872188898]
 
 [node name="Walls" type="Node3D" parent="." unique_id=97547174]
@@ -110,15 +112,23 @@ transform = Transform3D(-0.70710677, 0, 0.70710677, 0, 1, 0, -0.70710677, 0, -0.
 
 [node name="WeaponSniper" type="Marker3D" parent="Weapons" unique_id=1012482060]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0)
+script = ExtResource("1_quf0d")
+weapon = 3
 
 [node name="WeaponRifle" type="Marker3D" parent="Weapons" unique_id=1543005010]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 0, 0)
+script = ExtResource("1_quf0d")
+weapon = 2
 
 [node name="WeaponRifle2" type="Marker3D" parent="Weapons" unique_id=734621275]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6, 0, 0)
+script = ExtResource("1_quf0d")
+weapon = 2
 
 [node name="Weapon" type="Marker3D" parent="Weapons" unique_id=437430479]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 6)
+script = ExtResource("1_quf0d")
 
 [node name="Weapon2" type="Marker3D" parent="Weapons" unique_id=1936330628]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -6)
+script = ExtResource("1_quf0d")

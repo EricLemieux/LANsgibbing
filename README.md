@@ -99,9 +99,10 @@ On a gamepad the left stick moves, the right stick looks, the right trigger
 fires, A jumps, X picks up, Y swaps and Back shows the scores.
 
 Maps place weapons with `weapon X Y Z [NAME]` lines. A line without a name
-gives a random weapon each time it fills. In the map scenes they're
-`Marker3D` nodes named `WeaponRifle`, `WeaponSniper` and so on, or plain
-`Weapon` for a random one.
+gives a random weapon each time it fills. In a map scene, add one with Add
+Node > WeaponSpawner, put it where the weapon should lie, and pick the
+weapon (or Random) from the Weapon dropdown in the inspector. The editor
+shows the choice above the marker. `just export-map NAME` writes the lines.
 
 The server picks the weapons in a game:
 

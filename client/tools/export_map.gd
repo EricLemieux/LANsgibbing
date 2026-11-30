@@ -11,15 +11,15 @@
 #   comes out sheared, which the format can't describe, so that's an error.
 # - Every Marker3D whose name starts with "Spawn" is a spawn point. Its Y
 #   rotation is the direction players face when they spawn there.
-# - Every Marker3D whose name starts with "Weapon" is a weapon spawner. The
-#   rest of the name, ignoring case and trailing digits, says which weapon:
-#   WeaponRifle and WeaponRifle2 are rifles. Weapon, Weapon2 or WeaponRandom
-#   pick a random weapon each time they fill.
+# - Every WeaponSpawner node (tools/weapon_spawner.gd; Add Node >
+#   WeaponSpawner) is a weapon spawner, for the weapon picked in its
+#   inspector, or a random one.
 # - The play area is the X/Z extent of all boxes. The floor is y = 0.
 # - The map name is OUT's file name without the extension.
 extends SceneTree
 
 const P := preload("res://net/protocol.gd")
+const SpawnerScript := preload("res://tools/weapon_spawner.gd")
 const DECIMALS := 0.001
 ## Rotations are written in radians to this step: 10 micrometres of error
 ## at 1 m from a box's centre.
@@ -112,17 +112,15 @@ func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transform3D], 
 		else:
 			var e := turn.get_euler()
 			boxes.append({"aabb": aabb, "size": size * scale, "centre": t.origin, "angles": Vector3(e.y, e.x, e.z)})
+	elif node.get_script() == SpawnerScript:
+		if node.weapon != P.WEAPON_NONE and not P.WEAPONS.has(node.weapon):
+			errors.append("%s: no weapon with ID %d" % [node.name, node.weapon])
+		weapons.append({"pos": _scene_transform(node).origin, "name": node.weapon_name()})
 	elif node is Marker3D and node.name.begins_with("Spawn"):
 		spawns.append(_scene_transform(node))
 	elif node is Marker3D and node.name.begins_with("Weapon"):
-		var weapon_name := String(node.name).trim_prefix("Weapon").to_lower()
-		while not weapon_name.is_empty() and weapon_name[-1].is_valid_int():
-			weapon_name = weapon_name.left(-1)
-		if weapon_name == "random":
-			weapon_name = ""
-		if not weapon_name.is_empty() and P.weapon_id(weapon_name) < 0:
-			errors.append("%s: no weapon called %s" % [node.name, weapon_name])
-		weapons.append({"pos": _scene_transform(node).origin, "name": weapon_name})
+		# Weapon spawners used to be markers named for their weapon.
+		errors.append("%s: a plain Marker3D isn't a weapon spawner; use a WeaponSpawner node" % node.name)
 	for child in node.get_children():
 		_collect(child, boxes, spawns, weapons, errors)
 

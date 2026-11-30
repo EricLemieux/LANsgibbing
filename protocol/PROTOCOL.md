@@ -123,10 +123,9 @@ startup (`--map`) and sends its text to each client in `MapData`, so
 clients never need their own copy. `client/tools/export_map.gd` writes this
 format from a Godot scene (`just export-map NAME`): `CSGBox3D` nodes, or
 `MeshInstance3D` nodes with a `BoxMesh`, become boxes, and `Marker3D` nodes
-named `Spawn*` become spawns that face along their Y rotation. `Marker3D`
-nodes named `Weapon*` become weapon spawners: the rest of the name, ignoring
-case and trailing digits, names the weapon (`WeaponRifle2` is a rifle), and
-`Weapon`, `Weapon2` or `WeaponRandom` pick at random. Rotated
+named `Spawn*` become spawns that face along their Y rotation.
+`WeaponSpawner` nodes (`client/tools/weapon_spawner.gd`) become weapon
+spawners, for the weapon picked in their inspector or a random one. Rotated
 nodes become rotated boxes, except that a box turned only by quarter turns
 is written axis-aligned.
 
