@@ -1,0 +1,218 @@
+extends RefCounted
+## Builds what the game draws out of boxes and balls: players, guns,
+## vehicles, health packs and the map's checker material. Each function
+## returns new nodes for the caller to place; nothing here keeps state.
+
+const P := preload("res://net/protocol.gd")
+## How each weapon looks: a box `size` across, up and along the barrel, its
+## colour, and its tracer's colour and how long that lasts. Rockets draw
+## themselves instead of a tracer. `recoil` is how hard it kicks, from 0 to
+## 1 (see main.gd's RECOIL_KICK).
+const WEAPON_LOOKS := {
+	P.WEAPON_PISTOL: {"size": Vector3(0.07, 0.14, 0.28), "colour": Color(0.25, 0.25, 0.28), "tracer": Color(1.0, 0.85, 0.4), "tracer_seconds": 0.12, "recoil": 0.6},
+	P.WEAPON_RIFLE: {"size": Vector3(0.08, 0.14, 0.75), "colour": Color(0.3, 0.38, 0.22), "tracer": Color(1.0, 0.6, 0.25), "tracer_seconds": 0.12, "recoil": 0.4},
+	P.WEAPON_SNIPER: {"size": Vector3(0.07, 0.12, 1.15), "colour": Color(0.2, 0.25, 0.42), "tracer": Color(0.55, 0.9, 1.0), "tracer_seconds": 0.5, "recoil": 1.0},
+	P.WEAPON_ROCKET: {"size": Vector3(0.16, 0.16, 0.95), "colour": Color(0.4, 0.33, 0.2), "recoil": 0.9},
+}
+## A gun's grip is this far from the back of its box.
+const GRIP_BACK := 0.08
+const TYRE_WIDTH := 0.3
+## Space between a tyre's inner face and the side of the car's body.
+const TYRE_GAP := 0.03
+const HEALTH_PACK_RED := Color(0.9, 0.05, 0.05)
+## A health pack's plus is this deep. Its arms are as wide as the pack's box.
+const HEALTH_PACK_DEPTH := 0.12
+
+
+## A gun: an empty node at the grip with a box running forward (-Z) from
+## it. Hidden until show_gun gives it a weapon.
+static func gun() -> Node3D:
+	var grip := Node3D.new()
+	var mesh := MeshInstance3D.new()
+	mesh.name = "Mesh"
+	mesh.mesh = BoxMesh.new()
+	mesh.material_override = StandardMaterial3D.new()
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	grip.add_child(mesh)
+	grip.set_meta("weapon", P.WEAPON_NONE)
+	grip.visible = false
+	return grip
+
+
+## Shapes a gun from gun() as `weapon`, or hides it for P.WEAPON_NONE.
+## `centred` turns it about its middle rather than the grip.
+static func show_gun(grip: Node3D, weapon: int, centred := false) -> void:
+	grip.visible = weapon != P.WEAPON_NONE
+	if not grip.visible or grip.get_meta("weapon") == weapon:
+		return
+	grip.set_meta("weapon", weapon)
+	var look: Dictionary = WEAPON_LOOKS[weapon]
+	var mesh: MeshInstance3D = grip.get_node("Mesh")
+	mesh.mesh.size = look.size
+	mesh.position.z = 0.0 if centred else GRIP_BACK - look.size.z / 2
+	mesh.material_override.albedo_color = look.colour
+
+
+## Colours a player(): the body in the player's colour, the head a bit
+## lighter.
+static func paint(model: Node3D, colour: Color) -> void:
+	model.get_node("Body").material_override.albedo_color = colour
+	model.get_node("Head").material_override.albedo_color = colour.lightened(0.35)
+
+
+## A player: a box body ("Body") and a ball head ("Head"), matching the
+## server's hitboxes, with eyes, a name tag ("Label") and a gun ("Gun") that
+## are only drawn. Unpainted until paint().
+static func player() -> Node3D:
+	var root := Node3D.new()
+
+	var body := MeshInstance3D.new()
+	body.name = "Body"
+	var body_box := BoxMesh.new()
+	body_box.size = Vector3(P.BODY_HALF_WIDTH * 2, P.BODY_HEIGHT, P.BODY_HALF_DEPTH * 2)
+	body.mesh = body_box
+	body.position.y = P.BODY_HEIGHT / 2
+	body.material_override = StandardMaterial3D.new()
+	root.add_child(body)
+
+	var head := MeshInstance3D.new()
+	head.name = "Head"
+	var ball := SphereMesh.new()
+	ball.radius = P.HEAD_RADIUS
+	ball.height = P.HEAD_RADIUS * 2
+	head.mesh = ball
+	head.position.y = P.PLAYER_HEIGHT - P.HEAD_RADIUS
+	head.material_override = StandardMaterial3D.new()
+	root.add_child(head)
+
+	# White eyes so you can see which way remote players face (-Z). Drawn
+	# only, never hit.
+	var eye_ball := SphereMesh.new()
+	eye_ball.radius = 0.05
+	eye_ball.height = 0.1
+	var eye_white := StandardMaterial3D.new()
+	eye_white.albedo_color = Color.WHITE
+	for x in [-0.085, 0.085]:
+		var eye := MeshInstance3D.new()
+		eye.mesh = eye_ball
+		eye.material_override = eye_white
+		eye.position = head.position + Vector3(x, 0.08, -0.155)
+		root.add_child(eye)
+
+	var label := Label3D.new()
+	label.name = "Label"
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.position.y = P.PLAYER_HEIGHT + 0.3
+	root.add_child(label)
+
+	# In the right hand, pointing where they face.
+	var held := gun()
+	held.name = "Gun"
+	held.position = Vector3(P.BODY_HALF_WIDTH + 0.05, 1.15, -P.BODY_HALF_DEPTH)
+	root.add_child(held)
+	return root
+
+
+## A vehicle of `kind`: its boxes from P.VEHICLES, matching what shots
+## hit, with the body painted, the cabin glazed, and wheels and lights for
+## show. Its "paint" meta is the body's material, and "Label" is a tag for
+## who's inside.
+static func vehicle(kind: int) -> Node3D:
+	var stats: Dictionary = P.VEHICLES[kind]
+	var root := Node3D.new()
+	var body_paint := StandardMaterial3D.new()
+	var glass := StandardMaterial3D.new()
+	glass.albedo_color = Color(0.12, 0.15, 0.2)
+	glass.roughness = 0.15
+	var rubber := StandardMaterial3D.new()
+	rubber.albedo_color = Color(0.07, 0.07, 0.07)
+	var body: Array = stats.boxes[0]
+	var cabin: Array = stats.boxes[1]
+	root.add_child(box(body[0], body[1] * 2, body_paint))
+	root.add_child(box(cabin[0], cabin[1] * 2, glass))
+	# A roof over the glass, in the paint.
+	var roof := Vector3(cabin[1].x * 2 + 0.04, 0.08, cabin[1].z * 2 + 0.04)
+	root.add_child(box(cabin[0] + Vector3.UP * cabin[1].y, roof, body_paint))
+	var lamp := StandardMaterial3D.new()
+	lamp.albedo_color = Color(1.0, 0.95, 0.75)
+	lamp.emission_enabled = true
+	lamp.emission = Color(1.0, 0.9, 0.6)
+	var tail := StandardMaterial3D.new()
+	tail.albedo_color = Color(0.8, 0.05, 0.05)
+	var front: float = body[0].z - body[1].z
+	var back: float = body[0].z + body[1].z
+	for side in [-1.0, 1.0]:
+		var x: float = side * (body[1].x - 0.3)
+		root.add_child(box(Vector3(x, 0.1, front), Vector3(0.3, 0.14, 0.04), lamp))
+		root.add_child(box(Vector3(x, 0.1, back), Vector3(0.3, 0.12, 0.04), tail))
+	for w in stats.wheels:
+		var tyre := CylinderMesh.new()
+		tyre.top_radius = stats.wheel_radius
+		tyre.bottom_radius = stats.wheel_radius
+		tyre.height = TYRE_WIDTH
+		tyre.radial_segments = 10
+		tyre.rings = 1
+		var wheel := MeshInstance3D.new()
+		wheel.mesh = tyre
+		wheel.material_override = rubber
+		# Just outside the body's side, so the two don't cut through each other.
+		wheel.position = Vector3(signf(w.x) * (body[1].x + TYRE_GAP + TYRE_WIDTH / 2), w.y, w.z)
+		wheel.rotation.z = PI / 2
+		root.add_child(wheel)
+	var label := Label3D.new()
+	label.name = "Label"
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.position.y = cabin[0].y + cabin[1].y + 0.5
+	root.add_child(label)
+	root.set_meta("paint", body_paint)
+	return root
+
+
+## A box `size` across, centred at `centre`.
+static func box(centre: Vector3, size: Vector3, material: Material) -> MeshInstance3D:
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	var node := MeshInstance3D.new()
+	node.mesh = mesh
+	node.position = centre
+	node.material_override = material
+	return node
+
+
+## A health pack: a red plus of two bars, as wide as the pack's box and
+## as high as its top, turning about the node's Y axis inside the box.
+## tools/health_pack.gd shows the same plus in the editor.
+static func health_pack() -> Node3D:
+	var node := Node3D.new()
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = HEALTH_PACK_RED
+	# Lit a little from inside, so it reads as red in the shade too.
+	mat.emission_enabled = true
+	mat.emission = HEALTH_PACK_RED
+	mat.emission_energy_multiplier = 0.4
+	var arm := P.HEALTH_PACK_HALF_WIDTH * 2
+	for size in [Vector3(arm, arm / 3, HEALTH_PACK_DEPTH), Vector3(arm / 3, arm, HEALTH_PACK_DEPTH)]:
+		var mesh := BoxMesh.new()
+		mesh.size = size
+		var bar := MeshInstance3D.new()
+		bar.mesh = mesh
+		bar.material_override = mat
+		bar.position.y = P.HEALTH_PACK_HEIGHT - arm / 2
+		node.add_child(bar)
+	return node
+
+
+## World-space triplanar checker with 1 m squares, so scale reads the same
+## on the floor and on every box.
+static func checker(dark: Color, light: Color) -> StandardMaterial3D:
+	var img := Image.create(2, 2, false, Image.FORMAT_RGB8)
+	img.fill(dark)
+	img.set_pixel(0, 0, light)
+	img.set_pixel(1, 1, light)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = ImageTexture.create_from_image(img)
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	mat.uv1_triplanar = true
+	mat.uv1_world_triplanar = true
+	mat.uv1_scale = Vector3.ONE * 0.5
+	return mat

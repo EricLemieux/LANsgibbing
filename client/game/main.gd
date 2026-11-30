@@ -17,6 +17,7 @@ const SETTINGS_PATH := "user://settings.cfg"
 const Interpolation := preload("res://game/interpolation.gd")
 const Controls := preload("res://game/controls.gd")
 const Effects := preload("res://game/effects.gd")
+const Models := preload("res://game/models.gd")
 
 const MOUSE_SENSITIVITY := 0.0025
 ## Radians per second with the right stick all the way over.
@@ -27,16 +28,6 @@ const STICK_LOOK_SPEED := 3.0
 const ZOOM_FOV := 30.0
 const ZOOM_SECONDS := 0.12
 const KILL_FEED_SECONDS := 4.0
-## How each weapon looks: a box `size` across, up and along the barrel, its
-## colour, and its tracer's colour and how long that lasts. Rockets draw
-## themselves instead of a tracer. `recoil` is how hard it kicks, from 0 to
-## 1 (see RECOIL_KICK).
-const WEAPON_LOOKS := {
-    P.WEAPON_PISTOL: {"size": Vector3(0.07, 0.14, 0.28), "colour": Color(0.25, 0.25, 0.28), "tracer": Color(1.0, 0.85, 0.4), "tracer_seconds": 0.12, "recoil": 0.6},
-    P.WEAPON_RIFLE: {"size": Vector3(0.08, 0.14, 0.75), "colour": Color(0.3, 0.38, 0.22), "tracer": Color(1.0, 0.6, 0.25), "tracer_seconds": 0.12, "recoil": 0.4},
-    P.WEAPON_SNIPER: {"size": Vector3(0.07, 0.12, 1.15), "colour": Color(0.2, 0.25, 0.42), "tracer": Color(0.55, 0.9, 1.0), "tracer_seconds": 0.5, "recoil": 1.0},
-    P.WEAPON_ROCKET: {"size": Vector3(0.16, 0.16, 0.95), "colour": Color(0.4, 0.33, 0.2), "recoil": 0.9},
-}
 ## At full recoil your gun jumps RECOIL_KICK metres back with its barrel
 ## tipped up RECOIL_RISE radians, and the view tips up RECOIL_PUNCH degrees.
 ## Only what's drawn moves, not where you aim. The fraction of the kick left
@@ -52,8 +43,6 @@ const SHAKE_DAMAGE := 40.0
 const SHAKE_DEGREES := Vector3(3.0, 3.0, 5.0)
 const SHAKE_SECONDS := 0.5
 const SHAKE_SPEED := 18.0
-## A gun's grip is this far from the back of its box.
-const GRIP_BACK := 0.08
 ## Your own gun: where its grip sits relative to the camera, and its size.
 const VIEWMODEL_GRIP := Vector3(0.2, -0.22, -0.45)
 const VIEWMODEL_SCALE := 0.6
@@ -73,12 +62,6 @@ const ADS_KICK := 0.3
 const CHASE_DISTANCE := 7.0
 const CHASE_LOOK_HEIGHT := 1.0
 const CHASE_ELEVATION := 0.35
-const TYRE_WIDTH := 0.3
-## Space between a tyre's inner face and the side of the car's body.
-const TYRE_GAP := 0.03
-const HEALTH_PACK_RED := Color(0.9, 0.05, 0.05)
-## A health pack's plus is this deep. Its arms are as wide as the pack's box.
-const HEALTH_PACK_DEPTH := 0.12
 ## The screen flashes these colours when we're hit and when we heal.
 const HURT_FLASH := Color(0.8, 0.0, 0.0, 0.35)
 const HEAL_FLASH := Color(0.1, 0.8, 0.25, 0.25)
@@ -228,7 +211,7 @@ func _physics_process(_delta: float) -> void:
     var seq := Net.send_input(move, _yaw, _pitch, buttons, _interp.render_tick)
     var fired := _prediction.apply(seq, move, _yaw, buttons)
     if fired != P.WEAPON_NONE:
-        _recoil = WEAPON_LOOKS[fired].recoil
+        _recoil = Models.WEAPON_LOOKS[fired].recoil
         if not P.WEAPONS[fired].rocket:
             _local_tracer(fired)
 
@@ -252,7 +235,7 @@ func _process(delta: float) -> void:
     var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty()
     var zoomed := armed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("zoom")
     _camera.fov = move_toward(_camera.fov, ZOOM_FOV if zoomed else _fov, (_fov - ZOOM_FOV) / ZOOM_SECONDS * delta)
-    _show_gun(_viewmodel, mine.weapon() if armed else P.WEAPON_NONE)
+    Models.show_gun(_viewmodel, mine.weapon() if armed else P.WEAPON_NONE)
     _aim_gun()
     _crosshair.visible = riding.is_empty()
     for node in _pickup_nodes:
@@ -271,7 +254,7 @@ func _process(delta: float) -> void:
             continue
         c.position = s.pos
         c.rotation = Vector3(0.0, s.yaw, 0.0 if s.alive else PI / 2)
-        _show_gun(c.get_node("Gun"), s.weapon)
+        Models.show_gun(c.get_node("Gun"), s.weapon)
     _update_vehicles()
     _update_rockets()
 
@@ -325,14 +308,7 @@ func _on_player_colour(id: int, colour: int) -> void:
 func _set_colour(id: int, colour: int) -> void:
     _colours[id] = colour
     if _models.has(id):
-        _paint(_models[id], colour)
-
-
-## Colours a model: the body in the player's colour, the head a bit lighter.
-func _paint(model: Node3D, colour: int) -> void:
-    var c := _int_to_colour(colour)
-    model.get_node("Body").material_override.albedo_color = c
-    model.get_node("Head").material_override.albedo_color = c.lightened(0.35)
+        Models.paint(_models[id], _int_to_colour(colour))
 
 
 func _remember_colour() -> void:
@@ -408,7 +384,7 @@ func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, heads
     # Our own tracer was drawn when we fired.
     if shooter == Net.player_id:
         return
-    var look: Dictionary = WEAPON_LOOKS[weapon]
+    var look: Dictionary = Models.WEAPON_LOOKS[weapon]
     _effects.tracer(origin, end, look.tracer, look.tracer_seconds)
 
 
@@ -492,9 +468,9 @@ func _local_tracer(weapon: int) -> void:
     var dir := Movement.aim_dir(_yaw, _pitch)
     var dist: float = Net.map.raycast(eye, dir, P.WEAPON_RANGE)
     var aim := Basis.from_euler(Vector3(_pitch, _yaw, 0.0))
-    var look: Dictionary = WEAPON_LOOKS[weapon]
+    var look: Dictionary = Models.WEAPON_LOOKS[weapon]
     # From the end of the viewmodel's barrel, so it isn't a dot.
-    var muzzle := _viewmodel.transform * Vector3(0, 0, GRIP_BACK - look.size.z)
+    var muzzle := _viewmodel.transform * Vector3(0, 0, Models.GRIP_BACK - look.size.z)
     _effects.tracer(eye + aim * muzzle, eye + dir * dist, look.tracer.lightened(0.3), look.tracer_seconds)
 
 
@@ -514,10 +490,10 @@ func _on_map_loaded(map, mode: String) -> void:
     var floor_mesh := MeshInstance3D.new()
     floor_mesh.mesh = plane
     floor_mesh.position = Vector3((b.x + b.z) / 2, 0, (b.y + b.w) / 2)
-    floor_mesh.material_override = _checker_material(Color(0.35, 0.37, 0.4), Color(0.5, 0.52, 0.55))
+    floor_mesh.material_override = Models.checker(Color(0.35, 0.37, 0.4), Color(0.5, 0.52, 0.55))
     _map_node.add_child(floor_mesh)
 
-    var box_mat := _checker_material(Color(0.55, 0.45, 0.35), Color(0.65, 0.55, 0.42))
+    var box_mat := Models.checker(Color(0.55, 0.45, 0.35), Color(0.65, 0.55, 0.42))
     for i in map.box_min.size():
         var size: Vector3 = map.box_max[i] - map.box_min[i]
         var mesh := BoxMesh.new()
@@ -556,7 +532,7 @@ func _on_map_loaded(map, mode: String) -> void:
         pad.position.y = 0.02
         pad.material_override = pad_mat
         node.add_child(pad)
-        var gun := _new_gun()
+        var gun := Models.gun()
         gun.name = "Gun"
         gun.position.y = 0.8
         node.add_child(gun)
@@ -576,7 +552,7 @@ func _on_map_loaded(map, mode: String) -> void:
     # server says it's there.
     _health_nodes.clear()
     for pos in map.health_packs:
-        var node := _new_health_pack()
+        var node := Models.health_pack()
         node.position = pos
         node.visible = false
         _map_node.add_child(node)
@@ -591,7 +567,7 @@ func _on_pickups(weapons: Array, health: Array) -> void:
     for i in mini(weapons.size(), _pickup_nodes.size()):
         var w: int = weapons[i]
         var node := _pickup_nodes[i]
-        _show_gun(node.get_node("Gun"), w, true)
+        Models.show_gun(node.get_node("Gun"), w, true)
         var label: Label3D = node.get_node("Label")
         label.visible = w != P.WEAPON_NONE
         if label.visible:
@@ -646,58 +622,6 @@ func _occupants(vehicle: int) -> Array[int]:
     for k in keys:
         ids.append(seats[k])
     return ids
-
-
-## A health pack: a red plus of two bars, as wide as the pack's box and
-## as high as its top, turning about the node's Y axis inside the box.
-## tools/health_pack.gd shows the same plus in the editor.
-func _new_health_pack() -> Node3D:
-    var node := Node3D.new()
-    var mat := StandardMaterial3D.new()
-    mat.albedo_color = HEALTH_PACK_RED
-    # Lit a little from inside, so it reads as red in the shade too.
-    mat.emission_enabled = true
-    mat.emission = HEALTH_PACK_RED
-    mat.emission_energy_multiplier = 0.4
-    var arm := P.HEALTH_PACK_HALF_WIDTH * 2
-    for size in [Vector3(arm, arm / 3, HEALTH_PACK_DEPTH), Vector3(arm / 3, arm, HEALTH_PACK_DEPTH)]:
-        var mesh := BoxMesh.new()
-        mesh.size = size
-        var bar := MeshInstance3D.new()
-        bar.mesh = mesh
-        bar.material_override = mat
-        bar.position.y = P.HEALTH_PACK_HEIGHT - arm / 2
-        node.add_child(bar)
-    return node
-
-
-## A gun: an empty node at the grip with a box running forward (-Z) from
-## it. Hidden until _show_gun gives it a weapon.
-func _new_gun() -> Node3D:
-    var grip := Node3D.new()
-    var mesh := MeshInstance3D.new()
-    mesh.name = "Mesh"
-    mesh.mesh = BoxMesh.new()
-    mesh.material_override = StandardMaterial3D.new()
-    mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-    grip.add_child(mesh)
-    grip.set_meta("weapon", P.WEAPON_NONE)
-    grip.visible = false
-    return grip
-
-
-## Shapes a gun from _new_gun as `weapon`, or hides it for P.WEAPON_NONE.
-## `centred` turns it about its middle rather than the grip.
-func _show_gun(grip: Node3D, weapon: int, centred := false) -> void:
-    grip.visible = weapon != P.WEAPON_NONE
-    if not grip.visible or grip.get_meta("weapon") == weapon:
-        return
-    grip.set_meta("weapon", weapon)
-    var look: Dictionary = WEAPON_LOOKS[weapon]
-    var mesh: MeshInstance3D = grip.get_node("Mesh")
-    mesh.mesh.size = look.size
-    mesh.position.z = 0.0 if centred else GRIP_BACK - look.size.z / 2
-    mesh.material_override.albedo_color = look.colour
 
 
 func _on_spawned(id: int, _pos: Vector3, yaw: float) -> void:
@@ -799,7 +723,7 @@ func _aim_gun() -> void:
     if weapon == P.WEAPON_NONE:
         return
     var zoom := clampf(inverse_lerp(_fov, ZOOM_FOV, _camera.fov), 0.0, 1.0) if _fov > ZOOM_FOV else 0.0
-    var sights := Vector3(0.0, -WEAPON_LOOKS[weapon].size.y / 2 * VIEWMODEL_SCALE - ADS_DROP, ADS_GRIP_Z)
+    var sights := Vector3(0.0, -Models.WEAPON_LOOKS[weapon].size.y / 2 * VIEWMODEL_SCALE - ADS_DROP, ADS_GRIP_Z)
     var grip := VIEWMODEL_GRIP.lerp(sights, zoom) + Vector3.BACK * _recoil * RECOIL_KICK * lerpf(1.0, ADS_KICK, zoom)
     var hip := Transform3D(Basis(Vector3.RIGHT, _recoil * RECOIL_RISE).scaled_local(Vector3.ONE * VIEWMODEL_SCALE), grip)
     # Squeezing camera space across but not in depth undoes the zoom on
@@ -826,6 +750,34 @@ func _chase(v: Dictionary) -> void:
     _camera.look_at(target)
 
 
+## Returns the model for a player, creating it on first use. Remote models
+## stay hidden until _process places them; your own is never shown because
+## the camera sits inside it.
+func _model(id: int) -> Node3D:
+    if _models.has(id):
+        return _models[id]
+    var root := Models.player()
+    root.get_node("Label").text = _names.get(id, "player %d" % id)
+    Models.paint(root, _colour_of(id))
+    root.visible = false
+    add_child(root)
+    _models[id] = root
+    return root
+
+
+## Returns the model for a vehicle, creating it on first use, hidden until
+## _update_vehicles places it.
+func _vehicle_model(id: int, kind: int) -> Node3D:
+    if _vehicle_models.has(id):
+        return _vehicle_models[id]
+    var root := Models.vehicle(kind)
+    root.set_meta("colour", -1)
+    root.visible = false
+    _map_node.add_child(root)
+    _vehicle_models[id] = root
+    return root
+
+
 ## Shows each vehicle in the newest snapshot where interpolation puts it, in
 ## its colour and with who's inside, and hides the rest.
 func _update_vehicles() -> void:
@@ -850,76 +802,6 @@ func _update_vehicles() -> void:
         label.visible = not names.is_empty() and id != _prediction.state.vehicle
 
 
-## Returns the model for a vehicle, creating it on first use: its boxes
-## from P.VEHICLES, matching what shots hit, with the body painted, the cabin
-## glazed, and wheels and lights for show.
-func _vehicle_model(id: int, kind: int) -> Node3D:
-    if _vehicle_models.has(id):
-        return _vehicle_models[id]
-    var stats: Dictionary = P.VEHICLES[kind]
-    var root := Node3D.new()
-    var paint := StandardMaterial3D.new()
-    var glass := StandardMaterial3D.new()
-    glass.albedo_color = Color(0.12, 0.15, 0.2)
-    glass.roughness = 0.15
-    var rubber := StandardMaterial3D.new()
-    rubber.albedo_color = Color(0.07, 0.07, 0.07)
-    var body: Array = stats.boxes[0]
-    var cabin: Array = stats.boxes[1]
-    root.add_child(_box(body[0], body[1] * 2, paint))
-    root.add_child(_box(cabin[0], cabin[1] * 2, glass))
-    # A roof over the glass, in the paint.
-    var roof := Vector3(cabin[1].x * 2 + 0.04, 0.08, cabin[1].z * 2 + 0.04)
-    root.add_child(_box(cabin[0] + Vector3.UP * cabin[1].y, roof, paint))
-    var lamp := StandardMaterial3D.new()
-    lamp.albedo_color = Color(1.0, 0.95, 0.75)
-    lamp.emission_enabled = true
-    lamp.emission = Color(1.0, 0.9, 0.6)
-    var tail := StandardMaterial3D.new()
-    tail.albedo_color = Color(0.8, 0.05, 0.05)
-    var front: float = body[0].z - body[1].z
-    var back: float = body[0].z + body[1].z
-    for side in [-1.0, 1.0]:
-        var x: float = side * (body[1].x - 0.3)
-        root.add_child(_box(Vector3(x, 0.1, front), Vector3(0.3, 0.14, 0.04), lamp))
-        root.add_child(_box(Vector3(x, 0.1, back), Vector3(0.3, 0.12, 0.04), tail))
-    for w in stats.wheels:
-        var tyre := CylinderMesh.new()
-        tyre.top_radius = stats.wheel_radius
-        tyre.bottom_radius = stats.wheel_radius
-        tyre.height = TYRE_WIDTH
-        tyre.radial_segments = 10
-        tyre.rings = 1
-        var wheel := MeshInstance3D.new()
-        wheel.mesh = tyre
-        wheel.material_override = rubber
-        # Just outside the body's side, so the two don't cut through each other.
-        wheel.position = Vector3(signf(w.x) * (body[1].x + TYRE_GAP + TYRE_WIDTH / 2), w.y, w.z)
-        wheel.rotation.z = PI / 2
-        root.add_child(wheel)
-    var label := Label3D.new()
-    label.name = "Label"
-    label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-    label.position.y = cabin[0].y + cabin[1].y + 0.5
-    root.add_child(label)
-    root.set_meta("paint", paint)
-    root.set_meta("colour", -1)
-    root.visible = false
-    _map_node.add_child(root)
-    _vehicle_models[id] = root
-    return root
-
-
-func _box(centre: Vector3, size: Vector3, material: Material) -> MeshInstance3D:
-    var mesh := BoxMesh.new()
-    mesh.size = size
-    var box := MeshInstance3D.new()
-    box.mesh = mesh
-    box.position = centre
-    box.material_override = material
-    return box
-
-
 func _on_vehicle_destroyed(id: int, pos: Vector3) -> void:
     if _vehicle_models.has(id):
         _vehicle_models[id].hide()
@@ -936,11 +818,11 @@ func _on_rocket_fired(id: int, shooter: int, tick: int, origin: Vector3, dir: Ve
     node.visible = false
     var shell := StandardMaterial3D.new()
     shell.albedo_color = Color(0.3, 0.32, 0.28)
-    node.add_child(_box(Vector3.ZERO, Vector3(0.1, 0.1, 0.4), shell))
+    node.add_child(Models.box(Vector3.ZERO, Vector3(0.1, 0.1, 0.4), shell))
     var flame := StandardMaterial3D.new()
     flame.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
     flame.albedo_color = Color(1.0, 0.75, 0.35)
-    node.add_child(_box(Vector3(0, 0, 0.24), Vector3(0.07, 0.07, 0.08), flame))
+    node.add_child(Models.box(Vector3(0, 0, 0.24), Vector3(0.07, 0.07, 0.08), flame))
     var glow := OmniLight3D.new()
     glow.light_color = Color(1.0, 0.6, 0.25)
     glow.light_energy = 1.5
@@ -1049,22 +931,6 @@ func _cell(text: String, highlight: bool) -> Label:
     return label
 
 
-## World-space triplanar checker with 1 m squares, so scale reads the same
-## on the floor and on every box.
-func _checker_material(dark: Color, light: Color) -> StandardMaterial3D:
-    var img := Image.create(2, 2, false, Image.FORMAT_RGB8)
-    img.fill(dark)
-    img.set_pixel(0, 0, light)
-    img.set_pixel(1, 1, light)
-    var mat := StandardMaterial3D.new()
-    mat.albedo_texture = ImageTexture.create_from_image(img)
-    mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-    mat.uv1_triplanar = true
-    mat.uv1_world_triplanar = true
-    mat.uv1_scale = Vector3.ONE * 0.5
-    return mat
-
-
 ## Flashes the screen red and shakes the view, harder for a bigger hit.
 func _hurt(damage: int) -> void:
     _flash(HURT_FLASH)
@@ -1096,67 +962,6 @@ func _jolt_camera(delta: float) -> void:
     _camera.rotate_object_local(Vector3.BACK, deg_to_rad(shake.z * _shake_noise.get_noise_2d(t, 20.0)))
 
 
-## Returns the model for a player, creating it on first use: a box body and
-## a ball head, matching the server's hitboxes, with eyes and a gun that
-## are only drawn. Your own model is hidden because the camera sits
-## inside it.
-func _model(id: int) -> Node3D:
-    if _models.has(id):
-        return _models[id]
-    var root := Node3D.new()
-
-    var body := MeshInstance3D.new()
-    body.name = "Body"
-    var box := BoxMesh.new()
-    box.size = Vector3(P.BODY_HALF_WIDTH * 2, P.BODY_HEIGHT, P.BODY_HALF_DEPTH * 2)
-    body.mesh = box
-    body.position.y = P.BODY_HEIGHT / 2
-    body.material_override = StandardMaterial3D.new()
-    root.add_child(body)
-
-    var head := MeshInstance3D.new()
-    head.name = "Head"
-    var ball := SphereMesh.new()
-    ball.radius = P.HEAD_RADIUS
-    ball.height = P.HEAD_RADIUS * 2
-    head.mesh = ball
-    head.position.y = P.PLAYER_HEIGHT - P.HEAD_RADIUS
-    head.material_override = StandardMaterial3D.new()
-    root.add_child(head)
-
-    # White eyes so you can see which way remote players face (-Z). Drawn
-    # only, never hit.
-    var eye_ball := SphereMesh.new()
-    eye_ball.radius = 0.05
-    eye_ball.height = 0.1
-    var eye_white := StandardMaterial3D.new()
-    eye_white.albedo_color = Color.WHITE
-    for x in [-0.085, 0.085]:
-        var eye := MeshInstance3D.new()
-        eye.mesh = eye_ball
-        eye.material_override = eye_white
-        eye.position = head.position + Vector3(x, 0.08, -0.155)
-        root.add_child(eye)
-
-    var label := Label3D.new()
-    label.name = "Label"
-    label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-    label.position.y = P.PLAYER_HEIGHT + 0.3
-    label.text = _names.get(id, "player %d" % id)
-    root.add_child(label)
-
-    # In the right hand, pointing where they face.
-    var gun := _new_gun()
-    gun.name = "Gun"
-    gun.position = Vector3(P.BODY_HALF_WIDTH + 0.05, 1.15, -P.BODY_HALF_DEPTH)
-    root.add_child(gun)
-    _paint(root, _colours.get(id, 0x808080))
-    root.visible = false  # _process shows remote models once sampled
-    add_child(root)
-    _models[id] = root
-    return root
-
-
 func _build_world() -> void:
     _effects = Effects.new()
     _effects.name = "Effects"
@@ -1180,7 +985,7 @@ func _build_world() -> void:
     add_child(_camera)
     # One wobble per unit, so SHAKE_SPEED sets how fast the view shakes.
     _shake_noise.frequency = 1.0
-    _viewmodel = _new_gun()
+    _viewmodel = Models.gun()
     _viewmodel.position = VIEWMODEL_GRIP
     _viewmodel.scale = Vector3.ONE * VIEWMODEL_SCALE
     _camera.add_child(_viewmodel)
