@@ -1,6 +1,6 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
-pub const PROTOCOL_VERSION: u16 = 10;
+pub const PROTOCOL_VERSION: u16 = 11;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -45,6 +45,12 @@ pub const ROADKILL_SPEED: f32 = 6.0;
 pub const VEHICLE_RESPAWN_TICKS: u32 = 450;
 /// A vehicle's colour until someone drives it.
 pub const VEHICLE_COLOUR: u32 = 0x808080;
+/// Rockets fly straight from the shooter's eye at this speed (m/s).
+pub const ROCKET_SPEED: f32 = 25.0;
+/// A rocket that hasn't hit anything blows up after this many ticks (5 s).
+pub const ROCKET_LIFETIME_TICKS: u32 = 150;
+/// A rocket's blast hurts what's this close (m), less the further away.
+pub const SPLASH_RADIUS: f32 = 3.5;
 
 pub const BTN_JUMP: u8 = 1 << 0;
 pub const BTN_FIRE: u8 = 1 << 1;
@@ -66,6 +72,7 @@ pub enum Weapon {
     Pistol = 1,
     Rifle = 2,
     Sniper = 3,
+    Rocket = 4,
 }
 
 pub struct WeaponStats {
@@ -78,16 +85,20 @@ pub struct WeaponStats {
     pub automatic: bool,
     /// Simulated inputs after a shot before this weapon can fire again.
     pub fire_interval: u8,
+    /// Fires a rocket instead of a hitscan shot. It does `damage` to what it
+    /// hits and to anything at the heart of its blast.
+    pub rocket: bool,
 }
 
-const WEAPON_STATS: [WeaponStats; 3] = [
-    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 0 },
-    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 15 },
-    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 60 },
+const WEAPON_STATS: [WeaponStats; 4] = [
+    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 0, rocket: false },
+    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 15, rocket: false },
+    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 60, rocket: false },
+    WeaponStats { name: "rocket", damage: 100, headshot_damage: 100, automatic: true, fire_interval: 30, rocket: true },
 ];
 
 impl Weapon {
-    pub const ALL: [Weapon; 3] = [Weapon::Pistol, Weapon::Rifle, Weapon::Sniper];
+    pub const ALL: [Weapon; 4] = [Weapon::Pistol, Weapon::Rifle, Weapon::Sniper, Weapon::Rocket];
 
     pub fn stats(self) -> &'static WeaponStats {
         &WEAPON_STATS[self as usize - 1]
@@ -181,6 +192,8 @@ pub enum KillCause {
     Roadkill = 1,
     /// In a vehicle that blew up. The killer destroyed it.
     Explosion = 2,
+    /// Hit by the killer's rocket, or caught in its blast.
+    Rocket = 3,
 }
 
 impl KillCause {
@@ -189,6 +202,7 @@ impl KillCause {
             0 => Self::Shot,
             1 => Self::Roadkill,
             2 => Self::Explosion,
+            3 => Self::Rocket,
             _ => return None,
         })
     }
@@ -225,7 +239,9 @@ const ID_MATCH_STATE: u8 = 0x0b;
 const ID_PLAYER_COLOUR: u8 = 0x0c;
 const ID_PICKUPS: u8 = 0x0d;
 const ID_VEHICLE_DESTROYED: u8 = 0x0e;
+const ID_ROCKET_FIRED: u8 = 0x0f;
 const ID_INPUT: u8 = 0x10;
+const ID_ROCKET_EXPLODED: u8 = 0x11;
 const ID_SNAPSHOT: u8 = 0x20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,6 +374,13 @@ pub enum ServerMsg {
     Pickups(Vec<Option<Weapon>>),
     /// A vehicle blew up at `pos`. It's gone from snapshots until it respawns.
     VehicleDestroyed { vehicle: u8, pos: [f32; 3] },
+    /// A rocket left `origin` on server tick `tick`, flying along the unit
+    /// vector `dir` at ROCKET_SPEED, so at tick t it's at
+    /// origin + dir * ROCKET_SPEED * (t - tick) / TICK_RATE.
+    RocketFired { rocket: u16, shooter: u8, tick: u32, origin: [f32; 3], dir: [f32; 3] },
+    /// A rocket blew up at `pos`. `hit` is true if the blast reached a
+    /// player other than whoever fired it. Every rocket ends with one.
+    RocketExploded { rocket: u16, pos: [f32; 3], hit: bool },
     Snapshot { tick: u32, last_input_seq: u32, entities: Vec<EntityState>, vehicles: Vec<VehicleState> },
 }
 
@@ -574,6 +597,14 @@ impl ServerMsg {
                 cause: KillCause::from_u8(r.u8()?).ok_or(DecodeError)?,
             },
             ID_VEHICLE_DESTROYED => ServerMsg::VehicleDestroyed { vehicle: r.u8()?, pos: r.vec3()? },
+            ID_ROCKET_FIRED => ServerMsg::RocketFired {
+                rocket: r.u16()?,
+                shooter: r.u8()?,
+                tick: r.u32()?,
+                origin: r.vec3()?,
+                dir: r.vec3()?,
+            },
+            ID_ROCKET_EXPLODED => ServerMsg::RocketExploded { rocket: r.u16()?, pos: r.vec3()?, hit: r.u8()? != 0 },
             ID_MAP_DATA => ServerMsg::MapData { name: r.str()?, mode: r.str()?, hash: r.u32()?, source: r.long_str()? },
             ID_SPAWNED => ServerMsg::Spawned { player_id: r.u8()?, pos: r.vec3()?, yaw: r.f32()? },
             ID_SCOREBOARD => {
@@ -691,6 +722,20 @@ impl ServerMsg {
                 w.u8(ID_VEHICLE_DESTROYED);
                 w.u8(*vehicle);
                 w.vec3(*pos);
+            }
+            ServerMsg::RocketFired { rocket, shooter, tick, origin, dir } => {
+                w.u8(ID_ROCKET_FIRED);
+                w.u16(*rocket);
+                w.u8(*shooter);
+                w.u32(*tick);
+                w.vec3(*origin);
+                w.vec3(*dir);
+            }
+            ServerMsg::RocketExploded { rocket, pos, hit } => {
+                w.u8(ID_ROCKET_EXPLODED);
+                w.u16(*rocket);
+                w.vec3(*pos);
+                w.u8(*hit as u8);
             }
             ServerMsg::MapData { name, mode, hash, source } => {
                 w.u8(ID_MAP_DATA);
@@ -825,7 +870,10 @@ mod tests {
             },
             ServerMsg::Killed { killer: 1, victim: 2, cause: KillCause::Shot },
             ServerMsg::Killed { killer: 1, victim: 1, cause: KillCause::Explosion },
+            ServerMsg::Killed { killer: 2, victim: 1, cause: KillCause::Rocket },
             ServerMsg::VehicleDestroyed { vehicle: 3, pos: [1.0, 2.0, 3.0] },
+            ServerMsg::RocketFired { rocket: 65535, shooter: 2, tick: 1234, origin: [1.0, 1.6, -2.0], dir: [0.0, 0.6, -0.8] },
+            ServerMsg::RocketExploded { rocket: 65535, pos: [1.0, 7.6, -10.0], hit: true },
             ServerMsg::MapData { name: "arena".into(), mode: "deathmatch".into(), hash: 7, source: "x\n".repeat(40_000) },
             ServerMsg::Spawned { player_id: 3, pos: [1.0, 0.0, 2.0], yaw: 1.5 },
             ServerMsg::Scoreboard(vec![
@@ -894,8 +942,8 @@ mod tests {
         let mut input = ClientMsg::Input(Input::default()).encode();
         input[5..9].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(ClientMsg::decode(&input).is_err(), "NaN");
-        assert!(ServerMsg::decode(&[ID_PICKUPS, 1, 4]).is_err(), "unknown weapon");
-        assert!(ServerMsg::decode(&[ID_KILLED, 1, 2, 3]).is_err(), "unknown kill cause");
+        assert!(ServerMsg::decode(&[ID_PICKUPS, 1, 5]).is_err(), "unknown weapon");
+        assert!(ServerMsg::decode(&[ID_KILLED, 1, 2, 4]).is_err(), "unknown kill cause");
     }
 
     #[test]

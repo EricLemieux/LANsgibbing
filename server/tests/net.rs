@@ -522,7 +522,7 @@ fn admin_starts_a_new_round_on_another_map() {
         assert!(page.contains(&format!(r#"<option value="{map}">"#)), "{page}");
     }
     assert!(page.contains(r#"<option value="">Pick a map</option>"#), "{page}");
-    assert_eq!(page.matches(" checked>").count(), 3, "{page}");
+    assert_eq!(page.matches(" checked>").count(), 4, "{page}");
 
     let form = [("HX-Request", "true"), ("Content-Type", "application/x-www-form-urlencoded")];
     let post = |body: &str| http_with(web, "POST", "/new-round", &form, body).1;
@@ -534,10 +534,10 @@ fn admin_starts_a_new_round_on_another_map() {
     assert!(post("map=nope&weapon=rifle").contains("Can&#39;t load nope.map"));
 
     let flash = post("map=duel&weapon=rifle");
-    // The duel map's sniper spawner has nothing to hold.
-    assert!(flash.contains("New round on duel with rifle. 1 weapon spawner stays empty"), "{flash}");
+    // The duel map's sniper and rocket spawners have nothing to hold.
+    assert!(flash.contains("New round on duel with rifle. 2 weapon spawners stay empty"), "{flash}");
     let duel = std::fs::read_to_string(format!("{MAPS}/duel.map")).unwrap();
-    a.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Pickups(p) if p.len() == 2)));
+    a.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Pickups(p) if p.len() == 3)));
     // Everything about the new round comes after its map. The join's
     // messages are still in the inbox before it.
     let msgs = a.take();
@@ -547,7 +547,7 @@ fn admin_starts_a_new_round_on_another_map() {
         ServerMsg::MapData { name: "duel".into(), mode: "deathmatch".into(), hash: fnv1a(&duel), source: duel.clone() }
     );
     assert!(round.iter().any(|m| matches!(m, ServerMsg::MatchState { phase: 1, .. })), "{round:?}");
-    assert!(round.contains(&ServerMsg::Pickups(vec![Some(Weapon::Rifle), None])), "{round:?}");
+    assert!(round.contains(&ServerMsg::Pickups(vec![Some(Weapon::Rifle), None, None])), "{round:?}");
     let spawn = round.iter().find_map(|m| match m {
         ServerMsg::Spawned { player_id, pos, .. } if *player_id == id => Some(*pos),
         _ => None,

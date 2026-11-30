@@ -17,10 +17,15 @@ signal snapshot_received(tick: int, last_input_seq: int, entities: Array, vehicl
 ## `hit` is the victim's player ID, or -1 for a miss. `vehicle` is the
 ## vehicle it hit instead, or -1.
 signal shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int, vehicle: int)
-## `cause` is P.KILL_SHOT, P.KILL_ROADKILL or P.KILL_EXPLOSION.
+## `cause` is P.KILL_SHOT, P.KILL_ROADKILL, P.KILL_EXPLOSION or P.KILL_ROCKET.
 signal killed(killer: int, victim: int, cause: int)
 ## A vehicle blew up at `pos`. It's gone from snapshots until it respawns.
 signal vehicle_destroyed(vehicle: int, pos: Vector3)
+## A rocket left `origin` on server tick `tick`, flying along the unit
+## vector `dir` at P.ROCKET_SPEED. Every rocket ends in `rocket_exploded`.
+signal rocket_fired(rocket: int, shooter: int, tick: int, origin: Vector3, dir: Vector3)
+## `hit` is true if the blast reached a player other than the shooter.
+signal rocket_exploded(rocket: int, pos: Vector3, hit: bool)
 ## `map` is a net/map.gd instance, already parsed and hash-checked. Comes
 ## again when an admin starts a round on another map.
 signal map_loaded(map, mode: String)
@@ -142,6 +147,10 @@ func _on_packet(data: PackedByteArray) -> void:
 			killed.emit(msg.killer, msg.victim, msg.cause)
 		P.ID_VEHICLE_DESTROYED:
 			vehicle_destroyed.emit(msg.vehicle, msg.pos)
+		P.ID_ROCKET_FIRED:
+			rocket_fired.emit(msg.rocket, msg.shooter, msg.tick, msg.origin, msg.dir)
+		P.ID_ROCKET_EXPLODED:
+			rocket_exploded.emit(msg.rocket, msg.pos, msg.hit)
 		P.ID_MAP_DATA:
 			_on_map_data(msg)
 		P.ID_SPAWNED:

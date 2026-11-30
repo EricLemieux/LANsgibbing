@@ -1,6 +1,6 @@
 # lan-fps wire protocol
 
-Version **10**. This file is the source of truth. `server/src/protocol.rs` and
+Version **11**. This file is the source of truth. `server/src/protocol.rs` and
 `client/net/protocol.gd` mirror it by hand, so change all three together and
 bump `PROTOCOL_VERSION` when the wire format changes.
 
@@ -59,6 +59,9 @@ packet it can't decode.
 | `ROADKILL_SPEED` | 6.0 | m/s; a vehicle this fast kills anyone on foot it touches |
 | `VEHICLE_RESPAWN_TICKS` | 450 | Server ticks from a vehicle blowing up to it being back at its spawner (15 s) |
 | `VEHICLE_COLOUR` | `0x808080` | A vehicle's colour until someone drives it |
+| `ROCKET_SPEED` | 25.0 | m/s a rocket flies at |
+| `ROCKET_LIFETIME_TICKS` | 150 | Server ticks a rocket flies before blowing up on its own (5 s) |
+| `SPLASH_RADIUS` | 3.5 | m; a rocket's blast hurts what's this close |
 | `HELLO_TIMEOUT_MS` | 5000 | Server drops connections that don't say `Hello` in time |
 
 ## Weapons
@@ -68,8 +71,11 @@ packet it can't decode.
 | 1 | `pistol` | 50 | 100 | once per press | 0 |
 | 2 | `rifle` | 20 | 40 | while held | 15 (2 shots/s) |
 | 3 | `sniper` | 100 | 200 | once per press | 60 (2 s) |
+| 4 | `rocket` | 100 | 100 | while held | 30 (1 s) |
 
-Body and Head are damage per hit. ID 0 on the wire means no weapon. A
+Body and Head are damage per hit. The rocket launcher fires rockets rather
+than hitscan shots (see Rockets); its damage is what a direct hit does. ID 0
+on the wire means no weapon. A
 weapon's `fire_interval` is how many simulated inputs it waits after firing
 before it can fire again; 0 means the next press can fire.
 
@@ -268,17 +274,20 @@ getting out of a vehicle, so `resting` needs no extra state.
    Each player has two hitboxes (see Hitboxes). A hit does the weapon's
    head or body damage (see Weapons). A vehicle takes the weapon's body
    damage.
-5. Vehicles with no health left blow up (see Vehicles).
-6. Players who pressed interact and are still alive interact (see
+5. Move every rocket in flight, in the order they were fired, blowing up
+   those that hit something (see Rockets). Then launch the rockets fired
+   this tick, which first move on the next tick.
+6. Vehicles with no health left blow up (see Vehicles).
+7. Players who pressed interact and are still alive interact (see
    Vehicles), lowest player ID first, so if two reach for one weapon the
    lower ID gets it, and if two get into an empty vehicle the lower ID
    drives.
-7. Count kills and deaths, let the game mode score them, and check whether
+8. Count kills and deaths, let the game mode score them, and check whether
    the round is over (see Rounds).
-8. Send `ShotFired`, `VehicleDestroyed`, `Killed`, `Spawned` and
-   `MatchState` events, one `Scoreboard` if any score changed, one
-   `Pickups` if any weapon spawner changed, then a `Snapshot` to each
-   client.
+9. Send `ShotFired`, `RocketFired`, `RocketExploded`, `VehicleDestroyed`,
+   `Killed`, `Spawned` and `MatchState` events, one `Scoreboard` if any
+   score changed, one `Pickups` if any weapon spawner changed, then a
+   `Snapshot` to each client.
 
 ## Hitboxes
 
@@ -292,6 +301,41 @@ A player is a box body with a ball head, both relative to `pos`:
 
 A ray hits whichever it enters first. Clients draw players with the same
 shapes, so what you see is what you can hit.
+
+## Rockets
+
+A rocket leaves the shooter's eye on the tick they fire, along their aim
+`dir` (as for a shot), and flies straight at `ROCKET_SPEED` with no
+gravity. On tick `t` it's at
+`origin + dir × ROCKET_SPEED × (t - fired) / TICK_RATE`. Each tick after
+the one it was fired on, it moves on from where it was, and it blows up at
+the first thing on the way:
+
+- the hitbox of a living player on foot, other than whoever fired it
+- a vehicle's box
+- a map box or the floor
+- the edge of the bounds, which are walls to rockets as to players
+
+It blows up 0.05 m short of what it hit. One that's flown for
+`ROCKET_LIFETIME_TICKS` without hitting anything blows up where it is.
+Rockets aren't lag compensated: they meet players and vehicles where they
+are on that tick.
+
+A rocket's blast hurts every living player on foot and every vehicle near
+it, the shooter included. What the rocket hit directly takes the weapon's
+full damage (100). Everything else takes
+`round(100 × (1 - d / SPLASH_RADIUS))`, nothing at `SPLASH_RADIUS` or
+beyond, where `d` is the distance from the blast to:
+
+- for a player, the nearest point of their collision box
+- for a vehicle, the nearest point of its boxes
+
+The map shields a player if a map box or the floor is in the way of both
+the line from the blast to that nearest point and the line to the middle
+of their collision box. It shields a vehicle if one is in the way of the
+line to its centre. A kill is cause rocket, credited to the shooter, or to
+the victim if the shooter has left. During intermission blasts do no
+damage. Players inside vehicles are safe; their vehicle takes the damage.
 
 ## Vehicles
 
@@ -399,14 +443,14 @@ foot both at the view time and now; players in vehicles are recorded as if
 dead. Vehicles are recorded and rewound the same way, rotation interpolated
 by slerp, and one destroyed in either tick uses the nearer tick (so it
 can't be hit if that's when it was destroyed). Map boxes don't move and
-aren't rewound.
+aren't rewound. Rockets aren't rewound either (see Rockets).
 
 ## Rounds
 
 The server runs one game mode (`server/src/mode.rs`, `trait GameMode`). The
 mode scores kills, decides when a round ends, and says which weapons are in
 the game and which one players spawn with. The server sets them with
-`--weapons` (default `pistol,rifle,sniper`) and `--spawn-weapon` (default
+`--weapons` (default `pistol,rifle,sniper,rocket`) and `--spawn-weapon` (default
 the first of `--weapons`, or `none`). There is one mode so far:
 
 - `deathmatch`: each kill scores 1. The round ends when a player reaches
@@ -472,7 +516,7 @@ after a frame hitch, stays well inside the allowance.
 | 0x04 | `PlayerJoined` | 1 | `u8 player_id`, `str name`, `u32 colour` |
 | 0x05 | `PlayerLeft` | 1 | `u8 player_id` |
 | 0x06 | `ShotFired` | 1 | `u8 shooter`, `f32×3 origin`, `f32×3 end`, `u8 hit` (0xff = no player), `u8 headshot` (1 if `hit` was in the head), `u8 weapon`, `u8 vehicle` (the vehicle it hit, 0xff = none) |
-| 0x07 | `Killed` | 1 | `u8 killer`, `u8 victim`, `u8 cause` (0 shot, 1 roadkill, 2 explosion) |
+| 0x07 | `Killed` | 1 | `u8 killer`, `u8 victim`, `u8 cause` (0 shot, 1 roadkill, 2 explosion, 3 rocket) |
 | 0x08 | `MapData` | 1 | `str map_name`, `str mode`, `u32 hash`, `u32 length`, then `length` bytes of map text |
 | 0x09 | `Spawned` | 1 | `u8 player_id`, `f32×3 pos`, `f32 yaw` |
 | 0x0A | `Scoreboard` | 1 | `u8 count`, then `count` × (`u8 player_id`, `i16 score`, `u16 kills`, `u16 deaths`, `u16 rating`) |
@@ -480,6 +524,8 @@ after a frame hitch, stays well inside the allowance.
 | 0x0C | `PlayerColour` | 1 | `u8 player_id`, `u32 colour` |
 | 0x0D | `Pickups` | 1 | `u8 count`, then `count` × `u8 weapon` (0 = empty) |
 | 0x0E | `VehicleDestroyed` | 1 | `u8 vehicle`, `f32×3 pos` |
+| 0x0F | `RocketFired` | 1 | `u16 rocket`, `u8 shooter`, `u32 tick`, `f32×3 origin`, `f32×3 dir` |
+| 0x11 | `RocketExploded` | 1 | `u16 rocket`, `f32×3 pos`, `u8 hit` (1 if the blast reached a player other than the shooter) |
 | 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`) |
 
 Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand.
@@ -493,9 +539,16 @@ tick a vehicle blows up, before the `Killed` for anyone inside, so clients
 can draw the explosion where it was.
 
 `Killed.cause` 0 means the killer's last hit, which a `ShotFired` reported
-with its weapon and whether it was a headshot. 1 is a roadkill and 2 a
-vehicle blowing up with the victim inside (see Vehicles). With nobody to
-blame, `killer` is the victim.
+with its weapon and whether it was a headshot. 1 is a roadkill, 2 a
+vehicle blowing up with the victim inside (see Vehicles) and 3 a rocket
+(see Rockets). With nobody to blame, `killer` is the victim.
+
+`RocketFired` goes to everyone when a rocket is launched, and
+`RocketExploded` when it blows up, before any `Killed` it causes. Every
+rocket ends with exactly one `RocketExploded`, except those in flight when
+the map changes. Rocket IDs count up from 0 and wrap at 65536. `tick` is
+the server tick the rocket was at `origin`, so clients can place it on any
+later tick (see Rockets) without it being in snapshots.
 
 `Pickups` lists what each of the map's weapon spawners holds, in the order
 they appear in the map text. A client drops one whose count doesn't match
@@ -556,4 +609,8 @@ players and vehicles render 2 ticks (~67 ms) behind the newest snapshot,
 interpolated between the two snapshots around that time (a vehicle's
 rotation by slerp). A jump over 3 m between snapshots is treated as a
 respawn and not interpolated. Clients draw only the vehicles in the newest
-snapshot.
+snapshot. Rockets aren't predicted. Clients draw other players' rockets at
+the render tick, like remote players, and their own 2 ticks further on,
+about where their predicted player is, so they leave from where the
+player stands. A rocket's blast is drawn when the drawn rocket gets to
+where `RocketExploded` put it.

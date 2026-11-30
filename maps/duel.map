@@ -8,3 +8,4 @@ spawn 0 0 8 0
 spawn 0 0 -8 3.1416
 weapon 5 0 0 rifle
 weapon -5 0 0 sniper
+weapon -5 0 5 rocket

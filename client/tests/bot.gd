@@ -14,7 +14,8 @@
 #   --hold SECONDS       stay connected this long after passing
 #   --shoot              then shoot another player until they die, with
 #                        whatever weapon is in hand, and check the hits it
-#                        took against that weapon's damage
+#                        took against that weapon's damage. A rocket hits
+#                        if its blast reaches them
 #   --round-end          with --shoot: also expect that kill to end the round,
 #                        our rating to rise above 1000 (needs a server with a
 #                        database), and the next round to start
@@ -96,8 +97,10 @@ var won_round := false
 var my_rating := 0
 ## What each weapon spawner holds, from the server.
 var pickups: Array = []
-## The weapons our shots used, from ShotFired.
+## The weapons our shots used, from ShotFired and RocketFired.
 var shot_weapons: Array[int] = []
+## Our rockets still in flight, by ID.
+var my_rockets := {}
 ## Facing while fetching a weapon, kept once we're on top of it.
 var fetch_yaw := 0.0
 ## The slot the swap check is swapping to, and how many swaps it has seen.
@@ -142,6 +145,15 @@ func _initialize() -> void:
 				hits += 1
 				if headshot:
 					head_hits += 1)
+	net.rocket_fired.connect(func(rocket: int, shooter: int, _t: int, _o: Vector3, _d: Vector3) -> void:
+		if shooter == net.player_id:
+			shots += 1
+			my_rockets[rocket] = true
+			if not shot_weapons.has(P.WEAPON_ROCKET):
+				shot_weapons.append(P.WEAPON_ROCKET))
+	net.rocket_exploded.connect(func(rocket: int, _pos: Vector3, hit: bool) -> void:
+		if my_rockets.erase(rocket) and hit:
+			hits += 1)
 	net.killed.connect(_on_killed)
 	net.vehicle_destroyed.connect(func(id: int, pos: Vector3) -> void:
 		print("vehicle %d blew up at %s" % [id, pos])

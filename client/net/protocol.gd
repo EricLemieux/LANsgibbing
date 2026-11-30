@@ -1,7 +1,7 @@
 ## Wire format. Mirrors protocol/PROTOCOL.md and server/src/protocol.rs; keep
 ## all three in sync.
 
-const PROTOCOL_VERSION := 10
+const PROTOCOL_VERSION := 11
 const TICK_RATE := 30
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
@@ -32,6 +32,12 @@ const ROADKILL_SPEED := 6.0
 const VEHICLE_RESPAWN_TICKS := 450
 ## A vehicle's colour until someone drives it.
 const VEHICLE_COLOUR := 0x808080
+## Rockets; see protocol.rs. They fly straight at ROCKET_SPEED (m/s), blow
+## up after ROCKET_LIFETIME_TICKS if nothing stops them, and their blast
+## reaches SPLASH_RADIUS (m).
+const ROCKET_SPEED := 25.0
+const ROCKET_LIFETIME_TICKS := 150
+const SPLASH_RADIUS := 3.5
 
 const BTN_JUMP := 1 << 0
 const BTN_FIRE := 1 << 1
@@ -65,7 +71,9 @@ const ID_MATCH_STATE := 0x0b
 const ID_PLAYER_COLOUR := 0x0c
 const ID_PICKUPS := 0x0d
 const ID_VEHICLE_DESTROYED := 0x0e
+const ID_ROCKET_FIRED := 0x0f
 const ID_INPUT := 0x10
+const ID_ROCKET_EXPLODED := 0x11
 const ID_SNAPSHOT := 0x20
 
 ## Weapon IDs as on the wire. WEAPON_NONE is an empty slot or spawner.
@@ -73,13 +81,16 @@ const WEAPON_NONE := 0
 const WEAPON_PISTOL := 1
 const WEAPON_RIFLE := 2
 const WEAPON_SNIPER := 3
+const WEAPON_ROCKET := 4
 ## Stats by weapon ID; see protocol.rs. `automatic` weapons fire whenever
 ## they can while fire is held; the others need a new press per shot.
 ## `fire_interval` is the simulated inputs after a shot before the next.
+## `rocket` weapons fire rockets rather than hitscan shots.
 const WEAPONS := {
-	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 0},
-	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 15},
-	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 60},
+	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 0, "rocket": false},
+	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 15, "rocket": false},
+	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 60, "rocket": false},
+	WEAPON_ROCKET: {"name": "rocket", "damage": 100, "headshot_damage": 100, "automatic": true, "fire_interval": 30, "rocket": true},
 }
 
 ## Vehicle kinds as on the wire, and their stats; see protocol.rs. `boxes`
@@ -100,6 +111,7 @@ const VEHICLES := {
 const KILL_SHOT := 0
 const KILL_ROADKILL := 1
 const KILL_EXPLOSION := 2
+const KILL_ROCKET := 3
 
 ## Colours are 0xRRGGBB ints. NO_COLOUR in Hello means "no choice": the
 ## server uses the colour saved for the name, or a default.
@@ -246,13 +258,27 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			msg.killer = b.get_u8()
 			msg.victim = b.get_u8()
 			msg.cause = b.get_u8()
-			if msg.cause > KILL_EXPLOSION:
+			if msg.cause > KILL_ROCKET:
 				return {}
 		ID_VEHICLE_DESTROYED:
 			if n != 14:
 				return {}
 			msg.vehicle = b.get_u8()
 			msg.pos = _get_vec3(b)
+		ID_ROCKET_FIRED:
+			if n != 32:
+				return {}
+			msg.rocket = b.get_u16()
+			msg.shooter = b.get_u8()
+			msg.tick = b.get_u32()
+			msg.origin = _get_vec3(b)
+			msg.dir = _get_vec3(b)
+		ID_ROCKET_EXPLODED:
+			if n != 16:
+				return {}
+			msg.rocket = b.get_u16()
+			msg.pos = _get_vec3(b)
+			msg.hit = b.get_u8() != 0
 		ID_MAP_DATA:
 			var map_name = _get_str(b)
 			var mode = _get_str(b)

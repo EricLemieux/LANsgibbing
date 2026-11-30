@@ -125,6 +125,14 @@ e2e:
     {{bot}} --server 127.0.0.1:7795 --name rifleman --pickup rifle --shoot
     wait $victim
 
+    # Rockets: fetch the launcher, swap to the pistol and back, and fire at a
+    # player standing still. A direct hit kills.
+    {{bot}} --server 127.0.0.1:7795 --name target4 --victim &
+    victim=$!
+    sleep 1.5
+    {{bot}} --server 127.0.0.1:7795 --name rocketeer --pickup rocket --shoot
+    wait $victim
+
     # Vehicles: a bot gets into the car (which takes its colour), runs over a
     # player at the far end of the room, gets out and walks on, with
     # prediction exact on foot.

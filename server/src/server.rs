@@ -344,6 +344,12 @@ impl Server {
                 MatchEvent::World(GameEvent::VehicleDestroyed { vehicle, pos }) => {
                     ServerMsg::VehicleDestroyed { vehicle, pos }
                 }
+                MatchEvent::World(GameEvent::RocketFired { rocket, shooter, tick, origin, dir }) => {
+                    ServerMsg::RocketFired { rocket, shooter, tick, origin, dir }
+                }
+                MatchEvent::World(GameEvent::RocketExploded { rocket, pos, hit }) => {
+                    ServerMsg::RocketExploded { rocket, pos, hit }
+                }
                 MatchEvent::World(GameEvent::Spawned { player, pos, yaw }) => {
                     ServerMsg::Spawned { player_id: player, pos, yaw }
                 }

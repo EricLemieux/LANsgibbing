@@ -32,6 +32,6 @@ weapon 0.0 2.0 0.0 sniper
 weapon 6.0 0.0 0.0 rifle
 weapon -6.0 0.0 0.0 rifle
 weapon 0.0 0.0 6.0
-weapon 0.0 0.0 -6.0
+weapon 0.0 0.0 -6.0 rocket
 vehicle -15.0 0.0 6.0 0.0 car
 vehicle 15.0 0.0 -6.0 3.142 car

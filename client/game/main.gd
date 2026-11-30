@@ -28,11 +28,13 @@ const KILL_FEED_SECONDS := 4.0
 ## Held actions and the Input buttons they set.
 const INPUT_BUTTONS := {"jump": P.BTN_JUMP, "fire": P.BTN_FIRE, "interact": P.BTN_INTERACT, "swap": P.BTN_SWAP}
 ## How each weapon looks: a box `size` across, up and along the barrel, its
-## colour, and its tracer's colour and how long that lasts.
+## colour, and its tracer's colour and how long that lasts. Rockets draw
+## themselves instead of a tracer.
 const WEAPON_LOOKS := {
     P.WEAPON_PISTOL: {"size": Vector3(0.07, 0.14, 0.28), "colour": Color(0.25, 0.25, 0.28), "tracer": Color(1.0, 0.85, 0.4), "tracer_seconds": 0.12},
     P.WEAPON_RIFLE: {"size": Vector3(0.08, 0.14, 0.75), "colour": Color(0.3, 0.38, 0.22), "tracer": Color(1.0, 0.6, 0.25), "tracer_seconds": 0.12},
     P.WEAPON_SNIPER: {"size": Vector3(0.07, 0.12, 1.15), "colour": Color(0.2, 0.25, 0.42), "tracer": Color(0.55, 0.9, 1.0), "tracer_seconds": 0.5},
+    P.WEAPON_ROCKET: {"size": Vector3(0.16, 0.16, 0.95), "colour": Color(0.4, 0.33, 0.2)},
 }
 ## A gun's grip is this far from the back of its box.
 const GRIP_BACK := 0.08
@@ -50,6 +52,12 @@ const TYRE_WIDTH := 0.3
 const TYRE_GAP := 0.03
 const BLOOD := Color(0.5, 0.0, 0.02)
 const GIB := Color(0.65, 0.2, 0.22)
+## A rocket's blast next to a vehicle's: its fireball reaches about
+## P.SPLASH_RADIUS.
+const ROCKET_BLAST_SIZE := 0.6
+## A rocket starts trailing smoke this far out (m), clear of the shooter's
+## view.
+const ROCKET_TRAIL_START := 1.5
 
 var _yaw := 0.0
 var _pitch := 0.0
@@ -67,6 +75,10 @@ var _pickup_nodes: Array[Node3D] = []
 ## Vehicle models by vehicle ID. They live under the map node, which takes
 ## them with it when the map changes.
 var _vehicle_models := {}  # id -> Node3D
+## Rockets in flight, also under the map node: their node, who fired them,
+## the tick they left `origin` along `dir`, and where they blew up once the
+## server says (null until then).
+var _rockets := {}  # id -> {node, shooter, tick, origin, dir, end}
 ## Players from the newest snapshot, for who's in which vehicle.
 var _latest_entities: Array = []
 ## The vehicle we were in at the last snapshot, or -1, to notice getting in.
@@ -129,6 +141,8 @@ func _ready() -> void:
     Net.match_state.connect(_on_match_state)
     Net.pickups.connect(_on_pickups)
     Net.vehicle_destroyed.connect(_on_vehicle_destroyed)
+    Net.rocket_fired.connect(_on_rocket_fired)
+    Net.rocket_exploded.connect(_on_rocket_exploded)
     Net.disconnected.connect(_on_disconnected)
     _apply_cmdline()
 
@@ -174,7 +188,7 @@ func _physics_process(_delta: float) -> void:
     # shots land where they looked like they did.
     var seq := Net.send_input(move, _yaw, _pitch, buttons, _interp.render_tick)
     var fired := _prediction.apply(seq, move, _yaw, buttons)
-    if fired != P.WEAPON_NONE:
+    if fired != P.WEAPON_NONE and not P.WEAPONS[fired].rocket:
         _local_tracer(fired)
 
 
@@ -212,6 +226,7 @@ func _process(delta: float) -> void:
         c.rotation = Vector3(0.0, s.yaw, 0.0 if s.alive else PI / 2)
         _show_gun(c.get_node("Gun"), s.weapon)
     _update_vehicles()
+    _update_rockets()
 
     if Net.state == Net.State.JOINED:
         _update_match_hud()
@@ -337,13 +352,17 @@ func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, heads
         # headshot gets a bigger, yellow marker, and a vehicle a grey one.
         if hit >= 0 or vehicle >= 0:
             var colour := Color(0.85, 0.85, 0.85) if vehicle >= 0 else Color(1.0, 0.85, 0.2) if headshot else Color(1.0, 0.3, 0.3)
-            _hit_marker.add_theme_color_override("font_color", colour)
-            _hit_marker.add_theme_font_size_override("font_size", 40 if headshot else 28)
-            _hit_marker.modulate.a = 1.0
-            create_tween().tween_property(_hit_marker, "modulate:a", 0.0, 0.25)
+            _mark_hit(colour, headshot)
         return
     var look: Dictionary = WEAPON_LOOKS[weapon]
     _spawn_tracer(origin, end, look.tracer, look.tracer_seconds)
+
+
+func _mark_hit(colour: Color, big: bool) -> void:
+    _hit_marker.add_theme_color_override("font_color", colour)
+    _hit_marker.add_theme_font_size_override("font_size", 40 if big else 28)
+    _hit_marker.modulate.a = 1.0
+    create_tween().tween_property(_hit_marker, "modulate:a", 0.0, 0.25)
 
 
 func _on_killed(killer: int, victim: int, cause: int) -> void:
@@ -357,6 +376,8 @@ func _on_killed(killer: int, victim: int, cause: int) -> void:
             line.text = "%s was roadkill" % victim_name if killer == victim else line.text + " (roadkill)"
         P.KILL_EXPLOSION:
             line.text = "%s blew up" % victim_name if killer == victim else line.text + " (explosion)"
+        P.KILL_ROCKET:
+            line.text = "%s blew themselves up" % victim_name if killer == victim else line.text + " (rocket)"
         _:
             if not last.is_empty():
                 line.text += " (%s%s)" % [P.WEAPONS[last.weapon].name, ", headshot" if last.headshot else ""]
@@ -372,6 +393,8 @@ func _on_killed(killer: int, victim: int, cause: int) -> void:
             how = "roadkill" if killer == victim else "run over by %s" % killer_name
         elif cause == P.KILL_EXPLOSION:
             how = "you blew up" if killer == victim else "blown up by %s" % killer_name
+        elif cause == P.KILL_ROCKET:
+            how = "your own rocket" if killer == victim else "killed by %s's rocket" % killer_name
         _death_label.text = "%s\nrespawning..." % how
         _death_label.show()
     else:
@@ -394,6 +417,7 @@ func _on_disconnected() -> void:
     _pickups.clear()
     _pickup_nodes.clear()
     _vehicle_models.clear()
+    _rockets.clear()
     _latest_entities.clear()
     _riding = -1
     if _map_node != null:
@@ -444,6 +468,7 @@ func _spawn_tracer(from: Vector3, to: Vector3, color: Color, seconds: float) -> 
 func _on_map_loaded(map, mode: String) -> void:
     _prediction.map = map
     _vehicle_models.clear()
+    _rockets.clear()
     if _map_node != null:
         _map_node.queue_free()
     _map_node = Node3D.new()
@@ -811,8 +836,9 @@ func _on_vehicle_destroyed(id: int, pos: Vector3) -> void:
     _explode(pos)
 
 
-## A fireball, smoke and flying bits, lit by a flash.
-func _explode(at: Vector3) -> void:
+## A fireball, smoke and flying bits, lit by a flash. `size` 1 is a
+## vehicle's; smaller ones throw fewer things less far.
+func _explode(at: Vector3, size := 1.0) -> void:
     var node := Node3D.new()
     node.position = at
     add_child(node)
@@ -829,14 +855,14 @@ func _explode(at: Vector3) -> void:
     puff.material = puff_mat
     var fire := CPUParticles3D.new()
     fire.mesh = puff
-    fire.amount = 64
+    fire.amount = int(64 * size)
     fire.lifetime = 1.2
     fire.one_shot = true
     fire.explosiveness = 1.0
     fire.direction = Vector3.UP
     fire.spread = 180.0
-    fire.initial_velocity_min = 3.0
-    fire.initial_velocity_max = 9.0
+    fire.initial_velocity_min = 3.0 * size
+    fire.initial_velocity_max = 9.0 * size
     fire.damping_min = 4.0
     fire.damping_max = 6.0
     # Hot gas rises.
@@ -858,14 +884,14 @@ func _explode(at: Vector3) -> void:
     bit.material = bit_mat
     var debris := CPUParticles3D.new()
     debris.mesh = bit
-    debris.amount = 20
+    debris.amount = int(20 * size)
     debris.lifetime = 1.6
     debris.one_shot = true
     debris.explosiveness = 1.0
     debris.direction = Vector3.UP
     debris.spread = 70.0
-    debris.initial_velocity_min = 6.0
-    debris.initial_velocity_max = 13.0
+    debris.initial_velocity_min = 6.0 * size
+    debris.initial_velocity_max = 13.0 * size
     debris.gravity = Vector3(0, -P.GRAVITY, 0)
     debris.angular_velocity_min = -720.0
     debris.angular_velocity_max = 720.0
@@ -873,15 +899,131 @@ func _explode(at: Vector3) -> void:
 
     var flash := OmniLight3D.new()
     flash.light_color = Color(1.0, 0.6, 0.25)
-    flash.light_energy = 8.0
-    flash.omni_range = 14.0
-    flash.position.y = 1.0
+    flash.light_energy = 8.0 * size
+    flash.omni_range = 14.0 * size
+    flash.position.y = 1.0 * size
     node.add_child(flash)
     create_tween().tween_property(flash, "light_energy", 0.0, 0.6)
 
     fire.emitting = true
     debris.emitting = true
     get_tree().create_timer(2.5).timeout.connect(node.queue_free)
+
+
+func _on_rocket_fired(id: int, shooter: int, tick: int, origin: Vector3, dir: Vector3) -> void:
+    if _map_node == null:
+        return
+    # A shell pointing where it flies, with a flame at the back.
+    var node := Node3D.new()
+    node.basis = Basis.looking_at(dir, Vector3.UP if absf(dir.y) < 0.99 else Vector3.BACK)
+    node.position = origin
+    node.visible = false
+    var shell := StandardMaterial3D.new()
+    shell.albedo_color = Color(0.3, 0.32, 0.28)
+    node.add_child(_box(Vector3.ZERO, Vector3(0.1, 0.1, 0.4), shell))
+    var flame := StandardMaterial3D.new()
+    flame.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    flame.albedo_color = Color(1.0, 0.75, 0.35)
+    node.add_child(_box(Vector3(0, 0, 0.24), Vector3(0.07, 0.07, 0.08), flame))
+    var glow := OmniLight3D.new()
+    glow.light_color = Color(1.0, 0.6, 0.25)
+    glow.light_energy = 1.5
+    glow.omni_range = 3.0
+    glow.position.z = 0.3
+    node.add_child(glow)
+    node.add_child(_rocket_trail())
+    _map_node.add_child(node)
+    _rockets[id] = {"node": node, "shooter": shooter, "tick": tick, "origin": origin, "dir": dir, "end": null}
+
+
+func _on_rocket_exploded(id: int, pos: Vector3, hit: bool) -> void:
+    if not _rockets.has(id):
+        _explode(pos, ROCKET_BLAST_SIZE)
+        return
+    # It goes off once it's drawn getting there; see _update_rockets.
+    _rockets[id].end = pos
+    if hit and _rockets[id].shooter == Net.player_id:
+        _mark_hit(Color(1.0, 0.3, 0.3), false)
+
+
+## Puts each rocket where it is at the tick other players are drawn at.
+## Ours are drawn that far ahead, at about the tick we're predicted at, so
+## they leave from where we stand. A rocket the server says blew up goes off
+## when it's drawn reaching that point.
+func _update_rockets() -> void:
+    for id in _rockets.keys():
+        var r: Dictionary = _rockets[id]
+        var now := _interp.render_tick
+        if r.shooter == Net.player_id:
+            now += Interpolation.DELAY_TICKS
+        var flown := maxf(now - r.tick, 0.0) * P.ROCKET_SPEED / P.TICK_RATE
+        if r.end != null and flown >= r.origin.distance_to(r.end):
+            _end_rocket(id)
+            continue
+        var node: Node3D = r.node
+        var to: Vector3 = r.origin + r.dir * flown
+        # Smoke comes from the whole stretch flown since the last frame, but
+        # none of it nearer the shooter than ROCKET_TRAIL_START.
+        var moved := minf(node.position.distance_to(to), maxf(flown - ROCKET_TRAIL_START, 0.0))
+        var trail: CPUParticles3D = node.get_node("Trail")
+        trail.position.z = 0.2 + moved / 2
+        trail.emission_box_extents.z = maxf(moved / 2, 0.05)
+        node.position = to
+        node.visible = now >= r.tick
+        var smoking := node.visible and flown > ROCKET_TRAIL_START
+        if trail.emitting != smoking:
+            trail.emitting = smoking
+
+
+## Blows up a rocket where the server said it did. Its smoke trail stays
+## behind and fades.
+func _end_rocket(id: int) -> void:
+    var r: Dictionary = _rockets[id]
+    _rockets.erase(id)
+    var trail: CPUParticles3D = r.node.get_node("Trail")
+    trail.emitting = false
+    trail.reparent(self)
+    get_tree().create_timer(trail.lifetime).timeout.connect(trail.queue_free)
+    r.node.queue_free()
+    _explode(r.end, ROCKET_BLAST_SIZE)
+
+
+## Smoke puffs that hang where a rocket has been, growing and fading. They
+## come from a strip behind it as long as it flew since the last frame (see
+## _update_rockets), so the trail has no gaps at any frame rate.
+func _rocket_trail() -> CPUParticles3D:
+    var puff := SphereMesh.new()
+    puff.radius = 0.08
+    puff.height = 0.16
+    puff.radial_segments = 8
+    puff.rings = 4
+    var mat := StandardMaterial3D.new()
+    mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    mat.vertex_color_use_as_albedo = true
+    mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+    puff.material = mat
+    var trail := CPUParticles3D.new()
+    trail.name = "Trail"
+    trail.mesh = puff
+    trail.emitting = false
+    trail.amount = 90
+    trail.lifetime = 0.7
+    trail.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+    trail.emission_box_extents = Vector3(0.03, 0.03, 0.05)
+    trail.spread = 180.0
+    trail.initial_velocity_min = 0.1
+    trail.initial_velocity_max = 0.4
+    trail.gravity = Vector3(0, 0.5, 0)
+    var grow := Curve.new()
+    grow.max_value = 2.5
+    grow.add_point(Vector2(0.0, 1.0))
+    grow.add_point(Vector2(1.0, 2.5))
+    trail.scale_amount_curve = grow
+    var ramp := Gradient.new()
+    ramp.set_color(0, Color(0.9, 0.85, 0.8, 0.7))
+    ramp.set_color(1, Color(0.6, 0.6, 0.6, 0.0))
+    trail.color_ramp = ramp
+    return trail
 
 
 ## Blood from a hit at `at`, most of it carried on `along` the shot and a

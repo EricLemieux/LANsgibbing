@@ -20,8 +20,8 @@ usage: lan-fps-server [options]
   --time-limit SECS    round length (default 600)
   --intermission SECS  pause between rounds (default 10)
   --weapons LIST       weapons in the game, comma-separated (default
-                       pistol,rifle,sniper). Random weapon spawners pick from
-                       these; spawners for other weapons stay empty
+                       pistol,rifle,sniper,rocket). Random weapon spawners pick
+                       from these; spawners for other weapons stay empty
   --spawn-weapon NAME  what players spawn holding: one of --weapons, or none
                        (default the first of --weapons)
   --db PATH            SQLite file for players, ratings and results

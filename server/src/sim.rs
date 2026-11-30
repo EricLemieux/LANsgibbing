@@ -9,8 +9,8 @@ use crate::protocol::{
     EntityState, Input, KillCause, VehicleState, Weapon, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_FIRE,
     BTN_INTERACT, BTN_JUMP, BTN_SWAP, DEFAULT_COLOURS, EYE_HEIGHT, GRAVITY, HEAD_RADIUS, JUMP_SPEED, MAX_HEALTH,
     MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HALF_WIDTH, PLAYER_HEIGHT,
-    RESPAWN_TICKS, ROADKILL_SPEED, TICK_RATE, VEHICLE_COLOUR, VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RANGE,
-    WEAPON_RESPAWN_TICKS,
+    RESPAWN_TICKS, ROADKILL_SPEED, ROCKET_LIFETIME_TICKS, ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_COLOUR,
+    VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RANGE, WEAPON_RESPAWN_TICKS,
 };
 use crate::vehicle::{self, rotate, slerp, Controls, Quat, Vehicle};
 
@@ -27,6 +27,9 @@ const CRASH_DAMAGE: f32 = 25.0;
 /// Getting out, a player lands this far clear of the vehicle's sides, front
 /// or back.
 const EXIT_GAP: f32 = 0.3;
+/// A rocket blows up this far short of what it hit, so its blast is clear
+/// of the surface.
+const BLAST_STANDOFF: f32 = 0.05;
 
 /// Which weapons a game uses. Random weapon spawners pick from `available`,
 /// and spawners for any other weapon stay empty.
@@ -111,6 +114,11 @@ pub enum GameEvent {
     Pickups,
     /// A vehicle blew up at `pos`, killing everyone inside.
     VehicleDestroyed { vehicle: u8, pos: Vec3 },
+    /// A rocket left `origin` on `tick`; see `Rocket`.
+    RocketFired { rocket: u16, shooter: u8, tick: u32, origin: Vec3, dir: Vec3 },
+    /// A rocket blew up at `pos`. `hit` is true if its blast reached a player
+    /// other than whoever fired it.
+    RocketExploded { rocket: u16, pos: Vec3, hit: bool },
 }
 
 /// What a player's input did besides moving them.
@@ -159,6 +167,18 @@ enum Target {
     Vehicle(usize),
 }
 
+/// A rocket in flight. On tick t it's at
+/// origin + dir * ROCKET_SPEED * (t - fired) * DT, which is how clients draw it.
+struct Rocket {
+    id: u16,
+    /// Who fired it, or None once they've left. With nobody to blame, anyone
+    /// it kills killed themselves.
+    owner: Option<u8>,
+    origin: Vec3,
+    dir: Vec3,
+    fired: u32,
+}
+
 /// One weapon spawner's state.
 #[derive(Debug, Clone, Copy)]
 struct Pickup {
@@ -198,6 +218,8 @@ pub struct World {
     pickups: Vec<Pickup>,
     /// One per map vehicle spawner, in map order.
     vehicles: Vec<VehicleSlot>,
+    rockets: Vec<Rocket>,
+    next_rocket: u16,
     /// splitmix64 state, for random weapon spawners.
     rng: u64,
 }
@@ -216,6 +238,8 @@ impl World {
             rules,
             pickups,
             vehicles: Vec::new(),
+            rockets: Vec::new(),
+            next_rocket: 0,
             rng: seed,
         };
         (0..w.pickups.len()).for_each(|i| w.fill(i));
@@ -231,10 +255,12 @@ impl World {
     /// Swaps in another map and weapon rules for a round there. Its spawners
     /// start empty and everyone is left dead, so `respawn_all` places players
     /// without regard to where they stood on the old map, and `reset_pickups`
-    /// fills them. Lag compensation forgets poses on the old map.
+    /// fills them. Lag compensation forgets poses on the old map, and rockets
+    /// in flight there are gone.
     pub fn change_map(&mut self, map: Arc<Map>, rules: WeaponRules) {
         self.pickups = vec![Pickup { weapon: None, refill_tick: None }; map.weapons.len()];
         self.vehicles = new_vehicles(&map);
+        self.rockets.clear();
         self.map = map;
         self.rules = rules;
         self.history.clear();
@@ -321,6 +347,9 @@ impl World {
                 car.wrecked_by = None;
             }
         }
+        for r in self.rockets.iter_mut().filter(|r| r.owner == Some(id)) {
+            r.owner = None;
+        }
         self.players[id as usize].take()
     }
 
@@ -343,10 +372,10 @@ impl World {
     }
 
     /// One tick: respawns and spawner refills, then every player's input,
-    /// then vehicles, then every shot, then vehicles blowing up, then
-    /// interactions. Each shot is traced against other players and vehicles
-    /// as they were at the input's view time (see `pose_at`), and against the
-    /// map as it is.
+    /// then vehicles, then every shot, then rockets, then vehicles blowing up,
+    /// then interactions. Each shot is traced against other players and
+    /// vehicles as they were at the input's view time (see `pose_at`), and
+    /// against the map as it is. Rockets meet everything as it is now.
     ///
     /// A player with no queued input isn't simulated at all that tick, not
     /// even gravity. Their state then depends only on the inputs received,
@@ -376,6 +405,7 @@ impl World {
         }
 
         let mut shooters = Vec::new();
+        let mut launchers = Vec::new();
         let mut interacting = Vec::new();
         for (id, slot) in self.players.iter_mut().enumerate() {
             let Some(p) = slot else { continue };
@@ -385,8 +415,10 @@ impl World {
             if let Some(car) = p.vehicle.map(|v| &mut self.vehicles[v]).filter(|c| c.driver() == Some(id as u8)) {
                 car.controls = Controls { steer: input.move_x.clamp(-1.0, 1.0), throttle: input.move_y.clamp(-1.0, 1.0) };
             }
-            if let Some(weapon) = action.fired {
-                shooters.push((id as u8, weapon, input.view_time()));
+            match action.fired {
+                Some(weapon) if weapon.stats().rocket => launchers.push(id as u8),
+                Some(weapon) => shooters.push((id as u8, weapon, input.view_time())),
+                None => {}
             }
             if action.interact {
                 interacting.push(id as u8);
@@ -415,6 +447,11 @@ impl World {
                 Some(Target::Vehicle(v)) => self.damage_vehicle(v, Some(shooter), stats.damage as u16),
                 _ => {}
             }
+        }
+        // Rockets fired this tick sit at the muzzle until the next.
+        self.step_rockets();
+        for id in launchers {
+            self.launch_rocket(id);
         }
         self.blow_up_wrecks();
 
@@ -471,6 +508,122 @@ impl World {
         for id in victims {
             self.damage(blame.unwrap_or(id), id, MAX_HEALTH, KillCause::Roadkill);
         }
+    }
+
+    fn launch_rocket(&mut self, shooter: u8) {
+        let p = self.player(shooter).unwrap();
+        let (origin, dir) = (p.eye(), aim_dir(p.yaw, p.pitch));
+        let rocket = self.next_rocket;
+        self.next_rocket = rocket.wrapping_add(1);
+        self.rockets.push(Rocket { id: rocket, owner: Some(shooter), origin, dir, fired: self.tick });
+        self.events.push(GameEvent::RocketFired { rocket, shooter, tick: self.tick, origin, dir });
+    }
+
+    /// Moves every rocket one tick along its path. One that meets a player,
+    /// vehicle, map box, the floor or the edge of the bounds on the way blows
+    /// up there, and one that has flown ROCKET_LIFETIME_TICKS blows up where
+    /// it is. Whoever fired it can't hit themselves directly.
+    fn step_rockets(&mut self) {
+        let step = ROCKET_SPEED * DT;
+        let mut i = 0;
+        while i < self.rockets.len() {
+            let r = &self.rockets[i];
+            let age = self.tick.wrapping_sub(r.fired);
+            let from = add(r.origin, scale(r.dir, (age - 1) as f32 * step));
+            let (t, target) = self.rocket_hit(r.owner, from, r.dir, step);
+            if t < step || age >= ROCKET_LIFETIME_TICKS {
+                let short = if t < step { BLAST_STANDOFF } else { 0.0 };
+                let at = add(from, scale(r.dir, (t - short).max(0.0)));
+                let r = self.rockets.remove(i);
+                self.explode(r, at, target);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// How far a rocket flying from `from` along `dir` gets, up to `max_t`,
+    /// and the player or vehicle it hits there, if it does.
+    fn rocket_hit(&self, owner: Option<u8>, from: Vec3, dir: Vec3, max_t: f32) -> (f32, Option<Target>) {
+        let mut max_t = self.map.raycast(from, dir, max_t);
+        // The bounds are walls to rockets, as to players.
+        let [x0, z0, x1, z1] = self.map.bounds;
+        for (axis, lo, hi) in [(0, x0, x1), (2, z0, z1)] {
+            let edge = if dir[axis] > 0.0 { hi } else { lo };
+            if dir[axis] != 0.0 {
+                max_t = max_t.min(((edge - from[axis]) / dir[axis]).max(0.0));
+            }
+        }
+        let mut target = None;
+        for (id, p) in self.players().filter(|&(id, p)| Some(id) != owner && p.alive && p.vehicle.is_none()) {
+            if let Some((t, head)) = ray_hitboxes(from, dir, p.pos, p.yaw).filter(|&(t, _)| t < max_t) {
+                max_t = t;
+                target = Some(Target::Player(id, head));
+            }
+        }
+        for (v, car) in self.vehicles.iter().enumerate().filter(|(_, c)| c.alive) {
+            let b = car.model.body();
+            if let Some(t) = vehicle::ray_hit(car.model.kind(), b.pos, b.rot, from, dir).filter(|&t| t < max_t) {
+                max_t = t;
+                target = Some(Target::Vehicle(v));
+            }
+        }
+        (max_t, target)
+    }
+
+    /// Blows up a rocket at `at`. What it hit directly takes the rocket's
+    /// full damage. Every other player on foot and vehicle within
+    /// SPLASH_RADIUS, whoever fired it included, takes less the further away
+    /// their nearest point is, unless the map shields all of them from it.
+    fn explode(&mut self, r: Rocket, at: Vec3, direct: Option<Target>) {
+        let full = Weapon::Rocket.stats().damage as f32;
+        let blast = |d: f32| (full * (1.0 - d / SPLASH_RADIUS)).round().max(0.0);
+        let mut hurt = Vec::new();
+        for (id, p) in self.players().filter(|(_, p)| p.alive && p.vehicle.is_none()) {
+            let amount = if matches!(direct, Some(Target::Player(v, _)) if v == id) {
+                full
+            } else {
+                let lo = [p.pos[0] - PLAYER_HALF_WIDTH, p.pos[1], p.pos[2] - PLAYER_HALF_WIDTH];
+                let hi = [p.pos[0] + PLAYER_HALF_WIDTH, p.pos[1] + PLAYER_HEIGHT, p.pos[2] + PLAYER_HALF_WIDTH];
+                let nearest = [0, 1, 2].map(|i| at[i].clamp(lo[i], hi[i]));
+                let middle = add(p.pos, [0.0, PLAYER_HEIGHT / 2.0, 0.0]);
+                let shielded = !self.clear_between(at, nearest) && !self.clear_between(at, middle);
+                if shielded { 0.0 } else { blast(len(sub(nearest, at))) }
+            };
+            if amount > 0.0 {
+                hurt.push((id, amount as u8));
+            }
+        }
+        let mut wrecking = Vec::new();
+        for (v, car) in self.vehicles.iter().enumerate().filter(|(_, c)| c.alive) {
+            let b = car.model.body();
+            let amount = if direct == Some(Target::Vehicle(v)) {
+                full
+            } else if self.clear_between(at, b.pos) {
+                blast(vehicle::distance(car.model.kind(), b.pos, b.rot, at))
+            } else {
+                0.0
+            };
+            if amount > 0.0 {
+                wrecking.push((v, amount as u16));
+            }
+        }
+        let hit = hurt.iter().any(|&(id, _)| Some(id) != r.owner);
+        self.events.push(GameEvent::RocketExploded { rocket: r.id, pos: at, hit });
+        for (id, amount) in hurt {
+            if self.damage_enabled {
+                self.damage(r.owner.unwrap_or(id), id, amount, KillCause::Rocket);
+            }
+        }
+        for (v, amount) in wrecking {
+            self.damage_vehicle(v, r.owner, amount);
+        }
+    }
+
+    /// True if no map box or the floor comes between `a` and `b`.
+    fn clear_between(&self, a: Vec3, b: Vec3) -> bool {
+        let d = len(sub(b, a));
+        d < 1e-3 || self.map.raycast(a, scale(sub(b, a), 1.0 / d), d) >= d - 1e-3
     }
 
     /// Takes health off a vehicle. Destroyed vehicles blow up later in the
@@ -2143,5 +2296,145 @@ weapon 0 0 9 rifle
         w.step();
         let shot = w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Shot { .. })).unwrap();
         assert!(matches!(shot, GameEvent::Shot { vehicle: None, .. }), "{shot:?}");
+    }
+
+
+    /// Ticks until a rocket blows up, at most `ticks` times. Returns where,
+    /// whether it hit another player, and every event on the way.
+    fn fly(w: &mut World, ticks: u32) -> (Vec3, bool, Vec<GameEvent>) {
+        let mut events = Vec::new();
+        for _ in 0..ticks {
+            w.step();
+            events.extend(w.drain_events());
+            if let Some(&GameEvent::RocketExploded { pos, hit, .. }) =
+                events.iter().find(|e| matches!(e, GameEvent::RocketExploded { .. }))
+            {
+                return (pos, hit, events);
+            }
+        }
+        panic!("no explosion in {ticks} ticks: {events:?}");
+    }
+
+    #[test]
+    fn rockets_fly_and_kill_what_they_hit() {
+        let mut w = duel(10.0);
+        arm(&mut w, 0, Weapon::Rocket);
+        fire(&mut w, 1);
+        let fired = w.drain_events();
+        let tick = w.tick;
+        let [GameEvent::RocketFired { shooter: 0, tick: t, origin, dir, .. }] = fired[..] else { panic!("{fired:?}") };
+        assert_eq!((t, origin, dir), (tick, [0.0, EYE_HEIGHT, 0.0], [0.0, 0.0, -1.0]));
+        // Their head's front is 9.8 m away, 11.76 ticks at 25 m/s. The rocket
+        // flies through the shooter's own head on the way out.
+        let (pos, hit, events) = fly(&mut w, 20);
+        assert_eq!(w.tick - tick, 12);
+        assert!(hit);
+        assert!((pos[2] + 9.8 - BLAST_STANDOFF).abs() < 1e-4, "{pos:?}");
+        assert!(events.contains(&GameEvent::Killed { killer: 0, victim: 1, cause: KillCause::Rocket }), "{events:?}");
+        assert_eq!(w.player(0).unwrap().health, MAX_HEALTH);
+    }
+
+    #[test]
+    fn blasts_hurt_less_further_out_and_not_through_walls() {
+        // A wall at x 1 to 1.2 shields z -14 to -12 from blasts at x > 1.2.
+        let mut w = map_world(&format!("{OPEN_MAP}box 1 0 -14 1.2 3 -12\n"));
+        for id in 0..3 {
+            w.add_player(id, format!("p{id}"));
+        }
+        place(&mut w, 0, [0.0; 3]);
+        place(&mut w, 1, [0.0, 0.0, -10.0]);
+        place(&mut w, 2, [0.0, 0.0, -13.0]);
+        w.drain_events();
+        let rocket = || Rocket { id: 7, owner: Some(0), origin: [0.0; 3], dir: [0.0, 0.0, -1.0], fired: 0 };
+        // Player 1's nearest point is (0.4, 1, -10.4), sqrt(5.21) m away, so
+        // 1 - 2.28 / 3.5 of the damage. Player 2's is as far, but the wall
+        // is in the way of it and of their middle.
+        w.explode(rocket(), [2.4, 1.0, -11.5], None);
+        assert_eq!(w.drain_events(), [GameEvent::RocketExploded { rocket: 7, pos: [2.4, 1.0, -11.5], hit: true }]);
+        let health = |w: &World, id| w.player(id).unwrap().health;
+        assert_eq!((health(&w, 0), health(&w, 1), health(&w, 2)), (100, 100 - 35, 100));
+        // Nothing during intermission, though it still counts as a hit.
+        w.damage_enabled = false;
+        w.explode(rocket(), [0.0, 1.0, -9.0], None);
+        assert_eq!(w.drain_events(), [GameEvent::RocketExploded { rocket: 7, pos: [0.0, 1.0, -9.0], hit: true }]);
+        assert_eq!(health(&w, 1), 100 - 35);
+    }
+
+    #[test]
+    fn rockets_hurt_whoever_fired_them() {
+        // Facing a wall 1 m away, which the rocket reaches on its second
+        // tick: the blast is 0.55 m from the front of their box, so it does
+        // 1 - 0.55 / 3.5 of the damage.
+        let mut w = map_world(&format!("{OPEN_MAP}box -1 0 -1.5 1 3 -1\n"));
+        w.add_player(0, "a".into());
+        place(&mut w, 0, [0.0; 3]);
+        arm(&mut w, 0, Weapon::Rocket);
+        fire(&mut w, 1);
+        let (pos, hit, _) = fly(&mut w, 2);
+        assert!((pos[2] + 1.0 - BLAST_STANDOFF).abs() < 1e-4, "{pos:?}");
+        assert!(!hit);
+        assert_eq!(w.player(0).unwrap().health, 100 - 84);
+        // The next one kills them, and the kill is theirs.
+        w.players[0].as_mut().unwrap().cooldowns = [0; 2];
+        fire(&mut w, 2);
+        let (_, _, events) = fly(&mut w, 2);
+        assert!(events.contains(&GameEvent::Killed { killer: 0, victim: 0, cause: KillCause::Rocket }), "{events:?}");
+    }
+
+    #[test]
+    fn rocket_kills_after_the_shooter_leaves_are_suicides() {
+        let mut w = duel(10.0);
+        arm(&mut w, 0, Weapon::Rocket);
+        fire(&mut w, 1);
+        w.remove_player(0);
+        let (_, hit, events) = fly(&mut w, 20);
+        assert!(hit);
+        assert!(events.contains(&GameEvent::Killed { killer: 1, victim: 1, cause: KillCause::Rocket }), "{events:?}");
+    }
+
+    #[test]
+    fn rockets_blow_up_at_the_bounds_or_after_their_lifetime() {
+        let mut w = duel(10.0);
+        place(&mut w, 0, [0.3, 0.0, 0.0]);
+        arm(&mut w, 0, Weapon::Rocket);
+        // Facing -X, toward the edge of the bounds at x -20.
+        let aim = |seq, pitch| Input { seq, yaw: std::f32::consts::FRAC_PI_2, pitch, buttons: BTN_FIRE, ..Default::default() };
+        w.push_input(0, aim(1, 0.0));
+        w.step();
+        let (pos, hit, _) = fly(&mut w, 30);
+        assert!((pos[0] + 20.0 - BLAST_STANDOFF).abs() < 1e-3 && !hit, "{pos:?}");
+        // Almost straight up, it blows up in the sky.
+        w.players[0].as_mut().unwrap().cooldowns = [0; 2];
+        w.push_input(0, aim(2, MAX_PITCH));
+        w.step();
+        let fired = w.tick;
+        let (pos, _, _) = fly(&mut w, ROCKET_LIFETIME_TICKS + 10);
+        assert_eq!(w.tick - fired, ROCKET_LIFETIME_TICKS);
+        assert!(pos[1] > 120.0, "{pos:?}");
+    }
+
+    #[test]
+    fn rockets_damage_vehicles_but_not_who_is_inside() {
+        let mut w = garage();
+        drive_off(&mut w);
+        // Player 1 is in front of the car, facing it, aiming at its nose.
+        place(&mut w, 1, [0.0, 0.0, -2.0]);
+        arm(&mut w, 1, Weapon::Rocket);
+        let pitch = ((0.75 - EYE_HEIGHT) / 6.0f32).atan();
+        w.push_input(1, Input { seq: 1, yaw: std::f32::consts::PI, pitch, buttons: BTN_FIRE, ..Default::default() });
+        w.step();
+        let (pos, hit, _) = fly(&mut w, 10);
+        assert!((pos[2] - 3.9).abs() < 0.1 && !hit, "{pos:?}");
+        assert_eq!(car(&w).health, 500 - Weapon::Rocket.stats().damage as u16);
+        assert_eq!(w.player(0).unwrap().health, MAX_HEALTH);
+    }
+
+    #[test]
+    fn rockets_are_gone_on_another_map() {
+        let mut w = duel(10.0);
+        arm(&mut w, 0, Weapon::Rocket);
+        fire(&mut w, 1);
+        w.change_map(Arc::new(Map::parse(OPEN_MAP).unwrap()), WeaponRules::default());
+        assert!(w.rockets.is_empty());
     }
 }
