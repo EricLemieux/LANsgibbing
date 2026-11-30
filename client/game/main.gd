@@ -19,6 +19,7 @@ const Models := preload("res://game/models.gd")
 const Rockets := preload("res://game/rockets.gd")
 const Hud := preload("res://game/hud.gd")
 const Menu := preload("res://game/menu.gd")
+const Level := preload("res://game/level.gd")
 
 const MOUSE_SENSITIVITY := 0.0025
 ## Radians per second with the right stick all the way over.
@@ -78,13 +79,8 @@ var _shake_noise := FastNoiseLite.new()
 var _names := {}  # player_id -> String
 var _colours := {}  # player_id -> 0xRRGGBB, from the server
 var _models := {}  # player_id -> Node3D
-## What each weapon spawner holds, from the server, and its node.
-var _pickups: Array = []
-var _pickup_nodes: Array[Node3D] = []
-## Each health pack's plus, shown while the server says it's there.
-var _health_nodes: Array[Node3D] = []
-## Vehicle models by vehicle ID. They live under the map node, which takes
-## them with it when the map changes.
+## Vehicle models by vehicle ID. They live under the level, which drops
+## them when the map changes.
 var _vehicle_models := {}  # id -> Node3D
 ## Players from the newest snapshot, for who's in which vehicle.
 var _latest_entities: Array = []
@@ -95,13 +91,13 @@ var _using_pad := false
 var _last_tick := 0
 var _last_ack := 0
 var _has_snapshot := false
-var _map_node: Node3D
 
 var _camera: Camera3D
 var _effects: Effects
 var _rockets: Rockets
 var _hud: Hud
 var _menu: Menu
+var _level: Level
 var _viewmodel: Node3D
 
 
@@ -118,7 +114,6 @@ func _ready() -> void:
     Net.killed.connect(_on_killed)
     Net.map_loaded.connect(_on_map_loaded)
     Net.spawned.connect(_on_spawned)
-    Net.pickups.connect(_on_pickups)
     Net.vehicle_destroyed.connect(_on_vehicle_destroyed)
     Net.disconnected.connect(_on_disconnected)
     _menu.apply_cmdline()
@@ -194,10 +189,6 @@ func _process(delta: float) -> void:
     Models.show_gun(_viewmodel, mine.weapon() if armed else P.WEAPON_NONE)
     _aim_gun()
     _hud.show_crosshair(riding.is_empty())
-    for node in _pickup_nodes:
-        node.get_node("Gun").rotation.y += delta * 1.5
-    for node in _health_nodes:
-        node.rotation.y += delta * 1.5
 
     for id in _models:
         if id == Net.player_id:
@@ -331,18 +322,18 @@ func _on_disconnected() -> void:
     _interp.clear()
     _prediction = Prediction.new()
     _has_snapshot = false
-    _pickups.clear()
-    _pickup_nodes.clear()
-    _health_nodes.clear()
     _vehicle_models.clear()
     _latest_entities.clear()
     _riding = -1
     _recoil = 0.0
     _trauma = 0.0
-    if _map_node != null:
-        _map_node.queue_free()
-        _map_node = null
     Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _on_map_loaded(map, mode: String) -> void:
+    _prediction.map = map
+    _vehicle_models.clear()
+    _level.build(map, mode)
 
 
 func _local_tracer(weapon: int) -> void:
@@ -357,107 +348,6 @@ func _local_tracer(weapon: int) -> void:
     _effects.tracer(eye + aim * muzzle, eye + dir * dist, look.tracer.lightened(0.3), look.tracer_seconds)
 
 
-func _on_map_loaded(map, mode: String) -> void:
-    _prediction.map = map
-    _vehicle_models.clear()
-    if _map_node != null:
-        _map_node.queue_free()
-    _map_node = Node3D.new()
-    _map_node.name = "Map"
-    add_child(_map_node)
-
-    var b: Vector4 = map.bounds
-    var plane := PlaneMesh.new()
-    plane.size = Vector2(b.z - b.x, b.w - b.y)
-    var floor_mesh := MeshInstance3D.new()
-    floor_mesh.mesh = plane
-    floor_mesh.position = Vector3((b.x + b.z) / 2, 0, (b.y + b.w) / 2)
-    floor_mesh.material_override = Models.checker(Color(0.35, 0.37, 0.4), Color(0.5, 0.52, 0.55))
-    _map_node.add_child(floor_mesh)
-
-    var box_mat := Models.checker(Color(0.55, 0.45, 0.35), Color(0.65, 0.55, 0.42))
-    for i in map.box_min.size():
-        var size: Vector3 = map.box_max[i] - map.box_min[i]
-        var mesh := BoxMesh.new()
-        mesh.size = size
-        var box := MeshInstance3D.new()
-        box.mesh = mesh
-        box.position = map.box_min[i] + size / 2
-        box.material_override = box_mat
-        _map_node.add_child(box)
-    for i in map.obb_centre.size():
-        var mesh := BoxMesh.new()
-        mesh.size = map.obb_half[i] * 2
-        var box := MeshInstance3D.new()
-        box.mesh = mesh
-        var axes: PackedVector3Array = map.obb_axes.slice(3 * i, 3 * i + 3)
-        box.transform = Transform3D(Basis(axes[0], axes[1], axes[2]), map.obb_centre[i])
-        box.material_override = box_mat
-        _map_node.add_child(box)
-
-    # Weapon spawners: a pad on the ground, with the weapon turning above it
-    # once the server says what's there. On a map change the old list would
-    # index the new map's spawners until then.
-    _pickups = []
-    _pickup_nodes.clear()
-    var pad_mat := StandardMaterial3D.new()
-    pad_mat.albedo_color = Color(0.2, 0.2, 0.22)
-    for spawner in map.weapons:
-        var node := Node3D.new()
-        node.position = spawner.pos
-        var pad := MeshInstance3D.new()
-        var disc := CylinderMesh.new()
-        disc.top_radius = 0.4
-        disc.bottom_radius = 0.4
-        disc.height = 0.04
-        pad.mesh = disc
-        pad.position.y = 0.02
-        pad.material_override = pad_mat
-        node.add_child(pad)
-        var gun := Models.gun()
-        gun.name = "Gun"
-        gun.position.y = 0.8
-        node.add_child(gun)
-        var label := Label3D.new()
-        label.name = "Label"
-        label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-        label.position.y = 1.15
-        label.font_size = 24
-        # Up close it would fill the screen, and the pickup prompt names it.
-        label.visibility_range_begin = 2.5
-        label.visible = false
-        node.add_child(label)
-        _map_node.add_child(node)
-        _pickup_nodes.append(node)
-
-    # Health packs: a red plus turning where each one sits, shown once the
-    # server says it's there.
-    _health_nodes.clear()
-    for pos in map.health_packs:
-        var node := Models.health_pack()
-        node.position = pos
-        node.visible = false
-        _map_node.add_child(node)
-        _health_nodes.append(node)
-    print("map %s (%s): %d boxes, %d of them rotated, %d weapon spawners, %d health packs, %d vehicles" % [
-        map.name, mode, map.box_count(), map.obb_centre.size(), map.weapons.size(), map.health_packs.size(),
-        map.vehicles.size()])
-
-
-func _on_pickups(weapons: Array, health: Array) -> void:
-    _pickups = weapons
-    for i in mini(weapons.size(), _pickup_nodes.size()):
-        var w: int = weapons[i]
-        var node := _pickup_nodes[i]
-        Models.show_gun(node.get_node("Gun"), w, true)
-        var label: Label3D = node.get_node("Label")
-        label.visible = w != P.WEAPON_NONE
-        if label.visible:
-            label.text = P.WEAPONS[w].name
-    for i in mini(health.size(), _health_nodes.size()):
-        _health_nodes[i].visible = health[i]
-
-
 ## What an interact press would do, the way the server decides
 ## (World::interact): {"exit": true} in a vehicle, else {"weapon": spawner}
 ## or {"vehicle": id} for whichever is nearer, or {} for nothing. Vehicles
@@ -470,8 +360,8 @@ func _interact_target() -> Dictionary:
         return {"exit": true}
     var best := {}
     var best_distance := INF
-    for i in _pickups.size():
-        var w: int = _pickups[i]
+    for i in _level.pickups.size():
+        var w: int = _level.pickups[i]
         if w == P.WEAPON_NONE or me.weapons.has(w):
             continue
         var d: float = Net.map.weapons[i].pos.distance_to(me.pos)
@@ -525,7 +415,7 @@ func _interact_prompt() -> String:
         var driven := not _occupants(target.vehicle).is_empty()
         return "[%s] %s the %s" % [key, "ride in" if driven else "drive", kind]
     if target.has("weapon"):
-        var weapon_name: String = P.WEAPONS[_pickups[target.weapon]].name
+        var weapon_name: String = P.WEAPONS[_level.pickups[target.weapon]].name
         if me.weapons.has(P.WEAPON_NONE):
             return "[%s] pick up %s" % [key, weapon_name]
         return "[%s] swap %s for %s" % [key, P.WEAPONS[me.weapon()].name, weapon_name]
@@ -589,7 +479,7 @@ func _vehicle_model(id: int, kind: int) -> Node3D:
     var root := Models.vehicle(kind)
     root.set_meta("colour", -1)
     root.visible = false
-    _map_node.add_child(root)
+    _level.add_child(root)
     _vehicle_models[id] = root
     return root
 
@@ -645,6 +535,9 @@ func _jolt_camera(delta: float) -> void:
 
 
 func _build_world() -> void:
+    _level = Level.new()
+    _level.name = "Level"
+    add_child(_level)
     _effects = Effects.new()
     _effects.name = "Effects"
     add_child(_effects)
