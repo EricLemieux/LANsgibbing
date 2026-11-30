@@ -73,7 +73,7 @@ func _ready() -> void:
     var i := args.find("--record")
     if i >= 0 and i + 1 < args.size():
         _record_dir = args[i + 1]
-    _hud_stats.hide()
+    _hud.show_stats = false
     _fov = CAMERA_FOV
     _camera.fov = CAMERA_FOV
     var layer := CanvasLayer.new()

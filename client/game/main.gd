@@ -19,6 +19,7 @@ const Controls := preload("res://game/controls.gd")
 const Effects := preload("res://game/effects.gd")
 const Models := preload("res://game/models.gd")
 const Rockets := preload("res://game/rockets.gd")
+const Hud := preload("res://game/hud.gd")
 
 const MOUSE_SENSITIVITY := 0.0025
 ## Radians per second with the right stick all the way over.
@@ -28,7 +29,6 @@ const STICK_LOOK_SPEED := 3.0
 ## the same speed, and your gun slides under the crosshair (see ADS_GRIP_Z).
 const ZOOM_FOV := 30.0
 const ZOOM_SECONDS := 0.12
-const KILL_FEED_SECONDS := 4.0
 ## At full recoil your gun jumps RECOIL_KICK metres back with its barrel
 ## tipped up RECOIL_RISE radians, and the view tips up RECOIL_PUNCH degrees.
 ## Only what's drawn moves, not where you aim. The fraction of the kick left
@@ -63,9 +63,6 @@ const ADS_KICK := 0.3
 const CHASE_DISTANCE := 7.0
 const CHASE_LOOK_HEIGHT := 1.0
 const CHASE_ELEVATION := 0.35
-## The screen flashes these colours when we're hit and when we heal.
-const HURT_FLASH := Color(0.8, 0.0, 0.0, 0.35)
-const HEAL_FLASH := Color(0.1, 0.8, 0.25, 0.25)
 
 var _yaw := 0.0
 var _pitch := 0.0
@@ -79,13 +76,9 @@ var _recoil := 0.0
 ## How shaken the view is from 0 to 1, falling to 0 over SHAKE_SECONDS.
 var _trauma := 0.0
 var _shake_noise := FastNoiseLite.new()
-## The red flash fading out, replaced by the next hit's.
-var _flash_tween: Tween
 var _names := {}  # player_id -> String
 var _colours := {}  # player_id -> 0xRRGGBB, from the server
 var _models := {}  # player_id -> Node3D
-## The latest hit on each player, for the kill feed.
-var _last_hit := {}  # player_id -> {headshot: bool, weapon: int}
 ## What each weapon spawner holds, from the server, and its node.
 var _pickups: Array = []
 var _pickup_nodes: Array[Node3D] = []
@@ -105,15 +98,11 @@ var _last_ack := 0
 var _reject_reason := 0
 var _has_snapshot := false
 var _map_node: Node3D
-var _scores: Array = []  # rows from the latest Scoreboard
-var _phase := P.PHASE_PLAYING
-var _phase_ends_at := 0
-var _score_limit := 0
-var _winner := -1
 
 var _camera: Camera3D
 var _effects: Effects
 var _rockets: Rockets
+var _hud: Hud
 var _viewmodel: Node3D
 var _menu: Control
 var _address: LineEdit
@@ -123,20 +112,6 @@ var _colour_picker: ColorPickerButton
 ## command line. Until then the server chooses (saved colour or default).
 var _colour_chosen := false
 var _status: Label
-var _hud: Control
-var _hud_stats: Label
-var _health_label: Label
-var _vehicle_label: Label
-var _crosshair: Label
-var _weapon_label: Label
-var _pickup_label: Label
-var _screen_flash: ColorRect
-var _death_label: Label
-var _kill_feed: VBoxContainer
-var _match_label: Label
-var _banner: Label
-var _scoreboard_panel: PanelContainer
-var _scoreboard_grid: GridContainer
 
 
 func _ready() -> void:
@@ -153,8 +128,6 @@ func _ready() -> void:
     Net.killed.connect(_on_killed)
     Net.map_loaded.connect(_on_map_loaded)
     Net.spawned.connect(_on_spawned)
-    Net.scoreboard.connect(_on_scoreboard)
-    Net.match_state.connect(_on_match_state)
     Net.pickups.connect(_on_pickups)
     Net.vehicle_destroyed.connect(_on_vehicle_destroyed)
     Net.disconnected.connect(_on_disconnected)
@@ -230,7 +203,7 @@ func _process(delta: float) -> void:
     _camera.fov = move_toward(_camera.fov, ZOOM_FOV if zoomed else _fov, (_fov - ZOOM_FOV) / ZOOM_SECONDS * delta)
     Models.show_gun(_viewmodel, mine.weapon() if armed else P.WEAPON_NONE)
     _aim_gun()
-    _crosshair.visible = riding.is_empty()
+    _hud.show_crosshair(riding.is_empty())
     for node in _pickup_nodes:
         node.get_node("Gun").rotation.y += delta * 1.5
     for node in _health_nodes:
@@ -252,12 +225,17 @@ func _process(delta: float) -> void:
     _rockets.update(_interp.render_tick)
 
     if Net.state == Net.State.JOINED:
-        _update_match_hud()
-        _update_weapon_hud()
-        _update_vehicle_hud(riding)
-        _hud_stats.text = "player %d  tick %d  ack %d  rtt %d ms  players %d\npred error %.1f cm (max %.1f, %d misses)" % [
+        _hud.update(_last_tick)
+        _hud.set_weapons(mine)
+        _hud.set_prompt(_interact_prompt())
+        var driving := false
+        if not riding.is_empty():
+            var inside := _occupants(mine.vehicle)
+            driving = not inside.is_empty() and inside[0] == Net.player_id
+        _hud.set_vehicle(riding, driving)
+        _hud.set_stats("player %d  tick %d  ack %d  rtt %d ms  players %d\npred error %.1f cm (max %.1f, %d misses)" % [
             Net.player_id, _last_tick, _last_ack, Net.rtt_ms(), _models.size(),
-            _prediction.last_error * 100, _prediction.max_error * 100, _prediction.mispredictions]
+            _prediction.last_error * 100, _prediction.max_error * 100, _prediction.mispredictions])
 
 
 func _on_connect_pressed() -> void:
@@ -277,7 +255,6 @@ func _on_connect_pressed() -> void:
 
 func _on_welcomed(_player_id: int) -> void:
     _menu.hide()
-    _hud.show()
     _status.text = ""
     _has_snapshot = false
     Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -358,16 +335,13 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
             _hurt(_health - e.health)
         elif e.health > _health and _health > 0:
             # A health pack. Respawning comes up from 0 and doesn't count.
-            _flash(HEAL_FLASH)
+            _hud.flash(Hud.HEAL_FLASH)
         _health = e.health
-        _health_label.text = "%d HP" % _health
-        if e.alive:
-            _death_label.hide()
+        _hud.set_health(_health, e.alive)
 
 
-func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int, vehicle: int) -> void:
+func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, _headshot: bool, weapon: int, vehicle: int) -> void:
     if hit >= 0:
-        _last_hit[hit] = {"headshot": headshot, "weapon": weapon}
         # Our own model isn't drawn, so neither is our blood.
         if hit != Net.player_id:
             _effects.bleed(end, (end - origin).normalized())
@@ -381,45 +355,15 @@ func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, heads
     _effects.tracer(origin, end, look.tracer, look.tracer_seconds)
 
 
-func _on_killed(killer: int, victim: int, cause: int) -> void:
-    var line := Label.new()
-    var killer_name: String = _names.get(killer, "?")
-    var victim_name: String = _names.get(victim, "?")
-    line.text = "%s killed %s" % [killer_name, victim_name]
-    var last: Dictionary = _last_hit.get(victim, {})
-    match cause:
-        P.KILL_ROADKILL:
-            line.text = "%s was roadkill" % victim_name if killer == victim else line.text + " (roadkill)"
-        P.KILL_EXPLOSION:
-            line.text = "%s blew up" % victim_name if killer == victim else line.text + " (explosion)"
-        P.KILL_ROCKET:
-            line.text = "%s blew themselves up" % victim_name if killer == victim else line.text + " (rocket)"
-        _:
-            if not last.is_empty():
-                line.text += " (%s%s)" % [P.WEAPONS[last.weapon].name, ", headshot" if last.headshot else ""]
-    line.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-    line.uppercase = true
-    line.add_theme_font_size_override("font_size", 26)
-    if killer == Net.player_id or victim == Net.player_id:
-        line.add_theme_color_override("font_color", Color(1.0, 0.9, 0.3))
-    _kill_feed.add_child(line)
-    get_tree().create_timer(KILL_FEED_SECONDS).timeout.connect(line.queue_free)
+## Gibs where the victim is drawn, which is inside their vehicle if in
+## one. Our own model isn't drawn, so ours go where we stand.
+func _on_killed(_killer: int, victim: int, _cause: int) -> void:
     if victim == Net.player_id:
         _effects.gib(_prediction.render_pos(), _colour_of(victim))
-        var how := "killed by %s" % killer_name
-        if cause == P.KILL_ROADKILL:
-            how = "roadkill" if killer == victim else "run over by %s" % killer_name
-        elif cause == P.KILL_EXPLOSION:
-            how = "you blew up" if killer == victim else "blown up by %s" % killer_name
-        elif cause == P.KILL_ROCKET:
-            how = "your own rocket" if killer == victim else "killed by %s's rocket" % killer_name
-        _death_label.text = "%s\nrespawning..." % how
-        _death_label.show()
-    else:
-        # Where the victim is drawn, which is inside their vehicle if in one.
-        var s := _interp.sample(victim)
-        if not s.is_empty():
-            _effects.gib(s.pos, _colour_of(victim))
+        return
+    var s := _interp.sample(victim)
+    if not s.is_empty():
+        _effects.gib(s.pos, _colour_of(victim))
 
 
 func _on_disconnected() -> void:
@@ -431,7 +375,6 @@ func _on_disconnected() -> void:
     _interp.clear()
     _prediction = Prediction.new()
     _has_snapshot = false
-    _scores.clear()
     _pickups.clear()
     _pickup_nodes.clear()
     _health_nodes.clear()
@@ -444,7 +387,6 @@ func _on_disconnected() -> void:
         _map_node.queue_free()
         _map_node = null
     Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-    _hud.hide()
     _menu.show()
     if _reject_reason != 0:
         _status.text = "rejected: %s" % P.reject_text(_reject_reason)
@@ -621,90 +563,24 @@ func _on_spawned(id: int, _pos: Vector3, yaw: float) -> void:
         _pitch = 0.0
 
 
-func _on_scoreboard(rows: Array) -> void:
-    _scores = rows.duplicate()
-    _scores.sort_custom(func(a, b): return a.score > b.score or (a.score == b.score and a.kills > b.kills))
-    for child in _scoreboard_grid.get_children():
-        child.queue_free()
-    for header in ["player", "score", "kills", "deaths", "rating"]:
-        _scoreboard_grid.add_child(_cell(header, true))
-    for row in _scores:
-        var me: bool = row.player_id == Net.player_id
-        _scoreboard_grid.add_child(_cell(_names.get(row.player_id, "player %d" % row.player_id), me))
-        _scoreboard_grid.add_child(_cell(str(row.score), me))
-        _scoreboard_grid.add_child(_cell(str(row.kills), me))
-        _scoreboard_grid.add_child(_cell(str(row.deaths), me))
-        _scoreboard_grid.add_child(_cell(str(row.rating) if row.rating > 0 else "-", me))
-
-
-func _on_match_state(phase: int, ends_at_tick: int, score_limit: int, winner: int) -> void:
-    _phase = phase
-    _phase_ends_at = ends_at_tick
-    _score_limit = score_limit
-    _winner = winner
-    if phase == P.PHASE_INTERMISSION:
-        _banner.text = "draw" if winner < 0 else "%s wins the round" % _names.get(winner, "?")
-        _banner.show()
-    else:
-        _banner.hide()
-
-
-func _update_match_hud() -> void:
-    var seconds := maxi(_phase_ends_at - _last_tick, 0) / P.TICK_RATE
-    var clock := "%d:%02d" % [seconds / 60, seconds % 60]
-    var mine := 0
-    var best := 0
-    for row in _scores:
-        if row.player_id == Net.player_id:
-            mine = row.score
-        best = maxi(best, row.score)
-    if _phase == P.PHASE_INTERMISSION:
-        _match_label.text = "next round in %s" % clock
-    else:
-        var limit := " / %d" % _score_limit if _score_limit > 0 else ""
-        _match_label.text = "%s    you %d    best %d%s" % [clock, mine, best, limit]
-    _scoreboard_panel.visible = _phase == P.PHASE_INTERMISSION or Input.is_action_pressed("scoreboard")
-
-
-## Both weapon slots, the one in hand marked, with the wait before a
-## semi-automatic weapon can fire again. And the interact prompt.
-func _update_weapon_hud() -> void:
+## What an interact press would do, as the prompt under the crosshair: ""
+## for nothing.
+func _interact_prompt() -> String:
     var me := _prediction.state
-    var lines := PackedStringArray()
-    for i in 2:
-        var w: int = me.weapons[i]
-        var line: String = "-" if w == P.WEAPON_NONE else P.WEAPONS[w].name
-        if w != P.WEAPON_NONE and me.cooldowns[i] > 0 and not P.WEAPONS[w].automatic:
-            line += "  %.1f s" % (float(me.cooldowns[i]) / P.TICK_RATE)
-        lines.append(("> " if i == me.active_slot else "  ") + line)
-    _weapon_label.text = "\n".join(lines)
-
     var target := _interact_target()
-    _pickup_label.visible = not target.is_empty()
     var key := "X" if _using_pad else "E"
     if target.has("exit"):
-        _pickup_label.text = "[%s] get out" % key
-    elif target.has("vehicle"):
+        return "[%s] get out" % key
+    if target.has("vehicle"):
         var kind: String = P.VEHICLES[_interp.latest_vehicles()[target.vehicle].kind].name
         var driven := not _occupants(target.vehicle).is_empty()
-        _pickup_label.text = "[%s] %s the %s" % [key, "ride in" if driven else "drive", kind]
-    elif target.has("weapon"):
+        return "[%s] %s the %s" % [key, "ride in" if driven else "drive", kind]
+    if target.has("weapon"):
         var weapon_name: String = P.WEAPONS[_pickups[target.weapon]].name
         if me.weapons.has(P.WEAPON_NONE):
-            _pickup_label.text = "[%s] pick up %s" % [key, weapon_name]
-        else:
-            _pickup_label.text = "[%s] swap %s for %s" % [key, P.WEAPONS[me.weapon()].name, weapon_name]
-
-
-## The vehicle we're in: its health, speed and our seat.
-func _update_vehicle_hud(riding: Dictionary) -> void:
-    _vehicle_label.visible = not riding.is_empty()
-    if riding.is_empty():
-        return
-    var inside := _occupants(_prediction.state.vehicle)
-    var seat := "driving" if not inside.is_empty() and inside[0] == Net.player_id else "passenger"
-    _vehicle_label.text = "%s %d HP   %d km/h   %s" % [
-        P.VEHICLES[riding.kind].name, riding.health, roundi(riding.vel.length() * 3.6), seat]
+            return "[%s] pick up %s" % [key, weapon_name]
+        return "[%s] swap %s for %s" % [key, P.WEAPONS[me.weapon()].name, weapon_name]
+    return ""
 
 
 ## Places your gun between the hip and the middle of the view, by how far
@@ -799,30 +675,10 @@ func _on_vehicle_destroyed(id: int, pos: Vector3) -> void:
     _effects.explode(pos, Effects.VEHICLE_BLAST_SIZE)
 
 
-func _cell(text: String, highlight: bool) -> Label:
-    var label := Label.new()
-    label.text = text
-    label.custom_minimum_size.x = 90
-    if highlight:
-        label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.3))
-    return label
-
-
 ## Flashes the screen red and shakes the view, harder for a bigger hit.
 func _hurt(damage: int) -> void:
-    _flash(HURT_FLASH)
+    _hud.flash(Hud.HURT_FLASH)
     _trauma = minf(_trauma + damage / SHAKE_DAMAGE, 1.0)
-
-
-## Tints the screen `colour` and fades it out.
-func _flash(colour: Color) -> void:
-    # A rifle hits again before the last flash has faded, and that fade
-    # would keep setting the alpha over this one.
-    if _flash_tween != null:
-        _flash_tween.kill()
-    _screen_flash.color = colour
-    _flash_tween = create_tween()
-    _flash_tween.tween_property(_screen_flash, "color:a", 0.0, 0.3)
 
 
 ## Tips the view up by the recoil and shakes it by the trauma, on top of
@@ -873,92 +729,14 @@ func _build_world() -> void:
 
 
 func _build_ui() -> void:
+    _hud = Hud.new()
+    _hud.name = "Hud"
+    _hud.names = _names
+    add_child(_hud)
+
+    # The connect screen, over the HUD.
     var layer := CanvasLayer.new()
     add_child(layer)
-
-    _hud = Control.new()
-    _hud.set_anchors_preset(Control.PRESET_FULL_RECT)
-    _hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
-    _hud.hide()
-    layer.add_child(_hud)
-
-    _screen_flash = ColorRect.new()
-    _screen_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
-    _screen_flash.color = Color(HURT_FLASH, 0.0)
-    _screen_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
-    _hud.add_child(_screen_flash)
-
-    _hud_stats = Label.new()
-    _hud_stats.position = Vector2(8, 8)
-    _hud.add_child(_hud_stats)
-
-    _crosshair = _centered_label("+")
-    _hud.add_child(_crosshair)
-
-    _death_label = _centered_label("")
-    _death_label.add_theme_font_size_override("font_size", 32)
-    _death_label.position.y -= 80
-    _death_label.hide()
-    _hud.add_child(_death_label)
-
-    _health_label = Label.new()
-    _health_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-    _health_label.position += Vector2(16, -48)
-    _health_label.add_theme_font_size_override("font_size", 28)
-    _hud.add_child(_health_label)
-
-    _vehicle_label = Label.new()
-    _vehicle_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-    _vehicle_label.position += Vector2(16, -84)
-    _vehicle_label.add_theme_font_size_override("font_size", 22)
-    _vehicle_label.hide()
-    _hud.add_child(_vehicle_label)
-
-    _weapon_label = Label.new()
-    _weapon_label.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-    _weapon_label.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-    _weapon_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
-    _weapon_label.position += Vector2(-16, -16)
-    _weapon_label.add_theme_font_size_override("font_size", 22)
-    _hud.add_child(_weapon_label)
-
-    _pickup_label = _centered_label("")
-    _pickup_label.add_theme_font_size_override("font_size", 20)
-    _pickup_label.position.y += 60
-    _pickup_label.hide()
-    _hud.add_child(_pickup_label)
-
-    _match_label = Label.new()
-    _match_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
-    _match_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
-    _match_label.position.y = 8
-    _match_label.add_theme_font_size_override("font_size", 22)
-    _hud.add_child(_match_label)
-
-    _banner = _centered_label("")
-    _banner.add_theme_font_size_override("font_size", 40)
-    _banner.add_theme_color_override("font_color", Color(1.0, 0.9, 0.3))
-    _banner.position.y -= 160
-    _banner.hide()
-    _hud.add_child(_banner)
-
-    var board_center := CenterContainer.new()
-    board_center.set_anchors_preset(Control.PRESET_FULL_RECT)
-    board_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-    _hud.add_child(board_center)
-    _scoreboard_panel = PanelContainer.new()
-    _scoreboard_panel.hide()
-    board_center.add_child(_scoreboard_panel)
-    _scoreboard_grid = GridContainer.new()
-    _scoreboard_grid.columns = 5
-    _scoreboard_panel.add_child(_scoreboard_grid)
-
-    _kill_feed = VBoxContainer.new()
-    _kill_feed.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-    _kill_feed.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-    _kill_feed.position += Vector2(-8, 8)
-    _hud.add_child(_kill_feed)
-
     var center := CenterContainer.new()
     center.set_anchors_preset(Control.PRESET_FULL_RECT)
     layer.add_child(center)
@@ -1009,16 +787,6 @@ func _build_ui() -> void:
     _status = Label.new()
     _status.autowrap_mode = TextServer.AUTOWRAP_WORD
     box.add_child(_status)
-
-
-func _centered_label(text: String) -> Label:
-    var label := Label.new()
-    label.text = text
-    label.set_anchors_preset(Control.PRESET_FULL_RECT)
-    label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-    label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-    label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-    return label
 
 
 func _apply_cmdline() -> void:
