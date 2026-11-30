@@ -33,6 +33,10 @@
 #   --bad-version        send the wrong protocol version, expect a Reject
 #   --expect-kick        then print "waiting to be kicked" and expect a
 #                        Reject(Kicked) from the admin
+#   --new-map NAME       after the walk, print "waiting for map NAME", wait
+#                        for the admin to start a round on that map, then
+#                        walk again on it, with prediction just as exact
+#   --new-weapon WEAPON  with --new-map: expect to spawn there holding WEAPON
 # Prints PASS or FAIL and exits 0 or 1.
 extends SceneTree
 
@@ -53,13 +57,16 @@ var opts := {
 	"server": "127.0.0.1:%d" % P.DEFAULT_PORT, "name": "bot", "players": 0, "hold": 0.0,
 	"shoot": false, "round_end": false, "victim": false, "bad_version": false,
 	"expect_kick": false, "strafe": false, "accuracy": 0.0, "trail": 0.0, "headshots": false,
-	"colour": P.NO_COLOUR, "expect_colour": -1, "climb": 0.0, "pickup": "",
+	"colour": P.NO_COLOUR, "expect_colour": -1, "climb": 0.0, "pickup": "", "new_map": "", "new_weapon": "",
 }
 var phase := "connecting"
 var deadline := 20.0
 var clock := 0.0
 var next_send := 0.0
 var sent := 0
+## The last seq before this walk's first input: 0, or later for the walk on
+## the --new-map map.
+var walk_from := 0
 var start_pos = null
 ## The highest the walk stood on the floor or a box, as predicted.
 var highest_ground := 0.0
@@ -85,6 +92,9 @@ var fetch_yaw := 0.0
 ## The slot the swap check is swapping to, and how many swaps it has seen.
 var swap_to := -1
 var swaps := 0
+## Where we spawned on the --new-map map, once its MapData has come.
+var new_map_seen := false
+var new_spawn = null
 
 
 func _initialize() -> void:
@@ -110,14 +120,19 @@ func _initialize() -> void:
 				if headshot:
 					head_hits += 1)
 	net.killed.connect(_on_killed)
-	net.spawned.connect(func(id: int, _pos: Vector3, yaw: float) -> void:
+	net.spawned.connect(func(id: int, pos: Vector3, yaw: float) -> void:
 		if id == net.player_id:
-			spawn_yaw = yaw)
+			spawn_yaw = yaw
+			if new_map_seen and new_spawn == null:
+				new_spawn = pos)
 	net.scoreboard.connect(func(rows: Array) -> void:
 		for row in rows:
 			if row.player_id == net.player_id:
 				my_rating = row.rating)
-	net.map_loaded.connect(func(m, _mode: String) -> void: prediction.map = m)
+	net.map_loaded.connect(func(m, _mode: String) -> void:
+		prediction.map = m
+		if phase == "awaiting_map" and m.name == opts.new_map:
+			new_map_seen = true)
 	net.pickups.connect(func(weapons: Array) -> void: pickups = weapons)
 	net.match_state.connect(func(phase: int, _ends: int, _limit: int, winner: int) -> void:
 		phase_seen.append(phase)
@@ -144,16 +159,18 @@ func _process(delta: float) -> bool:
 				next_send = clock
 		"walking":
 			if _tick_due():
-				var buttons := P.BTN_JUMP if JUMP_AT_SEQS.has(sent + 1) else 0
+				var buttons := P.BTN_JUMP if JUMP_AT_SEQS.has(sent - walk_from + 1) else 0
 				sent = net.send_input(Vector2(0, 1), spawn_yaw, 0.0, buttons)
 				prediction.apply(sent, Vector2(0, 1), spawn_yaw, buttons)
 				if prediction.map.on_ground(prediction.state.pos):
 					highest_ground = maxf(highest_ground, prediction.state.pos.y)
-				if sent == WALK_INPUTS:
+				if sent - walk_from == WALK_INPUTS:
 					phase = "acking"
 		"acking":
-			if latest_ack == WALK_INPUTS:
+			if latest_ack == sent:
 				_check_walk()
+		"awaiting_map":
+			_await_new_map()
 		"waiting_players":
 			if latest.size() >= opts.players:
 				_pass()
@@ -289,11 +306,31 @@ func _check_walk() -> void:
 		_finish("stood at most %.2f m up, expected %.2f m" % [highest_ground, opts.climb])
 		return
 	print("walked %.2f m to %s, standing up to %.2f m high; prediction max error %.5f m" % [walked, end, highest_ground, prediction.max_error])
-	if opts.pickup.is_empty():
+	if not opts.new_map.is_empty() and walk_from == 0:
+		print("waiting for map %s" % opts.new_map)
+		phase = "awaiting_map"
+	elif opts.pickup.is_empty():
 		_next_phase()
 	else:
 		fetch_yaw = spawn_yaw
 		phase = "fetching"
+
+
+## Once a snapshot has us standing where we spawned on the new map, with its
+## weapon spawners known, walks again from there.
+func _await_new_map() -> void:
+	var me: Dictionary = latest.get(net.player_id, {})
+	if new_spawn == null or me.is_empty() or me.pos != new_spawn or pickups.size() != prediction.map.weapons.size():
+		return
+	if not opts.new_weapon.is_empty() and me.weapons != [P.weapon_id(opts.new_weapon), P.WEAPON_NONE]:
+		_finish("spawned on %s holding %s, expected %s" % [opts.new_map, me.weapons, opts.new_weapon])
+		return
+	var holding: String = P.WEAPONS[me.weapon].name if me.weapon != P.WEAPON_NONE else "nothing"
+	print("spawned on %s at %s holding %s" % [opts.new_map, me.pos, holding])
+	start_pos = me.pos
+	walk_from = sent
+	phase = "walking"
+	next_send = clock
 
 
 func _next_phase() -> void:
@@ -454,4 +491,10 @@ func _parse_args() -> void:
 			"--pickup":
 				i += 1
 				opts.pickup = args[i]
+			"--new-map":
+				i += 1
+				opts.new_map = args[i]
+			"--new-weapon":
+				i += 1
+				opts.new_weapon = args[i]
 		i += 1

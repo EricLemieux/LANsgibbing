@@ -1,6 +1,7 @@
 //! Web admin on its own thread and tokio runtime. Shows live server status,
-//! with buttons to kick players and end the round, plus the leaderboard and
-//! round history from the database.
+//! with buttons to kick players, end the round, or start a new one on another
+//! map with other weapons, plus the leaderboard and round history from the
+//! database.
 //!
 //! The game loop stays synchronous. It publishes a `Status` through a watch
 //! channel a few times a second and drains `Command`s each tick, answering
@@ -28,7 +29,9 @@ use axum::Router;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use tokio::sync::{oneshot, watch};
 
+use crate::map::{valid_map_name, Map};
 use crate::persist::Ban;
+use crate::protocol::Weapon;
 
 const HTMX: &[u8] = include_bytes!("../admin/htmx.min.js");
 const PAGE_SIZE: i64 = 25;
@@ -39,6 +42,8 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct Status {
     pub map: String,
     pub mode: String,
+    /// The weapons in play.
+    pub weapons: Vec<Weapon>,
     /// The winner's name during intermission, or None for a draw.
     pub intermission: Option<Option<String>>,
     pub secs_left: u32,
@@ -71,6 +76,8 @@ pub enum Action {
     BanName { name: String, reason: String },
     Unban { name: String },
     EndRound,
+    /// Starts a new round now on `map`, with `weapons` (at least one) in play.
+    NewRound { map: Arc<Map>, weapons: Vec<Weapon> },
 }
 
 /// An action plus where to send the outcome: Ok or Err with a message for
@@ -100,20 +107,23 @@ struct AppState {
     status: watch::Receiver<Status>,
     commands: mpsc::Sender<Command>,
     db: Option<PathBuf>,
+    /// Where the new-round form finds maps.
+    maps: PathBuf,
     started: Instant,
 }
 
 type Shared = Arc<AppState>;
 
 /// Binds the admin address and starts serving on a new thread. Binding
-/// happens here so a bad address fails at startup.
-pub fn start(addr: &str, db: Option<PathBuf>) -> io::Result<(SocketAddr, Link)> {
+/// happens here so a bad address fails at startup. The new-round form lists
+/// the `.map` files in `maps`.
+pub fn start(addr: &str, db: Option<PathBuf>, maps: PathBuf) -> io::Result<(SocketAddr, Link)> {
     let listener = TcpListener::bind(addr)?;
     listener.set_nonblocking(true)?;
     let local = listener.local_addr()?;
     let (status_tx, status_rx) = watch::channel(Status::default());
     let (cmd_tx, cmd_rx) = mpsc::channel();
-    let state = Arc::new(AppState { status: status_rx, commands: cmd_tx, db, started: Instant::now() });
+    let state = Arc::new(AppState { status: status_rx, commands: cmd_tx, db, maps, started: Instant::now() });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build()?;
     std::thread::Builder::new().name("admin".into()).spawn(move || {
         runtime.block_on(async move {
@@ -132,6 +142,7 @@ fn router(state: Shared) -> Router {
         .route("/live", get(live))
         .route("/kick/{id}", post(kick))
         .route("/end-round", post(end_round))
+        .route("/new-round", post(new_round))
         .route("/ban/{id}", post(ban))
         .route("/bans", get(bans).post(ban_name))
         .route("/unban/{name}", post(unban))
@@ -148,10 +159,13 @@ async fn htmx() -> impl IntoResponse {
 }
 
 async fn index(State(s): State<Shared>) -> Html<String> {
+    let maps = map_files(s.maps.clone()).await;
     let body = format!(
         r#"<div id="flash" aria-live="polite"></div>
-<div id="live" hx-get="/live" hx-trigger="every 1s, refresh from:body">{}</div>"#,
-        live_html(&s)
+<div id="live" hx-get="/live" hx-trigger="every 1s, refresh from:body">{}</div>
+{}"#,
+        live_html(&s),
+        round_form(&s, &maps)
     );
     page("Live", &body)
 }
@@ -171,9 +185,10 @@ fn live_html(s: &AppState) -> String {
     let limit = if st.score_limit > 0 { format!(" · first to {}", st.score_limit) } else { String::new() };
     let _ = write!(
         h,
-        r#"<p class="summary"><b>{}</b> · {} · {phase} · {} left{limit} · up {}</p>"#,
+        r#"<p class="summary"><b>{}</b> · {} · {} · {phase} · {} left{limit} · up {}</p>"#,
         esc(&st.map),
         esc(&st.mode),
+        st.weapons.iter().map(|w| w.name()).collect::<Vec<_>>().join(", "),
         clock(st.secs_left as i64),
         clock(s.started.elapsed().as_secs() as i64),
     );
@@ -218,12 +233,88 @@ fn live_html(s: &AppState) -> String {
     h
 }
 
+/// Picks a map from the maps folder and the weapons for a new round, set to
+/// the ones in play now. It sits outside the live view, whose refresh would
+/// undo the admin's choices.
+fn round_form(s: &AppState, maps: &[String]) -> String {
+    let st = s.status.borrow().clone();
+    if maps.is_empty() {
+        let dir = s.maps.display().to_string();
+        return format!(r#"<p class="muted round-form">No maps in {}, so there's nothing to switch to.</p>"#, esc(&dir));
+    }
+    let mut h = String::from(
+        r##"<form class="round-form" hx-post="/new-round" hx-target="#round-flash" hx-confirm="Start a new round? A round in progress ends without being scored.">
+<label>Map <select name="map" required>"##,
+    );
+    if !maps.contains(&st.map) {
+        h.push_str(r#"<option value="">Pick a map</option>"#);
+    }
+    for m in maps {
+        let selected = if *m == st.map { " selected" } else { "" };
+        let _ = write!(h, r#"<option value="{0}"{selected}>{0}</option>"#, esc(m));
+    }
+    h.push_str("</select></label>\n<span class=\"weapons\" role=\"group\" aria-label=\"Weapons\">Weapons");
+    for w in Weapon::ALL {
+        let checked = if st.weapons.contains(&w) { " checked" } else { "" };
+        let _ = write!(h, r#" <label><input type="checkbox" name="weapon" value="{0}"{checked}> {0}</label>"#, w.name());
+    }
+    h.push_str("</span>\n<button>Start new round</button>\n</form>\n");
+    h.push_str(r#"<div id="round-flash" aria-live="polite"></div>"#);
+    h
+}
+
+/// The `.map` files in the maps folder, by name and sorted. Names that can't
+/// be a map's are left out, since `new_round` refuses them.
+async fn map_files(dir: PathBuf) -> Vec<String> {
+    let list = tokio::task::spawn_blocking(move || {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                if path.extension()? != "map" || !path.is_file() {
+                    return None;
+                }
+                Some(path.file_stem()?.to_str()?.to_string())
+            })
+            .filter(|name| valid_map_name(name))
+            .collect();
+        names.sort();
+        names
+    });
+    list.await.unwrap_or_default()
+}
+
 async fn kick(State(s): State<Shared>, headers: HeaderMap, Path(id): Path<u8>) -> Response {
     command(&s, &headers, Action::Kick(id)).await
 }
 
 async fn end_round(State(s): State<Shared>, headers: HeaderMap) -> Response {
     command(&s, &headers, Action::EndRound).await
+}
+
+/// Reads the chosen map file here, off the game loop, so a missing or broken
+/// one is reported without touching the game, then hands it over with the
+/// checked weapons.
+async fn new_round(State(s): State<Shared>, headers: HeaderMap, Form(form): Form<Vec<(String, String)>>) -> Response {
+    if !headers.contains_key("hx-request") {
+        return forbidden();
+    }
+    let name = form.iter().find(|(k, _)| k == "map").map_or(String::new(), |(_, v)| v.clone());
+    let weapons: Vec<_> =
+        Weapon::ALL.into_iter().filter(|w| form.iter().any(|(k, v)| k == "weapon" && v == w.name())).collect();
+    if !valid_map_name(&name) {
+        return flash("error", "Pick a map.");
+    }
+    if weapons.is_empty() {
+        return flash("error", "Pick at least one weapon.");
+    }
+    let path = s.maps.join(format!("{name}.map"));
+    match tokio::task::spawn_blocking(move || Map::load(&path).map_err(|e| e.to_string())).await {
+        Ok(Ok(map)) => command(&s, &headers, Action::NewRound { map: Arc::new(map), weapons }).await,
+        Ok(Err(e)) => flash("error", &format!("Can't load {name}.map: {e}")),
+        Err(e) => flash("error", &e.to_string()),
+    }
 }
 
 async fn ban(State(s): State<Shared>, headers: HeaderMap, Path(id): Path<u8>) -> Response {
@@ -291,22 +382,30 @@ fn bans_html(s: &AppState) -> String {
 }
 
 /// Hands an action to the game loop and waits for it to be applied. The reply
-/// is a flash message, and `HX-Trigger: refresh` makes the live view reload
-/// at once instead of on the next poll.
+/// is a flash message.
 async fn command(s: &AppState, headers: &HeaderMap, action: Action) -> Response {
     if !headers.contains_key("hx-request") {
-        return (StatusCode::FORBIDDEN, "admin actions need the HX-Request header\n").into_response();
+        return forbidden();
     }
     let (reply, rx) = oneshot::channel();
     if s.commands.send(Command { action, reply }).is_err() {
         return (StatusCode::SERVICE_UNAVAILABLE, "game loop is not running\n").into_response();
     }
-    let (class, text) = match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
-        Ok(Ok(Ok(msg))) => ("ok", msg),
-        Ok(Ok(Err(msg))) => ("error", msg),
-        _ => ("error", "the game loop didn't answer".into()),
-    };
-    ([("hx-trigger", "refresh")], Html(format!(r#"<p class="flash {class}">{}</p>"#, esc(&text)))).into_response()
+    match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
+        Ok(Ok(Ok(msg))) => flash("ok", &msg),
+        Ok(Ok(Err(msg))) => flash("error", &msg),
+        _ => flash("error", "the game loop didn't answer"),
+    }
+}
+
+/// A message for the admin. `HX-Trigger: refresh` makes the live view reload
+/// at once instead of on the next poll.
+fn flash(class: &str, text: &str) -> Response {
+    ([("hx-trigger", "refresh")], Html(format!(r#"<p class="flash {class}">{}</p>"#, esc(text)))).into_response()
+}
+
+fn forbidden() -> Response {
+    (StatusCode::FORBIDDEN, "admin actions need the HX-Request header\n").into_response()
 }
 
 async fn leaderboard(State(s): State<Shared>) -> Response {
@@ -702,8 +801,13 @@ button.danger { color: var(--danger); }
 .swatch { display: inline-block; width: .8em; height: .8em; margin-right: .4em; border-radius: 2px;
           border: 1px solid var(--line); vertical-align: -.05em; }
 .ban-form { display: flex; flex-wrap: wrap; gap: .5em; margin: 1em 0; }
-input { font: inherit; padding: .25em .5em; border: 1px solid var(--line); border-radius: 4px;
-        background: var(--bg); color: var(--fg); }
+.round-form { display: flex; flex-wrap: wrap; align-items: center; gap: .6em 1.4em; margin: 1.5em 0 .6em;
+              padding-top: 1em; border-top: 1px solid var(--line); }
+.round-form label, .weapons { white-space: nowrap; }
+.weapons label { margin-left: .8em; }
+input, select { font: inherit; padding: .25em .5em; border: 1px solid var(--line); border-radius: 4px;
+                background: var(--bg); color: var(--fg); }
+input[type=checkbox] { accent-color: var(--accent); vertical-align: -.1em; }
 ";
 
 /// Rewrites UTC timestamps in the viewer's local time.

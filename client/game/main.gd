@@ -408,7 +408,9 @@ func _on_map_loaded(map, mode: String) -> void:
         _map_node.add_child(box)
 
     # Weapon spawners: a pad on the ground, with the weapon turning above it
-    # once the server says what's there.
+    # once the server says what's there. On a map change the old list would
+    # index the new map's spawners until then.
+    _pickups = []
     _pickup_nodes.clear()
     var pad_mat := StandardMaterial3D.new()
     pad_mat.albedo_color = Color(0.2, 0.2, 0.22)

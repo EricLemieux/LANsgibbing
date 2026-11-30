@@ -26,6 +26,9 @@ spawn 0 0 12 0
 spawn 0 0 -12 3.1416
 ";
 
+/// The repo's maps, which the admin offers.
+const MAPS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../maps");
+
 fn start_server() -> SocketAddr {
     start_server_with(OPEN_MAP)
 }
@@ -55,7 +58,7 @@ fn start_with_rules(
     let persist = db.map(|path| lan_fps_server::persist::Persist::open(path).unwrap());
     let mut server = Server::bind("127.0.0.1:0", game, persist).unwrap();
     let http = admin.then(|| {
-        let (http, link) = lan_fps_server::admin::start("127.0.0.1:0", db.map(Into::into)).unwrap();
+        let (http, link) = lan_fps_server::admin::start("127.0.0.1:0", db.map(Into::into), MAPS.into()).unwrap();
         server.set_admin(link);
         http
     });
@@ -502,6 +505,71 @@ fn admin_ends_round_and_shows_history() {
     assert!(profile.contains("<h1>ada</h1>") && profile.contains("/matches/1"), "{profile}");
     assert_eq!(http(web, "GET", "/players/nobody", false).0, 404);
     assert_eq!(http(web, "GET", "/matches/99", false).0, 404);
+}
+
+#[test]
+fn admin_starts_a_new_round_on_another_map() {
+    let (addr, http_addr) = start(OPEN_MAP, 20, None, true);
+    let web = http_addr.unwrap();
+    let mut a = Client::connect(addr);
+    let id = a.hello("ada");
+    wait_for_page(web, "/live", |b| b.contains("ada"));
+
+    // The form lists the maps folder with every weapon checked. The server's
+    // map isn't a file there, so nothing is picked yet.
+    let page = http(web, "GET", "/", false).1;
+    for map in ["arena", "duel", "ramps"] {
+        assert!(page.contains(&format!(r#"<option value="{map}">"#)), "{page}");
+    }
+    assert!(page.contains(r#"<option value="">Pick a map</option>"#), "{page}");
+    assert_eq!(page.matches(" checked>").count(), 3, "{page}");
+
+    let form = [("HX-Request", "true"), ("Content-Type", "application/x-www-form-urlencoded")];
+    let post = |body: &str| http_with(web, "POST", "/new-round", &form, body).1;
+    // A cross-site form can send this, but not the htmx header.
+    let cross_site = http_with(web, "POST", "/new-round", &form[1..], "map=duel&weapon=rifle");
+    assert_eq!(cross_site.0, 403);
+    assert!(post("map=duel").contains("Pick at least one weapon."));
+    assert!(post("map=..%2Fsecret&weapon=rifle").contains("Pick a map."));
+    assert!(post("map=nope&weapon=rifle").contains("Can&#39;t load nope.map"));
+
+    let flash = post("map=duel&weapon=rifle");
+    // The duel map's sniper spawner has nothing to hold.
+    assert!(flash.contains("New round on duel with rifle. 1 weapon spawner stays empty"), "{flash}");
+    let duel = std::fs::read_to_string(format!("{MAPS}/duel.map")).unwrap();
+    a.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Pickups(p) if p.len() == 2)));
+    // Everything about the new round comes after its map. The join's
+    // messages are still in the inbox before it.
+    let msgs = a.take();
+    let round = &msgs[msgs.iter().rposition(|m| matches!(m, ServerMsg::MapData { .. })).unwrap()..];
+    assert_eq!(
+        round[0],
+        ServerMsg::MapData { name: "duel".into(), mode: "deathmatch".into(), hash: fnv1a(&duel), source: duel.clone() }
+    );
+    assert!(round.iter().any(|m| matches!(m, ServerMsg::MatchState { phase: 1, .. })), "{round:?}");
+    assert!(round.contains(&ServerMsg::Pickups(vec![Some(Weapon::Rifle), None])), "{round:?}");
+    let spawn = round.iter().find_map(|m| match m {
+        ServerMsg::Spawned { player_id, pos, .. } if *player_id == id => Some(*pos),
+        _ => None,
+    });
+    let duel = Map::parse(&duel).unwrap();
+    assert!(duel.spawns.iter().any(|s| Some(s.pos) == spawn), "{spawn:?}");
+    // The pistol is out, so players spawn with the first weapon in.
+    a.wait_until(|c| loadout(c, id).is_some());
+    assert_eq!(loadout(&a, id), Some(([Some(Weapon::Rifle), None], 0)));
+
+    // The page shows the new map and weapons, and the form starts from them.
+    let live = http(web, "GET", "/live", false).1;
+    assert!(live.contains("<b>duel</b> · deathmatch · rifle ·"), "{live}");
+    let page = http(web, "GET", "/", false).1;
+    assert!(page.contains(r#"<option value="duel" selected>"#) && !page.contains("Pick a map"), "{page}");
+    assert_eq!(page.matches(" checked>").count(), 1, "{page}");
+    assert!(page.contains(r#"value="rifle" checked>"#), "{page}");
+
+    // Someone joining now gets the new map.
+    let mut b = Client::connect(addr);
+    b.hello("bob");
+    b.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::MapData { name, .. } if name == "duel")));
 }
 
 /// Connects, says Hello, and returns the server's first reply.

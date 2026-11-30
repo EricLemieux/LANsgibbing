@@ -14,6 +14,8 @@ const USAGE: &str = "\
 usage: lan-fps-server [options]
   --bind ADDR          UDP address to listen on (default 0.0.0.0:7777)
   --map PATH           map file (default maps/arena.map)
+  --maps DIR           folder of .map files the web admin can switch to
+                       (default maps)
   --score-limit N      kills to win a round, 0 for none (default 20)
   --time-limit SECS    round length (default 600)
   --intermission SECS  pause between rounds (default 10)
@@ -34,6 +36,7 @@ usage: lan-fps-server [options]
 fn main() {
     let mut bind = "0.0.0.0:7777".to_string();
     let mut map_path = "maps/arena.map".to_string();
+    let mut maps_dir = "maps".to_string();
     let mut score_limit: i16 = 20;
     let mut time_limit: u32 = 600;
     let mut intermission: u32 = 10;
@@ -48,6 +51,7 @@ fn main() {
         match flag.as_str() {
             "--bind" => bind = value(),
             "--map" => map_path = value(),
+            "--maps" => maps_dir = value(),
             "--score-limit" => score_limit = parse(&flag, &value()),
             "--time-limit" => time_limit = parse(&flag, &value()),
             "--intermission" => intermission = parse(&flag, &value()),
@@ -109,10 +113,10 @@ fn main() {
     });
     let mut server = Server::bind(&bind, game, persist).unwrap_or_else(|e| fail(&format!("failed to bind {bind}: {e}")));
     if let Some(addr) = admin_addr {
-        let (local, link) = admin::start(&addr, db_path.as_ref().map(Into::into))
+        let (local, link) = admin::start(&addr, db_path.as_ref().map(Into::into), std::path::PathBuf::from(&maps_dir))
             .unwrap_or_else(|e| fail(&format!("failed to start admin on {addr}: {e}")));
         server.set_admin(link);
-        eprintln!("admin at http://{local}/");
+        eprintln!("admin at http://{local}/, with maps from {maps_dir}");
         if !local.ip().is_loopback() {
             eprintln!("warning: the admin has no login; anyone who can reach {local} can kick players");
         }

@@ -16,7 +16,8 @@ signal snapshot_received(tick: int, last_input_seq: int, entities: Array)
 ## `hit` is the victim's player ID, or -1 for a miss.
 signal shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int)
 signal killed(killer: int, victim: int)
-## `map` is a net/map.gd instance, already parsed and hash-checked.
+## `map` is a net/map.gd instance, already parsed and hash-checked. Comes
+## again when an admin starts a round on another map.
 signal map_loaded(map, mode: String)
 signal spawned(player_id: int, pos: Vector3, yaw: float)
 ## rows: [{player_id, score, kills, deaths, rating}]; rating 0 means unknown

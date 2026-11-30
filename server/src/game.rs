@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use crate::map::Map;
 use crate::mode::{GameMode, RoundEnd, ScoreRow, Scores};
-use crate::protocol::Input;
-use crate::sim::{GameEvent, World};
+use crate::protocol::{Input, Weapon};
+use crate::sim::{GameEvent, WeaponRules, World};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -34,6 +34,9 @@ pub struct Game {
     phase: Phase,
     phase_started: u32,
     intermission_ticks: u32,
+    /// The mode's spawn weapon at startup. Kept so that a round without it
+    /// can fall back to another weapon, and a later round with it goes back.
+    spawn_weapon: Option<Weapon>,
     events: Vec<MatchEvent>,
 }
 
@@ -42,6 +45,7 @@ impl Game {
         Self {
             world: World::new(map, mode.weapons().clone()),
             scores: Scores::new(),
+            spawn_weapon: mode.weapons().spawn_weapon,
             mode,
             phase: Phase::Playing,
             phase_started: 0,
@@ -52,6 +56,10 @@ impl Game {
 
     pub fn mode_name(&self) -> &'static str {
         self.mode.name()
+    }
+
+    pub fn weapons(&self) -> &WeaponRules {
+        self.mode.weapons()
     }
 
     pub fn score_limit(&self) -> i16 {
@@ -105,16 +113,36 @@ impl Game {
             }
             Phase::Intermission { .. } => {
                 if elapsed >= self.intermission_ticks {
-                    self.scores.values_mut().for_each(|row| *row = ScoreRow::default());
-                    self.events.push(MatchEvent::Scores);
-                    self.world.respawn_all();
-                    self.world.reset_pickups();
-                    self.forward_world_events();
-                    self.world.damage_enabled = true;
-                    self.set_phase(Phase::Playing);
+                    self.start_round();
                 }
             }
         }
+    }
+
+    /// Starts a new round on `map` with `weapons` in play, straight away. A
+    /// round in progress ends there and isn't scored. Players spawn with the
+    /// startup spawn weapon if it's one of `weapons`, or else the first of
+    /// them.
+    pub fn new_round(&mut self, map: Arc<Map>, weapons: Vec<Weapon>) {
+        let spawn_weapon = match self.spawn_weapon {
+            Some(w) if !weapons.contains(&w) => weapons.first().copied(),
+            w => w,
+        };
+        let rules = WeaponRules { available: weapons, spawn_weapon };
+        self.mode.set_weapons(rules.clone());
+        self.world.change_map(map, rules);
+        self.start_round();
+    }
+
+    /// Scores back to zero, everyone respawned, every spawner filled.
+    fn start_round(&mut self) {
+        self.scores.values_mut().for_each(|row| *row = ScoreRow::default());
+        self.events.push(MatchEvent::Scores);
+        self.world.respawn_all();
+        self.world.reset_pickups();
+        self.forward_world_events();
+        self.world.damage_enabled = true;
+        self.set_phase(Phase::Playing);
     }
 
     /// Ends the current round now, scored as if the time limit had run out.
@@ -284,6 +312,69 @@ weapon 0 0 4 rifle
         assert_eq!(g.world.pickups(), vec![Some(Weapon::Rifle)]);
         assert_eq!(g.world.player(0).unwrap().weapons, [Some(Weapon::Pistol), None]);
         assert!(g.drain_events().contains(&MatchEvent::World(GameEvent::Pickups)));
+    }
+
+    /// Spawns 20 m apart on the X axis, a sniper and a random spawner.
+    const OTHER_MAP: &str = "\
+lan-fps-map 1
+name other
+bounds -20 -20 20 20
+spawn 10 0 0 1.5708
+spawn -10 0 0 -1.5708
+weapon 0 0 3 sniper
+weapon 0 0 -3
+";
+
+    #[test]
+    fn new_round_moves_everyone_to_another_map_unscored() {
+        let mut g = game(10, 10_000);
+        let mut seq = 0;
+        kill(&mut g, &mut seq);
+        g.drain_events();
+        let other = Arc::new(Map::parse(OTHER_MAP).unwrap());
+        g.new_round(other.clone(), vec![Weapon::Rifle, Weapon::Sniper]);
+
+        assert_eq!(g.world.map.name, "other");
+        assert_eq!(g.phase(), Phase::Playing);
+        assert_eq!(g.phase_ends_at(), g.world.tick + 10_000);
+        assert!(g.scores.values().all(|r| *r == ScoreRow::default()));
+        let events = g.drain_events();
+        assert!(!events.iter().any(|e| matches!(e, MatchEvent::RoundOver { .. })), "{events:?}");
+        assert!(events.contains(&MatchEvent::Phase) && events.contains(&MatchEvent::Scores));
+        assert!(events.contains(&MatchEvent::World(GameEvent::Pickups)));
+        // One player per spawn, with a rifle since the pistol is out.
+        let spawned: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                MatchEvent::World(GameEvent::Spawned { pos, .. }) => Some(*pos),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spawned, vec![other.spawns[0].pos, other.spawns[1].pos]);
+        for id in [0, 1] {
+            let p = g.world.player(id).unwrap();
+            assert!(p.alive && p.health == MAX_HEALTH);
+            assert_eq!(p.weapons, [Some(Weapon::Rifle), None]);
+        }
+        let pickups = g.world.pickups();
+        assert_eq!(pickups[0], Some(Weapon::Sniper));
+        assert!(matches!(pickups[1], Some(Weapon::Rifle | Weapon::Sniper)), "{pickups:?}");
+
+        // With the pistol back in play, players spawn with it again.
+        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec());
+        assert_eq!(g.world.player(0).unwrap().weapons, [Some(Weapon::Pistol), None]);
+        assert_eq!(g.world.pickups(), vec![Some(Weapon::Rifle)]);
+        assert_eq!(g.weapons().available, Weapon::ALL);
+    }
+
+    #[test]
+    fn new_round_ends_intermission() {
+        let mut g = game(10, 10_000);
+        g.end_round();
+        assert!(!g.world.damage_enabled);
+        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec());
+        assert_eq!(g.phase(), Phase::Playing);
+        assert!(g.world.damage_enabled);
     }
 
     #[test]

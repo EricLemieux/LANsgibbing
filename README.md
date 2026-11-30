@@ -16,7 +16,8 @@ just test                        # Rust tests, then Godot bots against live serv
 ```
 
 `just server --help` lists the server options: map, score and time limits,
-intermission length, weapons, the database path and the admin address.
+intermission length, weapons, the database path, the admin address and the
+folder of maps the admin can switch to.
 
 ## Releases
 
@@ -113,7 +114,7 @@ just server --weapons sniper --spawn-weapon none
 
 Random spawners pick from `--weapons`, and spawners for any other weapon
 stay empty. Players spawn holding `--spawn-weapon`, which defaults to the
-first of `--weapons`.
+first of `--weapons`. The web admin can change the weapons for a new round.
 
 ## Web admin
 
@@ -126,6 +127,15 @@ The server runs a small web admin (axum, with htmx bundled into the binary) at
   scored as if the time limit had run out, so it counts for ratings. **Ban**
   bans the player's name and IP address (the IP only if it isn't loopback,
   since every local client shares that one) and disconnects them.
+
+  Under the players, a form starts a new round at once on a map from
+  `--maps` (default `maps/`) with the checked weapons. The form opens on
+  the map and weapons in play, so changing only the map keeps the weapons,
+  and leaving both restarts the round. A round in progress ends without being
+  scored; press End round first if it should count. Players spawn with
+  `--spawn-weapon` if it's still checked, or else the first checked weapon.
+  The map list is read when the page loads, so a new `.map` file shows up
+  on reload.
 - **Bans** lists bans, unbans, and bans names that aren't online. Bans are
   stored in the database; with `--no-db` they last until the server restarts.
 - **Leaderboard**, **Rounds** and the round and player pages read the database.

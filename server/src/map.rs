@@ -147,7 +147,7 @@ impl Map {
             match keyword {
                 "name" => {
                     let [word] = rest[..] else { return Err(err(n, "name takes one word".into())) };
-                    if word.len() > 32 || !word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                    if !valid_map_name(word) {
                         return Err(err(n, "name must be 1-32 of [A-Za-z0-9_-]".into()));
                     }
                     name = Some(word.to_string());
@@ -615,6 +615,12 @@ pub(crate) fn ray_aabb(origin: Vec3, dir: Vec3, b: &Aabb) -> Option<f32> {
         t1 = t1.min(c);
     }
     (t0 <= t1 && t0 >= 0.0).then_some(t0)
+}
+
+/// 1-32 of [A-Za-z0-9_-], for a map's `name`. The admin holds map file names
+/// to it too, so one from a form can't reach outside the maps folder.
+pub fn valid_map_name(name: &str) -> bool {
+    (1..=32).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// FNV-1a over the text with `\r` removed, so CRLF checkouts hash the same.

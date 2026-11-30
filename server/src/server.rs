@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusty_enet::consts::{PEER_PACKET_THROTTLE_INTERVAL, PEER_PACKET_THROTTLE_SCALE};
@@ -10,11 +11,11 @@ use rusty_enet::{EventNoRef, Host, HostSettings, Packet, PeerID};
 
 use crate::admin::{self, Action, Command};
 use crate::game::{Game, MatchEvent, Phase};
-use crate::map::fnv1a;
+use crate::map::{fnv1a, Map};
 use crate::persist::{unix_now, Ban, Job, Persist, Reply, RoundPlayer, RoundRecord};
 use crate::protocol::{
-    valid_name, ClientMsg, RejectReason, DEFAULT_COLOURS, ScoreEntry, ServerMsg, CHANNEL_COUNT, CH_UNRELIABLE, HELLO_TIMEOUT_MS,
-    MAX_CLIENT_PACKET, MAX_PLAYERS, PHASE_INTERMISSION, PHASE_PLAYING, PROTOCOL_VERSION, TICK_RATE,
+    valid_name, ClientMsg, RejectReason, DEFAULT_COLOURS, ScoreEntry, ServerMsg, Weapon, CHANNEL_COUNT, CH_UNRELIABLE,
+    HELLO_TIMEOUT_MS, MAX_CLIENT_PACKET, MAX_PLAYERS, PHASE_INTERMISSION, PHASE_PLAYING, PROTOCOL_VERSION, TICK_RATE,
 };
 use crate::sim::GameEvent;
 
@@ -86,7 +87,7 @@ pub struct Server {
     limits: HashMap<PeerID, RateLimit>,
     /// Loaded from the database at startup; changes are written back.
     bans: Vec<Ban>,
-    /// Encoded once; the map doesn't change while the server runs.
+    /// Built once per map, for joining players.
     map_data: ServerMsg,
     /// None runs without a database: no ratings, nothing saved.
     persist: Option<Persist>,
@@ -112,21 +113,14 @@ impl Server {
             },
         )
         .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("enet host: {e:?}")))?;
-        let map = &game.world.map;
-        let map_data = ServerMsg::MapData {
-            name: map.name.clone(),
-            mode: game.mode_name().into(),
-            hash: fnv1a(&map.source),
-            source: map.source.clone(),
-        };
         let bans = persist.as_mut().map(Persist::take_bans).unwrap_or_default();
         Ok(Self {
             host,
+            map_data: map_data(&game),
             game,
             conns: HashMap::new(),
             limits: HashMap::new(),
             bans,
-            map_data,
             persist,
             ratings: HashMap::new(),
             colours: HashMap::new(),
@@ -135,8 +129,11 @@ impl Server {
         })
     }
 
+    /// Publishes a status straight away, so the admin's first page load has
+    /// the map and weapons.
     pub fn set_admin(&mut self, link: admin::Link) {
         self.admin = Some(link);
+        self.publish_admin_status();
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -413,6 +410,7 @@ impl Server {
                         Err("The round is already over.".to_string())
                     }
                 }
+                Action::NewRound { map, weapons } => Ok(self.new_round(map, weapons)),
             };
             eprintln!("admin: {}", result.as_ref().unwrap_or_else(|e| e));
             done.push((reply, result));
@@ -423,6 +421,25 @@ impl Server {
                 let _ = reply.send(result);
             }
         }
+    }
+
+    /// Starts a round on `map` now and sends everyone its `MapData`, ahead of
+    /// this tick's spawns and pickups. Returns the admin's message.
+    fn new_round(&mut self, map: Arc<Map>, weapons: Vec<Weapon>) -> String {
+        let names: Vec<_> = weapons.iter().map(|w| w.name()).collect();
+        let mut message = format!("New round on {} with {}.", map.name, names.join(", "));
+        match map.weapons.iter().filter(|s| s.weapon.is_some_and(|w| !weapons.contains(&w))).count() {
+            0 => {}
+            1 => message.push_str(" 1 weapon spawner stays empty, since its weapon is off."),
+            n => message.push_str(&format!(" {n} weapon spawners stay empty, since their weapons are off.")),
+        }
+        self.game.new_round(map, weapons);
+        self.map_data = map_data(&self.game);
+        let msg = self.map_data.clone();
+        for peer in self.joined_peers().collect::<Vec<_>>() {
+            self.send(peer, &msg);
+        }
+        message
     }
 
     /// Disconnects a player with `reason`. Returns their name.
@@ -519,6 +536,7 @@ impl Server {
         admin.publish(admin::Status {
             map: self.game.world.map.name.clone(),
             mode: self.game.mode_name().into(),
+            weapons: self.game.weapons().available.clone(),
             intermission: match self.game.phase() {
                 Phase::Playing => None,
                 Phase::Intermission { winner } => Some(winner.and_then(name_of)),
@@ -637,6 +655,16 @@ impl Server {
         if let Err(e) = self.host.peer_mut(peer).send(msg.channel(), &packet) {
             eprintln!("send to peer {} failed: {e:?}", peer.0);
         }
+    }
+}
+
+fn map_data(game: &Game) -> ServerMsg {
+    let map = &game.world.map;
+    ServerMsg::MapData {
+        name: map.name.clone(),
+        mode: game.mode_name().into(),
+        hash: fnv1a(&map.source),
+        source: map.source.clone(),
     }
 }
 

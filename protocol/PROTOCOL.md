@@ -118,9 +118,10 @@ three zero is the same as leaving them out.
 
 The server rejects maps over 64 KiB, boxes with min not below max, and
 spawns or weapon spawners outside the bounds or where a player standing
-there would overlap a box. It loads one map at
-startup (`--map`) and sends its text to each client in `MapData`, so
-clients never need their own copy. `client/tools/export_map.gd` writes this
+there would overlap a box. It loads a map at
+startup (`--map`), the admin can switch to another (see Rounds), and it
+sends the map's text to each client in `MapData`, so clients never need
+their own copy. `client/tools/export_map.gd` writes this
 format from a Godot scene (`just export-map NAME`): `CSGBox3D` nodes, or
 `MeshInstance3D` nodes with a `BoxMesh`, become boxes, and `Marker3D` nodes
 named `Spawn*` become spawns that face along their Y rotation.
@@ -305,6 +306,15 @@ Players can move and shoot, but nothing does damage. Then scores reset to
 zero, everyone respawns with the spawn loadout, every weapon spawner fills,
 and the next round starts on the same map.
 
+The web admin can also start a new round straight away, on any map in the
+server's maps folder (`--maps`, default `maps`) and with any set of the
+weapons (at least one). A round in progress ends there and isn't scored or saved.
+Players spawn with `--spawn-weapon` if it's one of the new weapons, or else
+the first of them in the order of the table in Weapons. The server sends
+everyone `MapData`, even for the same map, and then on that tick `Spawned`
+for every player, `MatchState`, `Scoreboard` and `Pickups`. Clients rebuild
+the world from the new `MapData` as they do on joining.
+
 ## Client → server
 
 | ID | Name | Ch | Fields |
@@ -392,6 +402,9 @@ a spawner filled.
 The client checks it and its own parse of the text, and disconnects if
 either fails. A large map spans several ENet fragments; the e2e tests send
 a ~50 KB one. Clients ignore snapshots until `MapData` has arrived.
+`MapData` comes again when the admin starts a round on another map. Snapshots
+use the unreliable channel, so one from the new map can arrive just before
+it.
 
 `Spawned` goes to everyone when a player joins, respawns, or a round
 starts. The client uses its own `Spawned` to face the spawn's yaw.

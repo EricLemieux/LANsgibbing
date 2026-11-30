@@ -54,11 +54,12 @@ e2e:
     srv=server/target/debug/lan-fps-server
     cargo build -q --manifest-path server/Cargo.toml
     pids=()
-    trap 'kill "${pids[@]}" 2>/dev/null; rm -f "$big" "$db" "$db-wal" "$db-shm" "$kicklog"' EXIT
+    trap 'kill "${pids[@]}" 2>/dev/null; rm -f "$big" "$db" "$db-wal" "$db-shm" "$kicklog" "$maplog"' EXIT
     # A ~50 KB map, so MapData reaches Godot in several ENet fragments.
     big=$(mktemp --suffix .map)
     db=$(mktemp -u --suffix .db)
     kicklog=$(mktemp)
+    maplog=$(mktemp)
     {
         printf 'lan-fps-map 1\nname big\nbounds -100 -100 100 100\nspawn 0 0 0 0\n'
         for i in $(seq 0 1999); do
@@ -121,6 +122,15 @@ e2e:
     sleep 1.5
     {{bot}} --server 127.0.0.1:7795 --name rifleman --pickup rifle --shoot
     wait $victim
+
+    # The web admin starts a round on the duel map with only the rifle. The
+    # bot rebuilds the map, spawns there holding a rifle, and walks again.
+    {{bot}} --server 127.0.0.1:7796 --name mapper --new-map duel --new-weapon rifle > "$maplog" &
+    mapper=$!
+    for _ in $(seq 100); do grep -q 'waiting for map' "$maplog" && break; sleep 0.1; done
+    curl -sf -X POST -H 'HX-Request: true' -d 'map=duel&weapon=rifle' http://127.0.0.1:8796/new-round
+    echo
+    wait $mapper && cat "$maplog" || { cat "$maplog"; exit 1; }
 
     # Kick a Godot client from the web admin. It's the only player, so ID 0.
     {{bot}} --server 127.0.0.1:7796 --name kickme --expect-kick > "$kicklog" &

@@ -164,6 +164,20 @@ impl World {
         self.pickups.iter().map(|p| p.weapon).collect()
     }
 
+    /// Swaps in another map and weapon rules for a round there. Its spawners
+    /// start empty and everyone is left dead, so `respawn_all` places players
+    /// without regard to where they stood on the old map, and `reset_pickups`
+    /// fills them. Lag compensation forgets poses on the old map.
+    pub fn change_map(&mut self, map: Arc<Map>, rules: WeaponRules) {
+        self.pickups = vec![Pickup { weapon: None, refill_tick: None }; map.weapons.len()];
+        self.map = map;
+        self.rules = rules;
+        self.history.clear();
+        for p in self.players.iter_mut().flatten() {
+            p.alive = false;
+        }
+    }
+
     /// Fills every weapon spawner, as at the start of a round.
     pub fn reset_pickups(&mut self) {
         (0..self.pickups.len()).for_each(|i| self.fill(i));
