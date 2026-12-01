@@ -71,7 +71,7 @@ packet it can't decode.
 | `ROADKILL_SPEED` | 6.0 | m/s; a vehicle this fast kills anyone on foot it touches |
 | `VEHICLE_RESPAWN_TICKS` | 450 | Server ticks from a vehicle blowing up to it being back at its spawner (15 s) |
 | `VEHICLE_COLOUR` | `0x808080` | A vehicle's colour until someone drives it |
-| `ROCKET_SPEED` | 25.0 | m/s a rocket flies at |
+| `ROCKET_SPEED` | 25.0 | m/s a rocket launcher's rocket flies at (a tank's go twice as fast; see Vehicles) |
 | `ROCKET_LIFETIME_TICKS` | 150 | Server ticks a rocket flies before blowing up on its own (5 s) |
 | `SPLASH_RADIUS` | 3.5 | m; a rocket's blast hurts what's this close |
 | `HELLO_TIMEOUT_MS` | 5000 | Server drops connections that don't say `Hello` in time |
@@ -424,9 +424,9 @@ shapes, so what you see is what you can hit.
 
 A rocket leaves the shooter's eye on the tick they fire, along their aim
 `dir` (as for a shot), or a tank's muzzle along its barrel (see Vehicles),
-and flies straight at `ROCKET_SPEED` with no
-gravity. On tick `t` it's at
-`origin + dir × ROCKET_SPEED × (t - fired) / TICK_RATE`. Each tick after
+and flies straight at its `speed` (`ROCKET_SPEED` from the launcher, the
+gun's speed from a tank) with no gravity. On tick `t` it's at
+`origin + dir × speed × (t - fired) / TICK_RATE`. Each tick after
 the one it was fired on, it moves on from where it was, and it blows up at
 the first thing on the way:
 
@@ -473,8 +473,8 @@ damage. Players inside vehicles are safe; their vehicle takes the damage.
 
 | Vehicle | Gun | Fires | Every | Muzzles | Turret |
 |---|---|---|---|---|---|
-| `tank` | `rocket` | rockets | 90 ticks (3 s) | (0, 0.2, -3.6) in the turret's frame | pivot (0, 0.8, 0.3), pitch -0.1 to 0.5 |
-| `plane` | `rifle` | hitscan shots | 6 ticks (5 a second) | (±2.5, 0, -1.3), one on each wing | none |
+| `tank` | `rocket` | rockets at 50 m/s (2 × `ROCKET_SPEED`) | 90 ticks (3 s) | (0, 0.2, -3.6) in the turret's frame | pivot (0, 0.8, 0.3), pitch -0.1 to 0.5 |
+| `plane` | `rifle` | hitscan shots | 3 ticks (10 a second) | (±2.5, 0, -1.3), one on each wing | none |
 
 A vehicle's boxes and wheels are in its own frame: origin at its centre of
 mass, X to its right, Y up, -Z forward. Its position on the wire is the
@@ -569,7 +569,7 @@ driver, and then not again for its interval in server ticks. A muzzle is
 in the turret's frame (turned by its yaw about the vehicle's Y through
 its pivot, then tipped by its pitch) if it has one, and fires along that
 frame's -Z, else in the vehicle's frame along its -Z. A plane's shots are
-the rifle's, and a tank's rockets the rocket launcher's. Neither can hit
+the rifle's, and a tank's rockets the rocket launcher's apart from their speed. Neither can hit
 the vehicle that fired it, though a rocket's blast can. A vehicle with no health left
 blows up: everyone inside dies (cause explosion), credited to whoever did
 the damage that finished it, or with nobody to blame, to themselves. It's
@@ -729,7 +729,7 @@ after a frame hitch, stays well inside the allowance.
 | 0x0C | `PlayerColour` | 1 | `u8 player_id`, `u32 colour` |
 | 0x0D | `Pickups` | 1 | `u8 count`, then `count` × `u8 weapon` (0 = empty), then `u8 health_count` and `health_count` × `u8` (1 = there, 0 = taken), then `u8 barrel_count` and `barrel_count` × `u8` (1 = there, 0 = blown up) |
 | 0x0E | `VehicleDestroyed` | 1 | `u8 vehicle`, `f32×3 pos` |
-| 0x0F | `RocketFired` | 1 | `u16 rocket`, `u8 shooter`, `u32 tick`, `f32×3 origin`, `f32×3 dir` |
+| 0x0F | `RocketFired` | 1 | `u16 rocket`, `u8 shooter`, `u32 tick`, `f32×3 origin`, `f32×3 dir`, `f32 speed` (m/s) |
 | 0x11 | `RocketExploded` | 1 | `u16 rocket`, `f32×3 pos`, `u8 hit` (1 if the blast reached a player other than the shooter) |
 | 0x12 | `BotSkill` | 1 | `u8 skill` (only to bots; see Bots) |
 | 0x13 | `BarrelExploded` | 1 | `u8 barrel`, `f32×3 pos` (its middle, where the blast is) |

@@ -155,7 +155,7 @@ func _initialize() -> void:
 				hits += 1
 				if headshot:
 					head_hits += 1)
-	net.rocket_fired.connect(func(rocket: int, shooter: int, _t: int, _o: Vector3, _d: Vector3) -> void:
+	net.rocket_fired.connect(func(rocket: int, shooter: int, _t: int, _o: Vector3, _d: Vector3, _s: float) -> void:
 		if shooter == net.player_id:
 			shots += 1
 			my_rockets[rocket] = true

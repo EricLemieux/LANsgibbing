@@ -763,8 +763,8 @@ pub(crate) fn event_msg(event: GameEvent) -> Option<ServerMsg> {
         }
         GameEvent::Killed { killer, victim, cause } => ServerMsg::Killed { killer, victim, cause },
         GameEvent::VehicleDestroyed { vehicle, pos } => ServerMsg::VehicleDestroyed { vehicle, pos },
-        GameEvent::RocketFired { rocket, shooter, tick, origin, dir } => {
-            ServerMsg::RocketFired { rocket, shooter, tick, origin, dir }
+        GameEvent::RocketFired { rocket, shooter, tick, origin, dir, speed } => {
+            ServerMsg::RocketFired { rocket, shooter, tick, origin, dir, speed }
         }
         GameEvent::RocketExploded { rocket, pos, hit } => ServerMsg::RocketExploded { rocket, pos, hit },
         GameEvent::BarrelExploded { barrel, pos } => ServerMsg::BarrelExploded { barrel, pos },

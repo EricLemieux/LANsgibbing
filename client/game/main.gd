@@ -324,7 +324,7 @@ func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, _head
     _effects.tracer(origin, end, look.tracer, look.tracer_seconds)
 
 
-func _on_rocket_fired(_rocket: int, shooter: int, tick: int, _origin: Vector3, _dir: Vector3) -> void:
+func _on_rocket_fired(_rocket: int, shooter: int, tick: int, _origin: Vector3, _dir: Vector3, _speed: float) -> void:
     if shooter == Net.player_id and _prediction.state.vehicle >= 0:
         _gun_fired_tick = tick
 

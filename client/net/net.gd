@@ -24,8 +24,8 @@ signal killed(killer: int, victim: int, cause: int)
 ## A vehicle blew up at `pos`. It's gone from snapshots until it respawns.
 signal vehicle_destroyed(vehicle: int, pos: Vector3)
 ## A rocket left `origin` on server tick `tick`, flying along the unit
-## vector `dir` at P.ROCKET_SPEED. Every rocket ends in `rocket_exploded`.
-signal rocket_fired(rocket: int, shooter: int, tick: int, origin: Vector3, dir: Vector3)
+## vector `dir` at `speed` (m/s). Every rocket ends in `rocket_exploded`.
+signal rocket_fired(rocket: int, shooter: int, tick: int, origin: Vector3, dir: Vector3, speed: float)
 ## `hit` is true if the blast reached a player other than the shooter.
 signal rocket_exploded(rocket: int, pos: Vector3, hit: bool)
 ## The map's barrel `barrel` blew up, its blast at `pos`, the barrel's middle.
@@ -161,7 +161,7 @@ func _on_packet(data: PackedByteArray) -> void:
 		P.ID_VEHICLE_DESTROYED:
 			vehicle_destroyed.emit(msg.vehicle, msg.pos)
 		P.ID_ROCKET_FIRED:
-			rocket_fired.emit(msg.rocket, msg.shooter, msg.tick, msg.origin, msg.dir)
+			rocket_fired.emit(msg.rocket, msg.shooter, msg.tick, msg.origin, msg.dir, msg.speed)
 		P.ID_ROCKET_EXPLODED:
 			rocket_exploded.emit(msg.rocket, msg.pos, msg.hit)
 		P.ID_BARREL_EXPLODED:

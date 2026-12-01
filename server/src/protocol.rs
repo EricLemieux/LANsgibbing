@@ -192,6 +192,8 @@ pub struct VehicleGun {
     /// Server ticks from one shot to the next. Vehicles aren't predicted, so
     /// this counts ticks rather than inputs.
     pub fire_interval: u32,
+    /// How fast its rockets fly (m/s). Guns that fire shots don't use it.
+    pub rocket_speed: f32,
     /// Where shots leave from, one from each per shot, in the turret's frame
     /// if there is one and otherwise the vehicle's. Each fires along that
     /// frame's -Z.
@@ -251,6 +253,7 @@ const VEHICLE_STATS: [VehicleStats; 3] = [
         gun: Some(VehicleGun {
             weapon: Weapon::Rocket,
             fire_interval: 90,
+            rocket_speed: ROCKET_SPEED * 2.0,
             muzzles: &[[0.0, 0.2, -3.6]],
             // Tipped down any further, the barrel would go through the hull.
             turret: Some(Turret { pivot: [0.0, 0.8, 0.3], pitch: [-0.1, 0.5] }),
@@ -266,7 +269,8 @@ const VEHICLE_STATS: [VehicleStats; 3] = [
         ride_height: 1.2,
         gun: Some(VehicleGun {
             weapon: Weapon::Rifle,
-            fire_interval: 6,
+            fire_interval: 3,
+            rocket_speed: 0.0,
             // One on each wing, just ahead of it.
             muzzles: &[[-2.5, 0.0, -1.3], [2.5, 0.0, -1.3]],
             turret: None,
@@ -502,9 +506,9 @@ pub enum ServerMsg {
     /// A vehicle blew up at `pos`. It's gone from snapshots until it respawns.
     VehicleDestroyed { vehicle: u8, pos: [f32; 3] },
     /// A rocket left `origin` on server tick `tick`, flying along the unit
-    /// vector `dir` at ROCKET_SPEED, so at tick t it's at
-    /// origin + dir * ROCKET_SPEED * (t - tick) / TICK_RATE.
-    RocketFired { rocket: u16, shooter: u8, tick: u32, origin: [f32; 3], dir: [f32; 3] },
+    /// vector `dir` at `speed` (m/s; ROCKET_SPEED from the launcher), so at
+    /// tick t it's at origin + dir * speed * (t - tick) / TICK_RATE.
+    RocketFired { rocket: u16, shooter: u8, tick: u32, origin: [f32; 3], dir: [f32; 3], speed: f32 },
     /// A rocket blew up at `pos`. `hit` is true if the blast reached a
     /// player other than whoever fired it. Every rocket ends with one.
     RocketExploded { rocket: u16, pos: [f32; 3], hit: bool },
@@ -740,6 +744,7 @@ impl ServerMsg {
                 tick: r.u32()?,
                 origin: r.vec3()?,
                 dir: r.vec3()?,
+                speed: r.f32()?,
             },
             ID_ROCKET_EXPLODED => ServerMsg::RocketExploded { rocket: r.u16()?, pos: r.vec3()?, hit: r.u8()? != 0 },
             ID_BARREL_EXPLODED => ServerMsg::BarrelExploded { barrel: r.u8()?, pos: r.vec3()? },
@@ -870,13 +875,14 @@ impl ServerMsg {
                 w.u8(*vehicle);
                 w.vec3(*pos);
             }
-            ServerMsg::RocketFired { rocket, shooter, tick, origin, dir } => {
+            ServerMsg::RocketFired { rocket, shooter, tick, origin, dir, speed } => {
                 w.u8(ID_ROCKET_FIRED);
                 w.u16(*rocket);
                 w.u8(*shooter);
                 w.u32(*tick);
                 w.vec3(*origin);
                 w.vec3(*dir);
+                w.f32(*speed);
             }
             ServerMsg::RocketExploded { rocket, pos, hit } => {
                 w.u8(ID_ROCKET_EXPLODED);
@@ -1046,7 +1052,14 @@ mod tests {
             ServerMsg::Killed { killer: 2, victim: 1, cause: KillCause::Rocket },
             ServerMsg::Killed { killer: 3, victim: 3, cause: KillCause::Barrel },
             ServerMsg::VehicleDestroyed { vehicle: 3, pos: [1.0, 2.0, 3.0] },
-            ServerMsg::RocketFired { rocket: 65535, shooter: 2, tick: 1234, origin: [1.0, 1.6, -2.0], dir: [0.0, 0.6, -0.8] },
+            ServerMsg::RocketFired {
+                rocket: 65535,
+                shooter: 2,
+                tick: 1234,
+                origin: [1.0, 1.6, -2.0],
+                dir: [0.0, 0.6, -0.8],
+                speed: 50.0,
+            },
             ServerMsg::RocketExploded { rocket: 65535, pos: [1.0, 7.6, -10.0], hit: true },
             ServerMsg::BarrelExploded { barrel: 63, pos: [4.0, 0.5, -2.0] },
             ServerMsg::MapData { name: "arena".into(), mode: "deathmatch".into(), hash: 7, source: "x\n".repeat(40_000) },

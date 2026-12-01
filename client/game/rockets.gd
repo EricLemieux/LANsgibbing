@@ -15,9 +15,9 @@ const TRAIL_START := 1.5
 ## Where blasts go off.
 var effects: Effects
 ## Rockets in flight: their node, who fired them, the tick they left
-## `origin` along `dir`, and where they blew up once the server says (null
-## until then).
-var _rockets := {}  # id -> {node, shooter, tick, origin, dir, end}
+## `origin` along `dir` at `speed`, and where they blew up once the server
+## says (null until then).
+var _rockets := {}  # id -> {node, shooter, tick, origin, dir, speed, end}
 
 
 func _ready() -> void:
@@ -37,7 +37,7 @@ func update(render_tick: float) -> void:
 		var now := render_tick
 		if r.shooter == Net.player_id:
 			now += Interpolation.DELAY_TICKS
-		var flown := maxf(now - r.tick, 0.0) * P.ROCKET_SPEED / P.TICK_RATE
+		var flown: float = maxf(now - r.tick, 0.0) * r.speed / P.TICK_RATE
 		if r.end != null and flown >= r.origin.distance_to(r.end):
 			_end_rocket(id)
 			continue
@@ -63,7 +63,7 @@ func clear() -> void:
 		child.queue_free()
 
 
-func _on_rocket_fired(id: int, shooter: int, tick: int, origin: Vector3, dir: Vector3) -> void:
+func _on_rocket_fired(id: int, shooter: int, tick: int, origin: Vector3, dir: Vector3, speed: float) -> void:
 	if Net.map == null:
 		return
 	# A shell pointing where it flies, with a flame at the back.
@@ -86,7 +86,7 @@ func _on_rocket_fired(id: int, shooter: int, tick: int, origin: Vector3, dir: Ve
 	node.add_child(glow)
 	node.add_child(_rocket_trail())
 	add_child(node)
-	_rockets[id] = {"node": node, "shooter": shooter, "tick": tick, "origin": origin, "dir": dir, "end": null}
+	_rockets[id] = {"node": node, "shooter": shooter, "tick": tick, "origin": origin, "dir": dir, "speed": speed, "end": null}
 
 
 func _on_rocket_exploded(id: int, pos: Vector3, _hit: bool) -> void:

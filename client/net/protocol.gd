@@ -54,9 +54,10 @@ const ROADKILL_SPEED := 6.0
 const VEHICLE_RESPAWN_TICKS := 450
 ## A vehicle's colour until someone drives it.
 const VEHICLE_COLOUR := 0x808080
-## Rockets; see protocol.rs. They fly straight at ROCKET_SPEED (m/s), blow
-## up after ROCKET_LIFETIME_TICKS if nothing stops them, and their blast
-## reaches SPLASH_RADIUS (m).
+## Rockets; see protocol.rs. They fly straight at ROCKET_SPEED (m/s; a
+## tank's go at its gun's `rocket_speed`), blow up after
+## ROCKET_LIFETIME_TICKS if nothing stops them, and their blast reaches
+## SPLASH_RADIUS (m).
 const ROCKET_SPEED := 25.0
 const ROCKET_LIFETIME_TICKS := 150
 const SPLASH_RADIUS := 3.5
@@ -130,7 +131,7 @@ const WEAPONS := {
 ## them: a car's body then cabin, a tank's hull then turret, a plane's
 ## fuselage, wings, tailplane and fin. `wheels` are wheel centres at rest.
 ## `gun` is what the driver fires, or null: its weapon, the server ticks
-## between shots, and its muzzles, in the turret's frame if it has a
+## between shots, how fast its rockets fly (m/s), and its muzzles, in the turret's frame if it has a
 ## `turret` (which turns about the vehicle's Y through `pivot` and tips
 ## within `pitch`) and otherwise the vehicle's.
 const VEHICLE_CAR := 1
@@ -153,7 +154,8 @@ const VEHICLES := {
 		],
 		"wheel_radius": 0.35, "ride_height": 0.9,
 		"gun": {
-			"weapon": WEAPON_ROCKET, "fire_interval": 90, "muzzles": [Vector3(0, 0.2, -3.6)],
+			"weapon": WEAPON_ROCKET, "fire_interval": 90, "rocket_speed": ROCKET_SPEED * 2,
+			"muzzles": [Vector3(0, 0.2, -3.6)],
 			"turret": {"pivot": Vector3(0, 0.8, 0.3), "pitch": Vector2(-0.1, 0.5)},
 		},
 	},
@@ -166,7 +168,8 @@ const VEHICLES := {
 		"wheels": [Vector3(0, -0.9, -2.5), Vector3(-1.2, -0.9, 0.5), Vector3(1.2, -0.9, 0.5)],
 		"wheel_radius": 0.3, "ride_height": 1.2,
 		"gun": {
-			"weapon": WEAPON_RIFLE, "fire_interval": 6, "muzzles": [Vector3(-2.5, 0, -1.3), Vector3(2.5, 0, -1.3)],
+			"weapon": WEAPON_RIFLE, "fire_interval": 3, "rocket_speed": 0.0,
+			"muzzles": [Vector3(-2.5, 0, -1.3), Vector3(2.5, 0, -1.3)],
 			"turret": null,
 		},
 	},
@@ -334,13 +337,14 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			msg.vehicle = b.get_u8()
 			msg.pos = _get_vec3(b)
 		ID_ROCKET_FIRED:
-			if n != 32:
+			if n != 36:
 				return {}
 			msg.rocket = b.get_u16()
 			msg.shooter = b.get_u8()
 			msg.tick = b.get_u32()
 			msg.origin = _get_vec3(b)
 			msg.dir = _get_vec3(b)
+			msg.speed = b.get_float()
 		ID_ROCKET_EXPLODED:
 			if n != 16:
 				return {}

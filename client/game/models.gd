@@ -270,26 +270,29 @@ static func _car(root: Node3D, stats: Dictionary, paint: Material) -> void:
 	# A roof over the glass, in the paint.
 	var roof := Vector3(cabin[1].x * 2 + 0.04, 0.08, cabin[1].z * 2 + 0.04)
 	root.add_child(box(cabin[0] + Vector3.UP * cabin[1].y, roof, paint))
-	var lamp := StandardMaterial3D.new()
-	lamp.albedo_color = Color(1.0, 0.95, 0.75)
-	lamp.emission_enabled = true
-	lamp.emission = Color(1.0, 0.9, 0.6)
-	var tail := StandardMaterial3D.new()
-	tail.albedo_color = Color(0.8, 0.05, 0.05)
-	var front: float = body[0].z - body[1].z
-	var back: float = body[0].z + body[1].z
-	for side in [-1.0, 1.0]:
-		var x: float = side * (body[1].x - 0.3)
-		root.add_child(box(Vector3(x, 0.1, front), Vector3(0.3, 0.14, 0.04), lamp))
-		root.add_child(box(Vector3(x, 0.1, back), Vector3(0.3, 0.12, 0.04), tail))
+	_lamps(root, body[1].x - 0.3, 0.1, body[0].z - body[1].z, body[0].z + body[1].z, Vector2(0.3, 0.14))
 	for w in stats.wheels:
 		# Just outside the body's side, so the two don't cut through each other.
 		var at := Vector3(signf(w.x) * (body[1].x + TYRE_GAP + TYRE_WIDTH / 2), w.y, w.z)
 		root.add_child(_wheel(at, stats.wheel_radius, TYRE_WIDTH, _rubber()))
 
 
+## A pair of headlamps on the face at z `front` and of tail lamps on the
+## face at z `back`, each `size` across and high, at ±`x` and height `y`.
+static func _lamps(root: Node3D, x: float, y: float, front: float, back: float, size: Vector2) -> void:
+	var lamp := StandardMaterial3D.new()
+	lamp.albedo_color = Color(1.0, 0.95, 0.75)
+	lamp.emission_enabled = true
+	lamp.emission = Color(1.0, 0.9, 0.6)
+	var tail := StandardMaterial3D.new()
+	tail.albedo_color = Color(0.8, 0.05, 0.05)
+	for side in [-1.0, 1.0]:
+		root.add_child(box(Vector3(side * x, y, front), Vector3(size.x, size.y, 0.04), lamp))
+		root.add_child(box(Vector3(side * x, y, back), Vector3(size.x, size.y, 0.04), tail))
+
+
 ## A tank: a painted hull over two tracks with road wheels on their
-## outsides, and a round turret (inside the square box shots hit) with a
+## outsides, lamps at each end, and a round turret (inside the square box shots hit) with a
 ## barrel reaching out to the gun's muzzle.
 static func _tank(root: Node3D, stats: Dictionary, paint: Material) -> void:
 	var hull: Array = stats.boxes[0]
@@ -309,6 +312,9 @@ static func _tank(root: Node3D, stats: Dictionary, paint: Material) -> void:
 		root.add_child(box(centre, Vector3(TRACK_WIDTH, track_top - ground, half.z * 2), rubber))
 	for w in stats.wheels:
 		root.add_child(_wheel(Vector3(signf(w.x) * (half.x + 0.03), w.y, w.z), stats.wheel_radius - 0.05, 0.06, steel))
+	# On the hull between the tracks, so which way it's going shows from
+	# either end whichever way the turret points.
+	_lamps(root, half.x - TRACK_WIDTH - 0.3, hull[0].y + 0.15, hull[0].z - half.z, hull[0].z + half.z, Vector2(0.4, 0.2))
 	var gun: Dictionary = stats.gun
 	var turret := Node3D.new()
 	turret.name = "Turret"

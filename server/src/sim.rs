@@ -131,7 +131,7 @@ pub enum GameEvent {
     /// A vehicle blew up at `pos`, killing everyone inside.
     VehicleDestroyed { vehicle: u8, pos: Vec3 },
     /// A rocket left `origin` on `tick`; see `Rocket`.
-    RocketFired { rocket: u16, shooter: u8, tick: u32, origin: Vec3, dir: Vec3 },
+    RocketFired { rocket: u16, shooter: u8, tick: u32, origin: Vec3, dir: Vec3, speed: f32 },
     /// A rocket blew up at `pos`. `hit` is true if its blast reached a player
     /// other than whoever fired it.
     RocketExploded { rocket: u16, pos: Vec3, hit: bool },
@@ -201,6 +201,7 @@ struct Launch {
     shooter: u8,
     origin: Vec3,
     dir: Vec3,
+    speed: f32,
     vehicle: Option<usize>,
 }
 
@@ -215,7 +216,7 @@ enum Target {
 }
 
 /// A rocket in flight. On tick t it's at
-/// origin + dir * ROCKET_SPEED * (t - fired) * DT, which is how clients draw it.
+/// origin + dir * speed * (t - fired) * DT, which is how clients draw it.
 struct Rocket {
     id: u16,
     /// Who fired it, or None once they've left. With nobody to blame, anyone
@@ -223,6 +224,8 @@ struct Rocket {
     owner: Option<u8>,
     origin: Vec3,
     dir: Vec3,
+    /// m/s: ROCKET_SPEED from the launcher, faster from a tank.
+    speed: f32,
     fired: u32,
     /// The vehicle it was fired from, which it flies through.
     vehicle: Option<usize>,
@@ -545,7 +548,9 @@ impl World {
             }
             let (shooter, origin, dir) = (id as u8, p.eye(), aim_dir(p.yaw, p.pitch));
             match action.fired {
-                Some(weapon) if weapon.stats().rocket => launches.push(Launch { shooter, origin, dir, vehicle: None }),
+                Some(weapon) if weapon.stats().rocket => {
+                    launches.push(Launch { shooter, origin, dir, speed: ROCKET_SPEED, vehicle: None });
+                }
                 Some(weapon) => {
                     shots.push(Shot { shooter, weapon, origin, dir, view: input.view_time(), vehicle: None });
                 }
@@ -659,7 +664,7 @@ impl World {
             car.ready_tick = self.tick + gun.fire_interval;
             for (origin, dir) in vehicle::muzzles(kind, car.model.body(), car.model.aim()) {
                 if gun.weapon.stats().rocket {
-                    launches.push(Launch { shooter, origin, dir, vehicle: Some(v) });
+                    launches.push(Launch { shooter, origin, dir, speed: gun.rocket_speed, vehicle: Some(v) });
                 } else {
                     shots.push(Shot { shooter, weapon: gun.weapon, origin, dir, view: car.view, vehicle: Some(v) });
                 }
@@ -668,11 +673,11 @@ impl World {
     }
 
     fn launch_rocket(&mut self, launch: Launch) {
-        let Launch { shooter, origin, dir, vehicle } = launch;
+        let Launch { shooter, origin, dir, speed, vehicle } = launch;
         let rocket = self.next_rocket;
         self.next_rocket = rocket.wrapping_add(1);
-        self.rockets.push(Rocket { id: rocket, owner: Some(shooter), origin, dir, fired: self.tick, vehicle });
-        self.events.push(GameEvent::RocketFired { rocket, shooter, tick: self.tick, origin, dir });
+        self.rockets.push(Rocket { id: rocket, owner: Some(shooter), origin, dir, speed, fired: self.tick, vehicle });
+        self.events.push(GameEvent::RocketFired { rocket, shooter, tick: self.tick, origin, dir, speed });
     }
 
     /// Moves every rocket one tick along its path. One that meets a player,
@@ -681,10 +686,10 @@ impl World {
     /// it is. Whoever fired it can't hit themselves directly, nor the vehicle
     /// it was fired from.
     fn step_rockets(&mut self) {
-        let step = ROCKET_SPEED * DT;
         let mut i = 0;
         while i < self.rockets.len() {
             let r = &self.rockets[i];
+            let step = r.speed * DT;
             let age = self.tick.wrapping_sub(r.fired);
             let from = add(r.origin, scale(r.dir, (age - 1) as f32 * step));
             let (t, target) = self.rocket_hit(r.owner, r.vehicle, from, r.dir, step);
@@ -3032,16 +3037,16 @@ vehicle 30 0 0 0 plane
         for i in 0..100 {
             aim(&mut w, 0, seq + i, 0.0, yaw, pitch, BTN_FIRE);
             for e in w.drain_events() {
-                if let GameEvent::RocketFired { shooter, tick, origin, dir, .. } = e {
-                    fired.push((shooter, tick, origin, dir));
+                if let GameEvent::RocketFired { shooter, tick, origin, dir, speed, .. } = e {
+                    fired.push((shooter, tick, origin, dir, speed));
                 }
                 events.push(e);
             }
         }
         assert_eq!(fired.len(), 2, "{fired:?}");
         assert_eq!(fired[1].1 - fired[0].1, 90);
-        let (shooter, _, origin, dir) = fired[0];
-        assert_eq!(shooter, 0);
+        let (shooter, _, origin, dir, speed) = fired[0];
+        assert_eq!((shooter, speed), (0, 2.0 * ROCKET_SPEED));
         // From the end of the barrel, outside the tank, toward player 1.
         assert!(vehicle::distance(VehicleKind::Tank, w.vehicles[0].model.body().pos, w.vehicles[0].model.body().rot, origin) > 0.1);
         assert!(len(sub(dir, scale(to, 1.0 / len(to)))) < 0.01, "{dir:?}");
@@ -3056,13 +3061,13 @@ vehicle 30 0 0 0 plane
         // Straight ahead of the left wing's gun.
         let (mut w, seq) = board(1, [27.5, 0.0, -15.0]);
         let mut shots = Vec::new();
-        for i in 0..7 {
+        for i in 0..4 {
             aim(&mut w, 0, seq + i, 0.0, 0.0, 0.0, BTN_FIRE);
             shots.extend(w.drain_events().into_iter().filter(|e| matches!(e, GameEvent::Shot { .. })).map(|e| (w.tick, e)));
         }
-        // Two volleys six ticks apart, a shot from each wing in each.
+        // Two volleys three ticks apart, a shot from each wing in each.
         assert_eq!(shots.len(), 4, "{shots:?}");
-        assert_eq!((shots[0].0, shots[2].0 - shots[0].0), (shots[1].0, 6));
+        assert_eq!((shots[0].0, shots[2].0 - shots[0].0), (shots[1].0, 3));
         let mut hits = 0;
         for (_, shot) in &shots[..2] {
             let GameEvent::Shot { shooter, weapon, origin, hit, vehicle, .. } = *shot else { unreachable!() };
@@ -3202,7 +3207,15 @@ vehicle 30 0 0 0 plane
         place(&mut w, 1, [0.0, 0.0, -10.0]);
         place(&mut w, 2, [0.0, 0.0, -13.0]);
         w.drain_events();
-        let rocket = || Rocket { id: 7, owner: Some(0), origin: [0.0; 3], dir: [0.0, 0.0, -1.0], fired: 0, vehicle: None };
+        let rocket = || Rocket {
+            id: 7,
+            owner: Some(0),
+            origin: [0.0; 3],
+            dir: [0.0, 0.0, -1.0],
+            speed: ROCKET_SPEED,
+            fired: 0,
+            vehicle: None,
+        };
         // Player 1's nearest point is (0.4, 1, -10.4), sqrt(10.21) m away, so
         // 1 - 3.2 / 3.5 of the damage. Player 2's is as far, but the wall is
         // in the way of it and of their middle.
@@ -3284,7 +3297,8 @@ vehicle 30 0 0 0 plane
         // A blast 1 m beside the car takes 1 - 1 / 3.5 of the damage off it,
         // and nothing off who's inside.
         let beside = add(car(&w).model.body().pos, [2.0, 0.0, 0.0]);
-        w.explode(Rocket { id: 7, owner: Some(1), origin: [0.0; 3], dir: [1.0, 0.0, 0.0], fired: 0, vehicle: None }, beside, None);
+        let rocket = Rocket { id: 7, owner: Some(1), origin: [0.0; 3], dir: [1.0, 0.0, 0.0], speed: ROCKET_SPEED, fired: 0, vehicle: None };
+        w.explode(rocket, beside, None);
         assert_eq!(w.drain_events(), [GameEvent::RocketExploded { rocket: 7, pos: beside, hit: false }]);
         assert_eq!(car(&w).health, 500 - 357);
         assert_eq!(w.player(0).unwrap().health, MAX_HEALTH);

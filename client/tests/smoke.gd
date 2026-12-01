@@ -77,7 +77,7 @@ func _fake_events() -> void:
 	Net.shot_fired.emit(me, here, here + Vector3(0, 0, 5), other, true, P.WEAPON_SNIPER, -1)
 	# Ours and someone else's, both blowing up a few metres out.
 	for shooter in [me, other]:
-		Net.rocket_fired.emit(0xfff0 + shooter, shooter, _tick, here, Vector3.FORWARD)
+		Net.rocket_fired.emit(0xfff0 + shooter, shooter, _tick, here, Vector3.FORWARD, P.ROCKET_SPEED)
 		Net.rocket_exploded.emit(0xfff0 + shooter, here + Vector3.FORWARD * 3, false)
 	Net.vehicle_destroyed.emit(car.id, car.pos)
 	# The map's first barrel, or one that isn't on the map.
