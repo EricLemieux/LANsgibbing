@@ -602,59 +602,6 @@ fn admin_starts_a_new_round_on_another_map() {
     b.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::MapData { name, .. } if name == "duel")));
 }
 
-/// Connects, says Hello, and returns the server's first reply.
-fn hello_reply(addr: SocketAddr, name: &str) -> ServerMsg {
-    let mut c = Client::connect(addr);
-    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour: None, bot: false });
-    c.wait_until(|c| !c.inbox.is_empty());
-    c.inbox.remove(0)
-}
-
-#[test]
-fn bans_block_names_and_survive_restart() {
-    let db = TempDb::new("bans");
-    let (addr, http_addr) = start(OPEN_MAP, 20, Some(&db.0), true);
-    let web = http_addr.unwrap();
-    let mut a = Client::connect(addr);
-    let a_id = a.hello("ada");
-    wait_for_page(web, "/live", |b| b.contains("ada"));
-
-    let htmx = [("HX-Request", "true"), ("HX-Prompt", "griefing")];
-    let (_, flash) = http_with(web, "POST", &format!("/ban/{a_id}"), &htmx, "");
-    // Loopback addresses are never banned, so only the name is.
-    assert!(flash.contains("Banned ada."), "{flash}");
-    a.wait_until(|c| c.disconnected);
-    assert!(a.inbox.contains(&ServerMsg::Reject(RejectReason::Banned)), "{:?}", a.inbox);
-    assert_eq!(hello_reply(addr, "ADA"), ServerMsg::Reject(RejectReason::Banned));
-
-    // Ban a name that isn't playing, from the form.
-    let form = [("HX-Request", "true"), ("Content-Type", "application/x-www-form-urlencoded")];
-    let (_, flash) = http_with(web, "POST", "/bans", &form, "name=carl&reason=spam+%3Cscript%3E");
-    assert!(flash.contains("Banned carl."), "{flash}");
-    let (_, flash) = http_with(web, "POST", "/bans", &form, "name=+&reason=");
-    assert!(flash.contains("isn&#39;t a valid"), "{flash}");
-    let page = http(web, "GET", "/bans", false).1;
-    assert!(page.contains("griefing") && page.contains("spam &lt;script&gt;"), "{page}");
-
-    let (_, flash) = http(web, "POST", "/unban/ada", true);
-    assert!(flash.contains("Unbanned ada."), "{flash}");
-    assert!(matches!(hello_reply(addr, "ada"), ServerMsg::Welcome { .. }));
-
-    // A new server on the same database still bans carl, and not ada. The
-    // persist thread writes bans in the background, so wait for it.
-    let conn = rusqlite::Connection::open(&db.0).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while conn.query_row("SELECT group_concat(name) FROM bans", [], |r| r.get::<_, Option<String>>(0)).unwrap()
-        != Some("carl".into())
-    {
-        assert!(Instant::now() < deadline, "bans never settled");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let (addr2, _) = start(OPEN_MAP, 20, Some(&db.0), false);
-    assert_eq!(hello_reply(addr2, "Carl"), ServerMsg::Reject(RejectReason::Banned));
-    assert!(matches!(hello_reply(addr2, "ada"), ServerMsg::Welcome { .. }));
-}
-
 #[test]
 fn flooding_client_is_disconnected() {
     let addr = start_server();

@@ -26,7 +26,7 @@ Rust only, from `server/`:
 ```
 cargo test                              # unit + integration
 cargo test --lib sim                    # one module's unit tests
-cargo test --test net bans              # integration tests matching "bans"
+cargo test --test net admin             # integration tests matching "admin"
 cargo test --lib -- rating persist      # several filters go after --
 cargo clippy --all-targets              # kept warning-free
 cargo test --release --lib bot::tests::ladder -- --ignored --nocapture   # skill-vs-skill table for tuning bots
@@ -49,7 +49,7 @@ The project tracks the latest stable Rust, locally (rustup `stable`) and in `rel
 **Vehicles are not mirrored.** `server/src/vehicle.rs` (the `Vehicle` trait, `Car` physics) runs only on the server; clients interpolate vehicles from snapshots and don't predict a player inside one. Only the shapes (`VehicleStats` in protocol.rs ↔ `VEHICLES` in protocol.gd) and `vehicle::distance` ↔ `P.vehicle_distance` are shared. Prediction skips its error check for any input where either side had the player in a vehicle, so getting in and out (decided by the server, like pickups) doesn't count as a misprediction. Rockets aren't mirrored or in snapshots either: `RocketFired` carries the launch tick, origin and direction, and `client/game/rockets.gd` draws each one along that straight line until it reaches where `RocketExploded` put it.
 
 **Server layers** (each owns the next, nothing else touches them):
-- `server.rs`: ENet host and the fixed 30 Hz tick loop. Owns `Game`, connections, rate limits, bans, and the links to the persist and admin threads. Single-threaded and synchronous.
+- `server.rs`: ENet host and the fixed 30 Hz tick loop. Owns `Game`, connections, rate limits, and the links to the persist and admin threads. Single-threaded and synchronous.
 - `game.rs` + `mode.rs`: rounds, intermission, scores; `GameMode` trait (only `Deathmatch` so far). A mode also carries the `WeaponRules` (weapons in play, spawn weapon) that `--weapons`/`--spawn-weapon` set. `Game::new_round` swaps in another map and weapons and starts a round at once, unscored.
 - `sim.rs`: `World`: players, input queues, movement, hitscan with lag compensation (pose history of `MAX_REWIND_TICKS`, players and vehicles), rockets (flight, direct hits, splash; not lag compensated), respawns, weapon spawners and pickups, health packs, and what all vehicles share: seats, interact (pick up / get in / get out), crash damage, roadkills, explosions and respawns. `vehicle.rs` owns the per-kind physics behind `trait Vehicle`; a new kind is a new implementation plus a `VehicleKind` and its stats. Weapon stats live in `protocol.rs` (`Weapon::stats`) and `protocol.gd` (`WEAPONS`). Knows nothing about the network. Hitboxes (yaw-rotated body box + head sphere, `ray_hitboxes`) are separate from the axis-aligned movement collision box (`PLAYER_HALF_WIDTH`/`PLAYER_HEIGHT`); `client/game/models.gd` `player()` draws the same shapes, except that the bottom of the body box is two legs that swing as the player walks (client only, never hit separately).
 - `persist.rs`: SQLite on its own thread. The tick loop sends `Job`s and polls `Reply`s, never blocking. Migrations are an append-only `MIGRATIONS` array tracked by `user_version`.
@@ -70,7 +70,7 @@ The project tracks the latest stable Rust, locally (rustup `stable`) and in `rel
 - The server disables ENet's packet throttle deceleration on connect; the default throttle drops unreliable inputs on RTT jitter, even on loopback.
 - `client/game/main.gd` is indented with spaces; the other `.gd` files use tabs.
 - In GDScript, don't use `:=` on the result of an untyped function (e.g. `_get_str`); Godot can't infer the type.
-- Integration tests (`server/tests/net.rs`) start real servers on `127.0.0.1:0` and drive them with rusty_enet clients and a raw HTTP helper. Bans never record loopback IPs, so tests only exercise name bans.
+- Integration tests (`server/tests/net.rs`) start real servers on `127.0.0.1:0` and drive them with rusty_enet clients and a raw HTTP helper.
 - The default server run creates `data/lansgibbing.db` (gitignored); use `--no-db` for throwaway runs.
 - The server binary defaults to `--lobby 8`, so anything that runs it with Godot test bots as players (every e2e server, `just demo`) passes `--lobby 0`, or AI bots join and shoot them. `Server::bind` starts with no bots, so integration tests opt in with `set_bots`.
 - Names ending in `(bot)` (ASCII case-insensitive) are for AI bots only; the server rejects a person's Hello with one, and a bot's without.

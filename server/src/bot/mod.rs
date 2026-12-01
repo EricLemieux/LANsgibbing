@@ -129,8 +129,8 @@ pub fn run(socket: UdpSocket, server: SocketAddr, stop: &AtomicBool, navs: &NavC
     for _ in 0..NAME_TRIES {
         let name = format!("{} {BOT_SUFFIX}", NAMES[rng.range(0, NAMES.len() as u32 - 1) as usize]);
         match play(&mut host, server, &name, colour, stop, navs, &mut rng)? {
-            // Someone has the name, or an admin banned it: try another.
-            Some(RejectReason::NameTaken | RejectReason::Banned) => continue,
+            // Someone has the name: try another.
+            Some(RejectReason::NameTaken) => continue,
             Some(reason) => return Err(format!("{name}: the server said {reason:?}")),
             None => return Ok(()),
         }

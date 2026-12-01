@@ -270,7 +270,6 @@ pub enum RejectReason {
     /// Someone in the game already has this name (case-insensitively).
     NameTaken = 5,
     Kicked = 6,
-    Banned = 7,
 }
 
 impl RejectReason {
@@ -282,7 +281,6 @@ impl RejectReason {
             4 => Self::ProtocolError,
             5 => Self::NameTaken,
             6 => Self::Kicked,
-            7 => Self::Banned,
             _ => return None,
         })
     }

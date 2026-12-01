@@ -615,13 +615,9 @@ own parse of the map.
 over `MAX_NAME_BYTES`, a space at either end, control characters, or
 against the rule for bots' names in Bots), 4 protocol error, 5 name taken
 (someone in the game has the same name, ignoring ASCII case), 6 kicked by
-an admin, 7 banned. The server disconnects the peer right
-after sending it. `Kicked`, `Banned` (an admin banned a connected player)
-and `ProtocolError` (flooding) can also arrive after `Welcome`; the server
-then sends `PlayerLeft` for that player to everyone else.
-
-A ban matches a name, ignoring ASCII case, and optionally an IP address.
-The server checks bans on `Hello`.
+an admin. The server disconnects the peer right after sending it.
+`Kicked` and `ProtocolError` (flooding) can also arrive after `Welcome`;
+the server then sends `PlayerLeft` for that player to everyone else.
 
 `Scoreboard.rating` is the player's rating for the current mode, rounded.
 It's 0 while the server is still looking it up, or when the server runs

@@ -13,7 +13,7 @@ use crate::admin::{self, Action, Command};
 use crate::bot::{self, NavCache};
 use crate::game::{Game, MatchEvent, Phase};
 use crate::map::{fnv1a, Map};
-use crate::persist::{unix_now, Ban, Job, Persist, Reply, RoundPlayer, RoundRecord};
+use crate::persist::{unix_now, Job, Persist, Reply, RoundPlayer, RoundRecord};
 use crate::protocol::{
     is_bot_name, valid_name, ClientMsg, RejectReason, DEFAULT_COLOURS, ScoreEntry, ServerMsg, Weapon, CHANNEL_COUNT,
     CH_UNRELIABLE, HELLO_TIMEOUT_MS, MAX_CLIENT_PACKET, MAX_PLAYERS, PHASE_INTERMISSION, PHASE_PLAYING,
@@ -112,8 +112,6 @@ pub struct Server {
     game: Game,
     conns: HashMap<PeerID, Conn>,
     limits: HashMap<PeerID, RateLimit>,
-    /// Loaded from the database at startup; changes are written back.
-    bans: Vec<Ban>,
     /// Built once per map, for joining players.
     map_data: ServerMsg,
     /// None runs without a database: no ratings, nothing saved.
@@ -138,7 +136,7 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn bind(addr: &str, game: Game, mut persist: Option<Persist>) -> io::Result<Self> {
+    pub fn bind(addr: &str, game: Game, persist: Option<Persist>) -> io::Result<Self> {
         let socket = UdpSocket::bind(addr)?;
         let host = Host::new(
             socket,
@@ -149,14 +147,12 @@ impl Server {
             },
         )
         .map_err(|e| io::Error::other(format!("enet host: {e:?}")))?;
-        let bans = persist.as_mut().map(Persist::take_bans).unwrap_or_default();
         Ok(Self {
             host,
             map_data: map_data(&game),
             game,
             conns: HashMap::new(),
             limits: HashMap::new(),
-            bans,
             persist,
             ratings: HashMap::new(),
             colours: HashMap::new(),
@@ -269,11 +265,6 @@ impl Server {
         if !valid_name(&name) || is_bot_name(&name) != bot {
             return self.reject(peer, RejectReason::BadName);
         }
-        let ip = self.peer_ip(peer);
-        if let Some(ban) = self.bans.iter().find(|b| b.matches(&name, ip.as_deref())) {
-            eprintln!("peer {} is banned (ban on {:?})", peer.0, ban.name);
-            return self.reject(peer, RejectReason::Banned);
-        }
         // Names are identities in the database, so they must be unique in game.
         if self.game.world.players().any(|(_, p)| p.name.eq_ignore_ascii_case(&name)) {
             return self.reject(peer, RejectReason::NameTaken);
@@ -361,13 +352,6 @@ impl Server {
             }
             _ => {}
         }
-    }
-
-    /// The peer's IP address as text, or None for loopback, where every
-    /// local client shares one address and banning it would ban them all.
-    fn peer_ip(&self, peer: PeerID) -> Option<String> {
-        let addr = self.host.peer(peer).address()?;
-        (!addr.ip().is_loopback()).then(|| addr.ip().to_string())
     }
 
     fn reject(&mut self, peer: PeerID, reason: RejectReason) {
@@ -551,9 +535,6 @@ impl Server {
         while let Some(Command { action, reply }) = self.admin.as_ref().and_then(|a| a.try_recv()) {
             let result = match action {
                 Action::Kick(player_id) => self.kick(player_id, RejectReason::Kicked).map(|name| format!("Kicked {name}.")),
-                Action::Ban { player_id, reason } => self.ban_player(player_id, reason),
-                Action::BanName { name, reason } => self.ban_name(name, reason),
-                Action::Unban { name } => self.unban(&name),
                 Action::EndRound => {
                     if self.game.phase() == Phase::Playing {
                         self.game.end_round();
@@ -609,56 +590,6 @@ impl Server {
         Ok(name)
     }
 
-    /// Bans a connected player's name, and their IP address unless it's
-    /// loopback, then disconnects everyone the ban matches.
-    fn ban_player(&mut self, player_id: u8, reason: String) -> Result<String, String> {
-        let Some(name) = self.game.world.player(player_id).map(|p| p.name.clone()) else {
-            return Err(format!("No player {player_id}."));
-        };
-        let ip = self.joined().find(|&(_, id)| id == player_id).and_then(|(peer, _)| self.peer_ip(peer));
-        let also = ip.as_ref().map_or(String::new(), |ip| format!(" and {ip}"));
-        self.add_ban(Ban { name: name.clone(), ip, reason, created_at: unix_now() });
-        Ok(format!("Banned {name}{also}."))
-    }
-
-    fn ban_name(&mut self, name: String, reason: String) -> Result<String, String> {
-        if !valid_name(&name) {
-            return Err("That isn't a valid player name.".into());
-        }
-        self.add_ban(Ban { name: name.clone(), ip: None, reason, created_at: unix_now() });
-        Ok(format!("Banned {name}."))
-    }
-
-    fn add_ban(&mut self, ban: Ban) {
-        self.bans.retain(|b| !b.name.eq_ignore_ascii_case(&ban.name));
-        let matched: Vec<u8> = self
-            .joined()
-            .filter(|&(peer, id)| {
-                let name = self.game.world.player(id).map_or("", |p| p.name.as_str());
-                ban.matches(name, self.peer_ip(peer).as_deref())
-            })
-            .map(|(_, id)| id)
-            .collect();
-        if let Some(persist) = &self.persist {
-            persist.send(Job::Ban(ban.clone()));
-        }
-        self.bans.push(ban);
-        for id in matched {
-            let _ = self.kick(id, RejectReason::Banned);
-        }
-    }
-
-    fn unban(&mut self, name: &str) -> Result<String, String> {
-        let Some(i) = self.bans.iter().position(|b| b.name.eq_ignore_ascii_case(name)) else {
-            return Err(format!("{name} isn't banned."));
-        };
-        let ban = self.bans.remove(i);
-        if let Some(persist) = &self.persist {
-            persist.send(Job::Unban { name: ban.name.clone() });
-        }
-        Ok(format!("Unbanned {}.", ban.name))
-    }
-
     fn publish_admin_status(&self) {
         let Some(admin) = &self.admin else { return };
         let name_of = |id: u8| self.game.world.player(id).map(|p| p.name.clone());
@@ -697,7 +628,6 @@ impl Server {
             secs_left: self.game.phase_ends_at().saturating_sub(tick) / TICK_RATE as u32,
             score_limit: self.game.score_limit(),
             players,
-            bans: self.bans.clone(),
         });
     }
 

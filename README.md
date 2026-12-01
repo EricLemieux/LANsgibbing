@@ -279,9 +279,8 @@ The server runs a small web admin (axum, with htmx bundled into the binary) at
   every connected player with score, rating, ping and address (or, for a
   bot, its skill). Its buttons kick
   a player (their client shows "an admin kicked you") or end the round now,
-  scored as if the time limit had run out, so it counts for ratings. **Ban**
-  bans the player's name and IP address (the IP only if it isn't loopback,
-  since every local client shares that one) and disconnects them.
+  scored as if the time limit had run out, so it counts for ratings. There
+  are no bans: the game is meant for people who trust each other.
 
   Under the players, a form starts a new round at once on a map from
   `--maps` (default `maps/`) with the checked weapons. The form opens on
@@ -291,8 +290,6 @@ The server runs a small web admin (axum, with htmx bundled into the binary) at
   `--spawn-weapon` if it's still checked, or else the first checked weapon.
   The map list is read when the page loads, so a new `.map` file shows up
   on reload.
-- **Bans** lists bans, unbans, and bans names that aren't online. Bans are
-  stored in the database; with `--no-db` they last until the server restarts.
 - **Leaderboard**, **Rounds** and the round and player pages read the database.
   They open their own read-only connections and never touch the game loop.
 
@@ -316,7 +313,6 @@ POST waits for that, so the page you see afterwards already reflects the kick.
 - **Rate limiting.** Each connection may send a burst of 60 packets, refilled
   at 60 a second (twice the input rate). Extra packets are dropped, and a
   client that keeps sending at 4x the input rate or more is disconnected.
-- **Bans** by name and IP, from the admin (see above).
 - **No delta snapshots.** A full 16-player snapshot is 506 bytes. That's
   about 1.9 Mbit/s for the whole server at 30 Hz, nothing on a LAN, so
   snapshots stay full and simple.

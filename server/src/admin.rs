@@ -30,7 +30,6 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use tokio::sync::{oneshot, watch};
 
 use crate::map::{valid_map_name, Map};
-use crate::persist::Ban;
 use crate::protocol::Weapon;
 
 const HTMX: &[u8] = include_bytes!("../admin/htmx.min.js");
@@ -49,7 +48,6 @@ pub struct Status {
     pub secs_left: u32,
     pub score_limit: i16,
     pub players: Vec<PlayerStatus>,
-    pub bans: Vec<Ban>,
 }
 
 #[derive(Debug, Clone)]
@@ -73,10 +71,6 @@ pub struct PlayerStatus {
 #[derive(Debug)]
 pub enum Action {
     Kick(u8),
-    /// Bans a connected player's name, and their IP unless it's loopback.
-    Ban { player_id: u8, reason: String },
-    BanName { name: String, reason: String },
-    Unban { name: String },
     EndRound,
     /// Starts a new round now on `map`, with `weapons` (at least one) in play.
     NewRound { map: Arc<Map>, weapons: Vec<Weapon> },
@@ -145,9 +139,6 @@ fn router(state: Shared) -> Router {
         .route("/kick/{id}", post(kick))
         .route("/end-round", post(end_round))
         .route("/new-round", post(new_round))
-        .route("/ban/{id}", post(ban))
-        .route("/bans", get(bans).post(ban_name))
-        .route("/unban/{name}", post(unban))
         .route("/leaderboard", get(leaderboard))
         .route("/matches", get(matches))
         .route("/matches/{id}", get(match_detail))
@@ -222,15 +213,13 @@ fn live_html(s: &AppState) -> String {
         };
         let _ = write!(
             h,
-            r##"<tr><td>{}</td><td>{name}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{rating}</td><td class=n>{} ms</td><td>{}</td><td>{state}</td><td class="actions"><button class="danger" hx-post="/kick/{}" hx-target="#flash" hx-confirm="Kick {}?">Kick</button> <button class="danger" hx-post="/ban/{}" hx-target="#flash" hx-prompt="Ban {}? Reason (optional):">Ban</button></td></tr>"##,
+            r##"<tr><td>{}</td><td>{name}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{rating}</td><td class=n>{} ms</td><td>{}</td><td>{state}</td><td class="actions"><button class="danger" hx-post="/kick/{}" hx-target="#flash" hx-confirm="Kick {}?">Kick</button></td></tr>"##,
             p.id,
             p.score,
             p.kills,
             p.deaths,
             p.ping_ms,
             esc(&addr),
-            p.id,
-            esc(&p.name),
             p.id,
             esc(&p.name),
         );
@@ -321,70 +310,6 @@ async fn new_round(State(s): State<Shared>, headers: HeaderMap, Form(form): Form
         Ok(Err(e)) => flash("error", &format!("Can't load {name}.map: {e}")),
         Err(e) => flash("error", &e.to_string()),
     }
-}
-
-async fn ban(State(s): State<Shared>, headers: HeaderMap, Path(id): Path<u8>) -> Response {
-    // hx-prompt sends the typed reason in this header. A cancelled prompt
-    // sends no request at all.
-    let reason = headers.get("hx-prompt").map_or(String::new(), |v| String::from_utf8_lossy(v.as_bytes()).trim().into());
-    command(&s, &headers, Action::Ban { player_id: id, reason }).await
-}
-
-async fn ban_name(State(s): State<Shared>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
-    let field = |k: &str| form.get(k).map_or(String::new(), |v| v.trim().to_string());
-    command(&s, &headers, Action::BanName { name: field("name"), reason: field("reason") }).await
-}
-
-async fn unban(State(s): State<Shared>, headers: HeaderMap, Path(name): Path<String>) -> Response {
-    command(&s, &headers, Action::Unban { name }).await
-}
-
-/// The Bans page, or with `?list` just the table, for refreshes.
-async fn bans(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Html<String> {
-    if q.contains_key("list") {
-        return Html(bans_html(&s));
-    }
-    let note = if s.db.is_some() {
-        "Bans are saved in the database."
-    } else {
-        "The server has no database, so these bans last until it restarts."
-    };
-    let body = format!(
-        r##"<h1>Bans</h1>
-<p class="muted">A ban blocks the name (ignoring case) and, if listed, every player from that IP address. {note}</p>
-<form class="ban-form" hx-post="/bans" hx-target="#flash" hx-on::after-request="if (event.detail.successful) this.reset()">
-<input name="name" placeholder="Player name" maxlength="16" required>
-<input name="reason" placeholder="Reason (optional)" maxlength="200">
-<button class="danger">Ban name</button>
-</form>
-<div id="flash" aria-live="polite"></div>
-<div id="bans" hx-get="/bans?list" hx-trigger="refresh from:body">{}</div>"##,
-        bans_html(&s)
-    );
-    page("Bans", &body)
-}
-
-fn bans_html(s: &AppState) -> String {
-    let bans = s.status.borrow().bans.clone();
-    if bans.is_empty() {
-        return "<p class=\"muted\">No one is banned.</p>".into();
-    }
-    let mut h = String::from(
-        "<table><thead><tr><th>Name</th><th>IP address</th><th>Reason</th><th>Since</th><th></th></tr></thead><tbody>",
-    );
-    for b in bans.iter().rev() {
-        let _ = write!(
-            h,
-            r##"<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><button hx-post="/unban/{}" hx-target="#flash">Unban</button></td></tr>"##,
-            esc(&b.name),
-            b.ip.as_deref().map_or("-".into(), esc),
-            esc(&b.reason),
-            time_html(b.created_at),
-            url_part(&b.name),
-        );
-    }
-    h.push_str("</tbody></table>");
-    h
 }
 
 /// Hands an action to the game loop and waits for it to be applied. The reply
@@ -759,7 +684,7 @@ fn page(title: &str, body: &str) -> Html<String> {
 <script src="/htmx.min.js"></script>
 </head>
 <body>
-<nav><b>LANsgibbing</b> <a href="/">Live</a> <a href="/leaderboard">Leaderboard</a> <a href="/matches">Rounds</a> <a href="/bans">Bans</a> <span class="muted version">{version}</span></nav>
+<nav><b>LANsgibbing</b> <a href="/">Live</a> <a href="/leaderboard">Leaderboard</a> <a href="/matches">Rounds</a> <span class="muted version">{version}</span></nav>
 <main>
 {body}
 </main>
@@ -806,7 +731,6 @@ button.danger { color: var(--danger); }
 .version { margin-left: auto; font-size: .85em; }
 .swatch { display: inline-block; width: .8em; height: .8em; margin-right: .4em; border-radius: 2px;
           border: 1px solid var(--line); vertical-align: -.05em; }
-.ban-form { display: flex; flex-wrap: wrap; gap: .5em; margin: 1em 0; }
 .round-form { display: flex; flex-wrap: wrap; align-items: center; gap: .6em 1.4em; margin: 1.5em 0 .6em;
               padding-top: 1em; border-top: 1px solid var(--line); }
 .round-form label, .weapons { white-space: nowrap; }
