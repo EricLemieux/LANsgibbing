@@ -33,7 +33,8 @@ const STRIDE := 1.8
 const LEG_SWING := 0.6
 ## How fast the swing grows or settles, per second.
 const LEG_EASE := 10.0
-## A map box with no colour of its own: the dark squares of its checker.
+## A map box with no colour of its own is a checker of this and a lighter
+## brown.
 const BOX_COLOUR := Color(0.55, 0.45, 0.35)
 
 
@@ -264,12 +265,14 @@ static func health_pack() -> Node3D:
 	return node
 
 
-## A map box's checker in `colour` and a lighter shade of it, or the
-## default brown if `colour` is transparent (a box with none of its own).
+## A map box's material: solid `colour`, or the default brown checker if
+## `colour` is transparent (a box with none of its own).
 static func box_material(colour: Color) -> StandardMaterial3D:
 	if colour.a == 0:
 		return checker(BOX_COLOUR, Color(0.65, 0.55, 0.42))
-	return checker(colour, colour.lightened(0.12))
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = colour
+	return mat
 
 
 ## World-space triplanar checker with 1 m squares, so scale reads the same

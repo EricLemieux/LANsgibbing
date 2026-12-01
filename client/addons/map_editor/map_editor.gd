@@ -5,7 +5,8 @@ extends VBoxContainer
 ## and vehicle spawners where the view is looking. The view (map_view.gd) selects,
 ## moves, turns and resizes them. The panel on the right edits the numbers a
 ## map file keeps, and blocks' colours, picked freely or from the map's
-## palette (kept on the scene root, see PALETTE). Saving a map scene writes maps/NAME.map with
+## palette (kept on the scene root, see PALETTE). Changing a palette colour
+## changes the blocks that have it too. Saving a map scene writes maps/NAME.map with
 ## tools/map_export.gd. For anything else, the 3D tab edits the same scene
 ## and selection.
 
@@ -468,17 +469,19 @@ func _colour_rows() -> void:
 		for child in swatches.get_children():
 			swatches.remove_child(child)
 			child.queue_free()
-		for p in palette:
-			swatches.add_child(_swatch(p, c.a > 0 and p.to_html(false) == c.to_html(false)))
+		for i in palette.size():
+			var p := palette[i]
+			swatches.add_child(_swatch(p, i, c.a > 0 and p.to_html(false) == c.to_html(false)))
 		empty.visible = palette.is_empty())
 
 
-## A palette colour's button. `current` outlines it: the block has it.
-func _swatch(c: Color, current: bool) -> Button:
+## The button for palette colour `index`, `c`. `current` outlines it: the
+## block has it.
+func _swatch(c: Color, index: int, current: bool) -> Button:
 	var b := Button.new()
 	b.focus_mode = FOCUS_NONE
 	b.custom_minimum_size = Vector2.ONE * 24 * EditorInterface.get_editor_scale()
-	b.tooltip_text = "%s\nClick to colour the selected blocks. Right-click to take it out of the palette." % c.to_html(false)
+	b.tooltip_text = "%s\nClick to colour the selected blocks. Right-click to change it or take it out of the palette." % c.to_html(false)
 	for state in ["normal", "hover", "pressed"]:
 		var style := StyleBoxFlat.new()
 		style.bg_color = c
@@ -490,8 +493,73 @@ func _swatch(c: Color, current: bool) -> Button:
 	b.pressed.connect(_set_colour.bind(c))
 	b.gui_input.connect(func(e: InputEvent) -> void:
 		if e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_RIGHT and e.pressed:
-			_remove_from_palette(c))
+			_swatch_menu(b, index))
 	return b
+
+
+func _swatch_menu(swatch: Button, index: int) -> void:
+	var menu := PopupMenu.new()
+	menu.add_icon_item(get_theme_icon("ColorPick", "EditorIcons"), "Change colour", 0)
+	menu.add_icon_item(get_theme_icon("Remove", "EditorIcons"), "Take out of the palette", 1)
+	menu.id_pressed.connect(func(id: int) -> void:
+		if id == 0:
+			# Once the menu has closed, or closing it takes the picker too.
+			_edit_palette_colour.call_deferred(swatch, index)
+		else:
+			_remove_from_palette(index))
+	menu.popup_hide.connect(menu.queue_free)
+	add_child(menu)
+	menu.position = Vector2i(swatch.get_screen_position() + Vector2(0, swatch.size.y))
+	menu.popup()
+
+
+## Opens a picker for palette colour `index` under `anchor`. Every block in
+## the map that had the colour when it opened follows it as it changes.
+func _edit_palette_colour(anchor: Control, index: int) -> void:
+	var old: Color = _palette()[index]
+	var boxes := _boxes_coloured(old)
+	var popup := PopupPanel.new()
+	var picker := ColorPicker.new()
+	picker.edit_alpha = false
+	picker.presets_visible = false
+	picker.color = old
+	picker.color_changed.connect(func(c: Color) -> void: _change_palette_colour(index, c, boxes))
+	popup.add_child(picker)
+	popup.popup_hide.connect(popup.queue_free)
+	add_child(popup)
+	popup.position = Vector2i(anchor.get_screen_position() + Vector2(0, anchor.size.y))
+	popup.popup()
+
+
+## Sets palette colour `index` to `c`, and `boxes` to it with it. Changes in
+## a row, as while dragging in the picker, undo as one.
+func _change_palette_colour(index: int, c: Color, boxes: Array[Node3D]) -> void:
+	var palette := _palette()
+	if index >= palette.size():
+		return
+	palette[index] = c
+	undo.create_action("Change a palette colour", UndoRedo.MERGE_ENDS)
+	undo.add_do_method(_root, "set_meta", PALETTE, palette)
+	undo.add_undo_method(_root, "set_meta", PALETTE, _palette())
+	for node in boxes:
+		# Deleted since the picker opened.
+		if is_instance_valid(node) and node.is_inside_tree():
+			_colour_block(node, c)
+	undo.commit_action()
+
+
+## Every block in the map whose colour is `c`.
+func _boxes_coloured(c: Color) -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	var stack: Array[Node] = [_root]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		if MapExport.kind_of(node) == MapExport.Kind.BOX:
+			var own := MapExport.box_colour(node)
+			if own.a > 0 and own.to_html(false) == c.to_html(false):
+				out.append(node)
+		stack.append_array(node.get_children())
+	return out
 
 
 ## Gives every selected block a material of colour `c`, or none if `c` is
@@ -502,16 +570,21 @@ func _set_colour(c: Color, merge := UndoRedo.MERGE_DISABLE) -> void:
 		return
 	undo.create_action("Colour %s" % boxes[0].name if boxes.size() == 1 else "Colour %d blocks" % boxes.size(), merge)
 	for node in boxes:
-		var property := "material" if node is CSGBox3D else "material_override"
-		# A new material each time: blocks never share one, so changing one
-		# block's colour, here or in the inspector, leaves the others alone.
-		var mat: StandardMaterial3D = null
-		if c.a > 0:
-			mat = StandardMaterial3D.new()
-			mat.albedo_color = c
-		undo.add_do_property(node, property, mat)
-		undo.add_undo_property(node, property, node.get(property))
+		_colour_block(node, c)
 	undo.commit_action()
+
+
+## Adds colouring `node` `c` (none if transparent) to the open undo action.
+func _colour_block(node: Node3D, c: Color) -> void:
+	var property := "material" if node is CSGBox3D else "material_override"
+	# A new material each time: blocks never share one, so changing one
+	# block's colour, here or in the inspector, leaves the others alone.
+	var mat: StandardMaterial3D = null
+	if c.a > 0:
+		mat = StandardMaterial3D.new()
+		mat.albedo_color = c
+	undo.add_do_property(node, property, mat)
+	undo.add_undo_property(node, property, node.get(property))
 
 
 ## A copy of the palette, to change and hand to _set_palette.
@@ -529,11 +602,11 @@ func _add_to_palette(c: Color) -> void:
 	_set_palette(palette, "Add %s to the palette" % c.to_html(false))
 
 
-func _remove_from_palette(c: Color) -> void:
+func _remove_from_palette(index: int) -> void:
 	var palette := _palette()
-	var i := palette.find(c)
-	if i >= 0:
-		palette.remove_at(i)
+	if index < palette.size():
+		var c := palette[index]
+		palette.remove_at(index)
 		_set_palette(palette, "Remove %s from the palette" % c.to_html(false))
 
 
