@@ -183,7 +183,8 @@ box with a `StandardMaterial3D` gets its albedo colour.
 
 Movement collides the player's collision box with map boxes. The collision
 box is axis-aligned and doesn't turn: `pos ± PLAYER_HALF_WIDTH` on X and Z, and
-`pos.y .. pos.y + PLAYER_HEIGHT` on Y. Players don't collide with each
+`pos.y .. pos.y + h` on Y, where `h` is `PLAYER_HEIGHT` standing and
+`PLAYER_HEIGHT - CROUCH_DROP` crouched. Players don't collide with each
 other. `EPS = 1e-4`.
 
 `sweep(axis, delta)` moves along one axis and stops at the nearest box in
@@ -203,6 +204,9 @@ the way. Sweeping one axis at a time can't tunnel through thin boxes.
   the region holds the positions `p` with `mid - r < n·p < mid + r`, where
   `mid = n·centre - n.y · PLAYER_HEIGHT / 2` and
   `r = Σ half_i |n·axis_i| + PLAYER_HALF_WIDTH (|n.x| + |n.z|) + PLAYER_HEIGHT / 2 · |n.y|`.
+  That's the region for a standing player. For a crouched one each pair
+  `(lo, hi)` becomes `(lo + CROUCH_DROP · max(n.y, 0), hi - CROUCH_DROP · max(-n.y, 0))`,
+  computed that way on both sides (for a standing player it adds exactly 0).
   The box is in the way if the sweep's path, extended, enters the region
   shrunk by `EPS` on every face from outside it. Faces it runs parallel to
   (`|n·dir| < 1e-6`) must hold `pos` by more than `EPS`. The stop is where
@@ -241,6 +245,14 @@ sweep:
 a box stopped it, and the player is then `on_ground`, that's where they
 land.
 
+`fits(pos)` is true when `pos.y >= 0`, `pos` is inside the bounds as
+clamped, and the player overlaps no axis-aligned box (on all three axes, by
+more than `EPS`) and no rotated box (`pos` inside the region by more than
+`EPS` on every face).
+
+Every one of these uses the collision box the player has: `crouched`
+decides `h`.
+
 ## Per-input simulation
 
 The server runs this once for each input it simulates. The client runs the
@@ -253,13 +265,20 @@ has X right and Y forward, normalized if its length is over 1.
 yaw, pitch = input (pitch clamped to ±MAX_PITCH)
 cooldown[slot] = max(cooldown[slot] - 1, 0), for both slots
 pressed = buttons held now that weren't on the previous simulated input
-on_foot = alive and not in a vehicle
-crouched = on_foot and crouch held
-sprinting = on_foot and sprint held and not crouched and move_y > 0
-if dead: stop
-if in a vehicle: interact = interact pressed; stop (see Vehicles)
-speed = SPRINT_SPEED if sprinting, CROUCH_SPEED if crouched, else MOVE_SPEED
+if dead: crouched = sprinting = false; stop
+if in a vehicle: crouched = sprinting = false
+    interact = interact pressed; stop (see Vehicles)
 resting = (vel_y == 0)
+if crouch held and not crouched:
+    crouched = true
+    if not resting: pos.y += CROUCH_DROP   (in the air the feet come up)
+else if crouch not held and crouched:
+    try, in order, (pos.y - CROUCH_DROP) if not resting, then pos:
+        the first standing player fits at: pos = there, crouched = false
+    (no room: still crouched)
+sprinting = sprint held and not crouched and move_y > 0
+speed = SPRINT_SPEED if sprinting, CROUCH_SPEED if crouched and resting,
+        else MOVE_SPEED
 step = (right * move_x + forward * move_y) * speed * dt
 walk(X, step.x), then walk(Z, step.z)
 clamp pos.x, pos.z so the collision box stays inside bounds
@@ -278,9 +297,16 @@ interact = interact pressed (the server resolves it last; see Server tick)
 ```
 
 The previous input's buttons are remembered even while dead, so fire held
-through a respawn isn't a press. `crouched` and `sprinting` stay as an
-input leaves them until the next one. Crouching only lowers the eye and
-hitboxes: the movement collision box stays `PLAYER_HEIGHT` tall. Sprinting
+through a respawn isn't a press. `crouched` carries over from input to
+input, since a crouched player can't always stand up; `sprinting` is as the
+last input left it.
+
+Crouching shortens the collision box from the top on the ground, and from
+the bottom in the air, keeping the head where it was. That's the crouch
+jump: a jump's feet peak about 1.2 m up, and crouching on the way up takes
+them `CROUCH_DROP` higher, onto ledges up to about 1.9 m. A crouched player
+fits under anything `PLAYER_HEIGHT - CROUCH_DROP` (1.1 m) high, and stays
+crouched, at `CROUCH_SPEED`, until there's room to stand. Sprinting
 holds fire (clients put the gun away), and the gun is back on the first
 input that isn't sprinting. `vel_y` is exactly 0 only after an input that ended with the player
 standing on something or bumping a ceiling, after spawning, or after

@@ -22,6 +22,8 @@ struct Played {
     events: Vec<ServerMsg>,
     /// Each player's position after every tick.
     trail: Vec<Vec<Vec3>>,
+    /// Ticks each player spent sprinting, and crouched.
+    stances: Vec<[u32; 2]>,
 }
 
 /// Bots of the given skills play `secs` of deathmatch on `map`.
@@ -44,7 +46,8 @@ fn play_after(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32, setup
         brains.push(b);
     }
     setup(&mut game);
-    let mut played = Played { game, events: Vec::new(), trail: vec![Vec::new(); skills.len()] };
+    let n = skills.len();
+    let mut played = Played { game, events: Vec::new(), trail: vec![Vec::new(); n], stances: vec![[0; 2]; n] };
     for seq in 1..=secs * TICK_RATE as u32 {
         let game = &mut played.game;
         game.step();
@@ -63,7 +66,10 @@ fn play_after(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32, setup
         for (i, b) in brains.iter_mut().enumerate() {
             msgs.iter().for_each(|m| b.handle(m));
             game.push_input(i as u8, Input { seq, ..b.think() });
-            played.trail[i].push(game.world.player(i as u8).unwrap().pos);
+            let me = game.world.player(i as u8).unwrap();
+            played.trail[i].push(me.pos);
+            played.stances[i][0] += me.sprinting as u32;
+            played.stances[i][1] += me.crouched as u32;
         }
     }
     played
@@ -101,6 +107,14 @@ fn skill_6_beats_skill_3() {
 }
 
 #[test]
+fn good_bots_sprint_about_and_crouch_in_fights() {
+    let p = play(load("arena"), WeaponRules::default(), &[8, 8], 60);
+    for (i, [sprinting, crouched]) in p.stances.iter().enumerate() {
+        assert!(*sprinting > 5 * TICK_RATE as u32 && *crouched > TICK_RATE as u32, "bot {i}: {:?}", p.stances[i]);
+    }
+}
+
+#[test]
 fn bots_trade_up_to_the_rocket_launcher() {
     let p = play(load("arena"), WeaponRules::default(), &[6], 30);
     let me = p.game.world.player(0).unwrap();
@@ -119,6 +133,26 @@ spawn 0 0 8 0
 weapon 0 2 0 sniper
 ";
     let p = play(Arc::new(Map::parse(tower).unwrap()), WeaponRules::default(), &[7], 20);
+    let me = p.game.world.player(0).unwrap();
+    assert_eq!(me.weapons, [Some(Weapon::Pistol), Some(Weapon::Sniper)]);
+}
+
+#[test]
+fn bots_crouch_jump_onto_ledges_for_a_weapon() {
+    // 1.7 m: too high for a jump, not for a crouch jump.
+    let ledge = "\
+lansgibbing-map 1
+name ledge
+bounds -10 -10 10 10
+box -10 0 -10 10 1.7 -6
+spawn 0 0 5 0
+weapon 0 1.7 -8 sniper
+";
+    let map = Arc::new(Map::parse(ledge).unwrap());
+    let nav = Nav::build(&map);
+    let up = nav.nearest([0.0, 1.7, -8.0]).unwrap();
+    assert!(nav.nodes[up as usize].reachable);
+    let p = play(map, WeaponRules::default(), &[7], 20);
     let me = p.game.world.player(0).unwrap();
     assert_eq!(me.weapons, [Some(Weapon::Pistol), Some(Weapon::Sniper)]);
 }

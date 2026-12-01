@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::map::{add, dot, len, ray_aabb, scale, sub, Aabb, Map, Spawn, Vec3};
+use crate::map::{add, dot, len, player_height, ray_aabb, scale, sub, Aabb, Map, Spawn, Vec3};
 use crate::protocol::{
     EntityState, Input, KillCause, VehicleState, Weapon, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_CROUCH,
     BTN_FIRE, BTN_INTERACT, BTN_JUMP, BTN_SPRINT, BTN_SWAP, CROUCH_DROP, CROUCH_SPEED, DEFAULT_COLOURS, EYE_HEIGHT,
@@ -636,9 +636,10 @@ impl World {
                 full
             } else {
                 let lo = [p.pos[0] - PLAYER_HALF_WIDTH, p.pos[1], p.pos[2] - PLAYER_HALF_WIDTH];
-                let hi = [p.pos[0] + PLAYER_HALF_WIDTH, p.pos[1] + PLAYER_HEIGHT, p.pos[2] + PLAYER_HALF_WIDTH];
+                let height = player_height(p.crouched);
+                let hi = [p.pos[0] + PLAYER_HALF_WIDTH, p.pos[1] + height, p.pos[2] + PLAYER_HALF_WIDTH];
                 let nearest = [0, 1, 2].map(|i| at[i].clamp(lo[i], hi[i]));
-                let middle = add(p.pos, [0.0, PLAYER_HEIGHT / 2.0, 0.0]);
+                let middle = add(p.pos, [0.0, height / 2.0, 0.0]);
                 let shielded = !self.clear_between(at, nearest) && !self.clear_between(at, middle);
                 if shielded { 0.0 } else { blast(len(sub(nearest, at))) }
             };
@@ -907,7 +908,8 @@ impl World {
                 continue;
             }
             let packs = &self.map.health_packs;
-            let there = |i: &usize| self.health_packs[*i].is_none() && touches_health_pack(p.pos, packs[*i]);
+            let there =
+                |i: &usize| self.health_packs[*i].is_none() && touches_health_pack(p.pos, p.crouched, packs[*i]);
             let Some(i) = (0..packs.len()).find(there) else { continue };
             p.health = MAX_HEALTH;
             self.health_packs[i] = Some(self.tick + HEALTH_RESPAWN_TICKS);
@@ -1015,7 +1017,7 @@ impl World {
             [b.pos[0] + fwd[0] * end, feet, b.pos[2] + fwd[2] * end],
             [b.pos[0], b.pos[1] + roof, b.pos[2]],
         ];
-        spots.into_iter().find(|&s| self.map.player_fits(s))
+        spots.into_iter().find(|&s| self.map.player_fits(s, false))
     }
 
     /// Takes a player out of their vehicle's seats. If they were driving,
@@ -1068,14 +1070,14 @@ impl World {
     }
 }
 
-/// True if the collision box of a player at `pos` touches the box of a
-/// health pack at `pack`.
-pub fn touches_health_pack(pos: Vec3, pack: Vec3) -> bool {
+/// True if the collision box of a player at `pos`, crouched or not,
+/// touches the box of a health pack at `pack`.
+pub fn touches_health_pack(pos: Vec3, crouched: bool, pack: Vec3) -> bool {
     let reach = PLAYER_HALF_WIDTH + HEALTH_PACK_HALF_WIDTH;
     (pos[0] - pack[0]).abs() <= reach
         && (pos[2] - pack[2]).abs() <= reach
         && pos[1] <= pack[1] + HEALTH_PACK_HEIGHT
-        && pack[1] <= pos[1] + PLAYER_HEIGHT
+        && pack[1] <= pos[1] + player_height(crouched)
 }
 
 /// Movement and weapon rules from PROTOCOL.md; the client mirrors this in
@@ -1087,8 +1089,9 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
     p.cooldowns = p.cooldowns.map(|c| c.saturating_sub(1));
     let pressed = input.buttons & !p.prev_buttons;
     p.prev_buttons = input.buttons;
-    let on_foot = p.alive && p.vehicle.is_none();
-    (p.sprinting, p.crouched) = if on_foot { stance(input.buttons, input.move_y) } else { (false, false) };
+    if !p.alive || p.vehicle.is_some() {
+        (p.sprinting, p.crouched) = (false, false);
+    }
     if !p.alive {
         return Action::default();
     }
@@ -1097,7 +1100,10 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
         return Action { fired: None, interact: pressed & BTN_INTERACT != 0 };
     }
 
-    (p.pos, p.vel_y) = move_on_foot(map, p.pos, p.vel_y, p.yaw, input.move_x, input.move_y, input.buttons);
+    let feet = OnFoot { pos: p.pos, vel_y: p.vel_y, crouched: p.crouched };
+    let feet = move_on_foot(map, feet, p.yaw, input.move_x, input.move_y, input.buttons);
+    (p.pos, p.vel_y, p.crouched) = (feet.pos, feet.vel_y, feet.crouched);
+    p.sprinting = sprinting(input.buttons, input.move_y, p.crouched);
 
     let other = 1 - p.active_slot;
     if pressed & BTN_SWAP != 0 && p.weapons[other].is_some() {
@@ -1116,12 +1122,11 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
     Action { fired, interact: pressed & BTN_INTERACT != 0 }
 }
 
-/// Whether an input with `buttons` held and moving `move_y` forward has a
-/// player on foot sprinting, and whether it has them crouched. Crouching
-/// wins over sprinting, and only running forward is sprinting.
-pub fn stance(buttons: u8, move_y: f32) -> (bool, bool) {
-    let crouched = buttons & BTN_CROUCH != 0;
-    (buttons & BTN_SPRINT != 0 && !crouched && move_y > 0.0, crouched)
+/// Whether an input with `buttons` held, moving `move_y` forward, has a
+/// player on foot sprinting, given whether it left them crouched. Only
+/// running forward standing up is sprinting.
+pub fn sprinting(buttons: u8, move_y: f32, crouched: bool) -> bool {
+    buttons & BTN_SPRINT != 0 && !crouched && move_y > 0.0
 }
 
 /// How far above their feet a player's eye is.
@@ -1129,14 +1134,23 @@ pub fn eye_height(crouched: bool) -> f32 {
     if crouched { EYE_HEIGHT - CROUCH_DROP } else { EYE_HEIGHT }
 }
 
+/// A player on foot, as the movement rules see them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OnFoot {
+    pub pos: Vec3,
+    /// Up is positive. Exactly 0 standing on something.
+    pub vel_y: f32,
+    pub crouched: bool,
+}
+
 /// The walking, jumping and falling part of `step_player`: where one input
-/// takes a player on foot at `pos`, moving up at `vel_y`, and their new
-/// `vel_y`. Of `buttons`, only jump, sprint and crouch matter. `yaw` must
-/// already be in 0..TAU, as `step_player` leaves it. Bots use this to tell
-/// where an input will take them.
-pub fn move_on_foot(map: &Map, pos: Vec3, vel_y: f32, yaw: f32, move_x: f32, move_y: f32, buttons: u8) -> (Vec3, f32) {
+/// takes a player on foot. Of `buttons`, only jump, sprint and crouch
+/// matter. `yaw` must already be in 0..TAU, as `step_player` leaves it.
+/// Bots use this to tell where an input will take them.
+pub fn move_on_foot(map: &Map, s: OnFoot, yaw: f32, move_x: f32, move_y: f32, buttons: u8) -> OnFoot {
     // Standing on something, or just bumped a ceiling, after the last input.
-    let resting = vel_y == 0.0;
+    let resting = s.vel_y == 0.0;
+    let (mut pos, crouched) = crouch(map, s.pos, s.crouched, buttons & BTN_CROUCH != 0, resting);
     let (mut mx, mut my) = (move_x, move_y);
     let l = (mx * mx + my * my).sqrt();
     if l > 1.0 {
@@ -1144,27 +1158,30 @@ pub fn move_on_foot(map: &Map, pos: Vec3, vel_y: f32, yaw: f32, move_x: f32, mov
         my /= l;
     }
     let (sin, cos) = yaw.sin_cos();
-    let speed = match stance(buttons, move_y) {
-        (true, _) => SPRINT_SPEED,
-        (_, true) => CROUCH_SPEED,
-        _ => MOVE_SPEED,
+    // Crouching slows a player down on the ground, not in the air.
+    let speed = if sprinting(buttons, move_y, crouched) {
+        SPRINT_SPEED
+    } else if crouched && resting {
+        CROUCH_SPEED
+    } else {
+        MOVE_SPEED
     };
     let step = speed * DT;
     // right = (cos, 0, -sin), forward = (-sin, 0, -cos)
     let dx = (cos * mx - sin * my) * step;
     let dz = (-sin * mx - cos * my) * step;
-    let mut pos = map.walk_axis(pos, 0, dx, resting);
-    pos = map.walk_axis(pos, 2, dz, resting);
+    pos = map.walk_axis(pos, 0, dx, resting, crouched);
+    pos = map.walk_axis(pos, 2, dz, resting, crouched);
     pos = map.clamp_to_bounds(pos);
 
-    let mut vel_y = vel_y;
-    let jumped = buttons & BTN_JUMP != 0 && map.on_ground(pos);
+    let mut vel_y = s.vel_y;
+    let jumped = buttons & BTN_JUMP != 0 && map.on_ground(pos, crouched);
     if jumped {
         vel_y = JUMP_SPEED;
     }
     vel_y -= GRAVITY * DT;
     let blocked;
-    (pos, blocked) = map.sweep_axis(pos, 1, vel_y * DT);
+    (pos, blocked) = map.sweep_axis(pos, 1, vel_y * DT, crouched);
     // Landing on a box, or bumping your head on one.
     if blocked {
         vel_y = 0.0;
@@ -1174,12 +1191,32 @@ pub fn move_on_foot(map: &Map, pos: Vec3, vel_y: f32, yaw: f32, move_x: f32, mov
         vel_y = 0.0;
     } else if resting && !jumped && !blocked {
         // Walked down a slope or off a step: stay on the ground.
-        if let Some(p) = map.snap_down(pos) {
+        if let Some(p) = map.snap_down(pos, crouched) {
             pos = p;
             vel_y = 0.0;
         }
     }
-    (pos, vel_y)
+    OnFoot { pos, vel_y, crouched }
+}
+
+/// Crouching and standing up, at the start of an input: where the player
+/// at `pos` ends up and whether they're crouched, if they `want` to be.
+/// Crouching always works. On the ground (`resting`) it lowers their top;
+/// in the air it pulls their feet up CROUCH_DROP instead, which is how a
+/// crouch jump gets onto higher ledges. Standing up needs room: in the air
+/// the feet go back down if they can, or else the top goes up; on the
+/// ground the top goes up. With no room they stay crouched.
+fn crouch(map: &Map, pos: Vec3, crouched: bool, want: bool, resting: bool) -> (Vec3, bool) {
+    if want && !crouched {
+        return (if resting { pos } else { add(pos, [0.0, CROUCH_DROP, 0.0]) }, true);
+    }
+    if !want && crouched {
+        let below = (!resting).then_some([pos[0], pos[1] - CROUCH_DROP, pos[2]]);
+        if let Some(p) = below.into_iter().chain([pos]).find(|&p| map.player_fits(p, false)) {
+            return (p, false);
+        }
+    }
+    (pos, crouched)
 }
 
 fn new_vehicles(map: &Map) -> Vec<VehicleSlot> {
@@ -1681,6 +1718,91 @@ spawn 0 0 -12 3.1416
         }
     }
 
+    /// A 1.7 m ledge ahead of the spawn (from z = -12 to -4), and behind it
+    /// a roof 1.3 m up (from z = 4 to 8).
+    const LEDGE_MAP: &str = "\
+lansgibbing-map 1
+name ledge
+bounds -20 -20 20 20
+box -3 0 -12 3 1.7 -4
+box -3 1.3 4 3 3 8
+spawn 0 0 0 0
+";
+
+    /// Player 0 at `z` walks `ticks` inputs facing `yaw`, holding `buttons`
+    /// on each from `buttons(tick)`. Returns where they ended up.
+    fn walk_with(w: &mut World, seq: &mut u32, ticks: u32, yaw: f32, buttons: impl Fn(u32) -> u8) -> Vec3 {
+        for t in 0..ticks {
+            *seq += 1;
+            w.push_input(0, Input { seq: *seq, move_y: 1.0, yaw, buttons: buttons(t), ..Default::default() });
+            w.step();
+        }
+        pos(w)
+    }
+
+    #[test]
+    fn crouching_in_the_air_reaches_higher_ledges() {
+        let ledge = |crouch_jump: bool| {
+            let mut w = map_world(LEDGE_MAP);
+            w.add_player(0, "a".into());
+            place(&mut w, 0, [0.0, 0.0, -2.5]);
+            let mut seq = 0;
+            let p = walk_with(&mut w, &mut seq, 40, 0.0, |t| match t {
+                0 => BTN_JUMP,
+                3..30 if crouch_jump => BTN_CROUCH,
+                _ => 0,
+            });
+            (p, w.player(0).unwrap().crouched)
+        };
+        // A jump peaks at 1.225 m, short of the ledge.
+        let (p, _) = ledge(false);
+        assert_eq!(p[1], 0.0, "{p:?}");
+        // Crouching on the way up pulls the feet up 0.7 m, enough to land on
+        // it, and once crouch is let go they stand up there.
+        let (p, crouched) = ledge(true);
+        assert_eq!((p[1], crouched), (1.7, false), "{p:?}");
+        assert!(p[2] < -4.4, "{p:?}");
+    }
+
+    #[test]
+    fn crouching_in_the_air_keeps_the_head_where_it_was() {
+        let mut w = open_world();
+        w.add_player(0, "a".into());
+        let mut seq = 0;
+        walk_with(&mut w, &mut seq, 3, 0.0, |t| if t == 0 { BTN_JUMP } else { 0 });
+        let (before, vel_y) = (pos(&w), w.player(0).unwrap().vel_y);
+        walk_with(&mut w, &mut seq, 1, 0.0, |_| BTN_CROUCH);
+        let after = pos(&w);
+        // The feet come up by CROUCH_DROP on top of the jump's own rise.
+        let rise = (vel_y - GRAVITY * DT) * DT;
+        assert!((after[1] - before[1] - CROUCH_DROP - rise).abs() < 1e-4, "{before:?} {after:?}");
+        let e = w.snapshot()[0];
+        assert!(e.crouched);
+    }
+
+    #[test]
+    fn crouched_players_fit_under_low_roofs_and_stand_up_past_them() {
+        let roof = |buttons: u8| {
+            let mut w = map_world(LEDGE_MAP);
+            w.add_player(0, "a".into());
+            let mut seq = 0;
+            let p = walk_with(&mut w, &mut seq, 45, std::f32::consts::PI, |_| buttons);
+            (w, seq, p)
+        };
+        // Standing, the roof's edge stops them.
+        let (_, _, p) = roof(0);
+        assert!((p[2] - 3.6).abs() < 1e-3, "{p:?}");
+        // Crouched (3 m/s for 1.5 s) they get 4.5 m in, under it.
+        let (mut w, mut seq, p) = roof(BTN_CROUCH);
+        assert!((p[2] - 4.5).abs() < 1e-3, "{p:?}");
+        // Letting go of crouch there, they can't stand up, so they stay
+        // crouched, and slow, until they're out from under it.
+        let p = walk_with(&mut w, &mut seq, 15, std::f32::consts::PI, |_| 0);
+        assert!(w.player(0).unwrap().crouched && (p[2] - 6.0).abs() < 1e-3, "{p:?}");
+        let p = walk_with(&mut w, &mut seq, 30, std::f32::consts::PI, |_| BTN_SPRINT);
+        assert!(!w.player(0).unwrap().crouched && p[2] > 8.4, "{p:?}");
+    }
+
     #[test]
     fn sprinting_holds_fire_until_it_stops() {
         let mut w = duel(10.0);
@@ -1907,7 +2029,7 @@ spawn 0 0 4 0
             w.push_input(0, input(*seq, 0.0, 1.0, yaw));
             w.step();
             let p = w.player(0).unwrap();
-            assert!(p.vel_y == 0.0 && w.map.on_ground(p.pos), "left the ground at {:?}", p.pos);
+            assert!(p.vel_y == 0.0 && w.map.on_ground(p.pos, false), "left the ground at {:?}", p.pos);
         }
     }
 

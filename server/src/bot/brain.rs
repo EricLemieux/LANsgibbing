@@ -16,12 +16,12 @@ use std::sync::Arc;
 use super::nav::{flat_dist, Nav};
 use crate::map::{add, dot, len, scale, sub, Map, Vec3};
 use crate::protocol::{
-    EntityState, Input, ServerMsg, VehicleState, Weapon, BODY_HALF_WIDTH, BTN_FIRE, BTN_INTERACT, BTN_JUMP, BTN_SWAP,
-    CROUCH_DROP, EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED,
-    PICKUP_RADIUS, PLAYER_HEIGHT, ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH, WEAPON_RANGE,
+    EntityState, Input, ServerMsg, VehicleState, Weapon, BODY_HALF_WIDTH, BTN_CROUCH, BTN_FIRE, BTN_INTERACT, BTN_JUMP,
+    BTN_SPRINT, BTN_SWAP, CROUCH_DROP, EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS,
+    MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT, ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH, WEAPON_RANGE,
 };
 use crate::rng::Rng;
-use crate::sim::{aim_dir, head_centre, move_on_foot, touches_health_pack};
+use crate::sim::{aim_dir, eye_height, head_centre, move_on_foot, touches_health_pack, OnFoot};
 use crate::vehicle;
 
 const DT: f32 = 1.0 / TICK_RATE as f32;
@@ -79,8 +79,12 @@ pub struct Skill {
     fov: f32,
     /// Hears shots this close (m); 0 for not at all.
     hearing: f32,
-    /// Share of a fight spent strafing.
+    /// Share of a fight spent crouched and still, and of the rest spent
+    /// strafing.
+    duck: f32,
     strafe: f32,
+    /// Sprints along its route when there's nobody to shoot (4 and up).
+    sprints: bool,
     /// Jumps about in a fight.
     hops: bool,
     /// Goes for better weapons, and swaps to suit the range.
@@ -117,6 +121,8 @@ impl Skill {
             fov: lerp(50.0, 75.0).to_radians(),
             hearing: if level >= 3 { lerp(15.0, 45.0) } else { 0.0 },
             strafe: if level >= 4 { lerp(0.4, 0.95) } else { 0.0 },
+            duck: if level >= 5 { lerp(0.15, 0.35) } else { 0.0 },
+            sprints: level >= 4,
             hops: level >= 7,
             arms: level >= 3,
             heals: level >= 3,
@@ -155,6 +161,27 @@ enum Why {
     Heal(usize),
     /// Someone seen or heard there.
     Hunt,
+}
+
+/// How the bot moves on one input: `walk` is a world X/Z direction up to 1
+/// long.
+#[derive(Debug, Clone, Copy, Default)]
+struct Legs {
+    walk: [f32; 2],
+    jump: bool,
+    sprint: bool,
+    crouch: bool,
+}
+
+impl Legs {
+    fn walk(walk: [f32; 2]) -> Self {
+        Legs { walk, ..Default::default() }
+    }
+
+    fn buttons(&self) -> u8 {
+        let bit = |on: bool, b: u8| if on { b } else { 0 };
+        bit(self.jump, BTN_JUMP) | bit(self.sprint, BTN_SPRINT) | bit(self.crouch, BTN_CROUCH)
+    }
 }
 
 /// Where the bot is walking to, and why.
@@ -211,9 +238,10 @@ pub struct Brain {
     /// Weapon spawners it found no way to, and the tick it'll try again.
     out_of_reach: Vec<(usize, u32)>,
     /// -1, 0 or 1: strafing left, standing or strafing right, until the
-    /// tick after.
+    /// tick after, and whether standing is crouched.
     strafe: f32,
     strafe_until: u32,
+    duck: bool,
     /// What it sent last tick.
     buttons: u8,
     last_click: u32,
@@ -246,6 +274,7 @@ impl Brain {
             out_of_reach: Vec::new(),
             strafe: 0.0,
             strafe_until: 0,
+            duck: false,
             buttons: 0,
             last_click: 0,
             last_swap: 0,
@@ -336,12 +365,16 @@ impl Brain {
         }
         let fighting = target.and_then(|t| self.visible(t));
 
-        let (walk, jump) = self.steer(&me, &map, fighting);
-        let mut buttons = if jump { BTN_JUMP } else { 0 };
-        buttons |= self.handle_weapons(&me, &map, fighting.map(|pos| flat_dist(pos, me.pos)));
-        // Shots leave from where this input puts our eye.
-        let next = move_on_foot(&map, me.pos, me.vel_y, 0.0, walk[0], -walk[1], buttons).0;
-        let eye = add(next, [0.0, EYE_HEIGHT, 0.0]);
+        let legs = self.steer(&me, &map, fighting);
+        let walk = legs.walk;
+        let mut buttons = legs.buttons() | self.handle_weapons(&me, &map, fighting.map(|pos| flat_dist(pos, me.pos)));
+        // Shots leave from where this input puts our eye, going by where it
+        // looks now.
+        let yaw = self.view()[0];
+        let [mx, my] = view_frame(walk, yaw);
+        let feet = OnFoot { pos: me.pos, vel_y: me.vel_y, crouched: me.crouched };
+        let next = move_on_foot(&map, feet, yaw, mx, my, buttons);
+        let eye = add(next.pos, [0.0, eye_height(next.crouched), 0.0]);
         match target {
             Some(t) => {
                 // Swapping and firing on one input would fire the new weapon
@@ -351,6 +384,10 @@ impl Brain {
                 }
             }
             None => self.look_around(eye, walk),
+        }
+        // Sprinting holds fire.
+        if buttons & BTN_FIRE != 0 {
+            buttons &= !BTN_SPRINT;
         }
         self.output(walk, buttons)
     }
@@ -429,7 +466,7 @@ impl Brain {
     /// Who's in view: in front, or very close, with nothing in the way of
     /// their head or chest.
     fn perceive(&mut self, me: &EntityState, map: &Map) {
-        let eye = add(me.pos, [0.0, EYE_HEIGHT, 0.0]);
+        let eye = add(me.pos, [0.0, eye_height(me.crouched), 0.0]);
         let [yaw, pitch] = self.view();
         let view = aim_dir(yaw, pitch);
         let (tick, fov, me_id) = (self.tick, self.skill.fov, self.id as usize);
@@ -576,17 +613,17 @@ impl Brain {
         self.aim = [wrap(self.aim[0] + dy * k), (self.aim[1] + dp * k).clamp(-MAX_PITCH, MAX_PITCH)];
     }
 
-    /// Where to walk this tick, as a world X/Z direction up to 1 long, and
-    /// whether to jump. `fighting` is where the target is, while in view.
-    fn steer(&mut self, me: &EntityState, map: &Map, fighting: Option<Vec3>) -> ([f32; 2], bool) {
-        let Some(nav) = self.nav.clone() else { return ([0.0; 2], false) };
+    /// How to move this tick. `fighting` is where the target is, while in
+    /// view.
+    fn steer(&mut self, me: &EntityState, map: &Map, fighting: Option<Vec3>) -> Legs {
+        let Some(nav) = self.nav.clone() else { return Legs::default() };
         if let Some(enemy) = fighting {
             return self.dodge(me, map, &nav, enemy);
         }
         self.pick_goal(me, &nav);
-        let Some(goal) = self.goal else { return ([0.0; 2], false) };
-        if let Some(m) = self.follow(me, map, &nav, goal.node) {
-            return m;
+        let Some(goal) = self.goal else { return Legs::default() };
+        if let Some(legs) = self.follow(me, map, &nav, goal.node) {
+            return legs;
         }
         // There, or there's no way there. Beside a weapon, wait for the
         // pickup; beside a health pack, step onto it; after a noise, it's
@@ -604,21 +641,22 @@ impl Brain {
                 let (dx, dz) = (pack[0] - me.pos[0], pack[2] - me.pos[2]);
                 let d = dx.hypot(dz);
                 if d > 0.1 {
-                    return ([dx / d, dz / d], false);
+                    return Legs::walk([dx / d, dz / d]);
                 }
                 self.goal = None;
             }
             Why::Hunt => (self.goal, self.alert) = (None, None),
             _ => self.goal = None,
         }
-        ([0.0; 2], false)
+        Legs::default()
     }
 
     /// Moving in a fight. The lower levels stand and shoot. Better bots
-    /// close in or back off to suit their weapon, strafe, and hop.
-    fn dodge(&mut self, me: &EntityState, map: &Map, nav: &Nav, enemy: Vec3) -> ([f32; 2], bool) {
+    /// close in or back off to suit their weapon, strafe, crouch while they
+    /// stand, and hop.
+    fn dodge(&mut self, me: &EntityState, map: &Map, nav: &Nav, enemy: Vec3) -> Legs {
         if !self.skill.canny {
-            return ([0.0; 2], false);
+            return Legs::default();
         }
         let (dx, dz) = (enemy[0] - me.pos[0], enemy[2] - me.pos[2]);
         let dist = dx.hypot(dz).max(1e-3);
@@ -631,14 +669,15 @@ impl Brain {
         };
         let mut walk = [0.0; 2];
         if dist > range + 5.0 {
-            if let Some((m, _)) = nav.nearest(enemy).and_then(|node| self.follow(me, map, nav, node)) {
-                walk = m;
+            if let Some(legs) = nav.nearest(enemy).and_then(|node| self.follow(me, map, nav, node)) {
+                walk = legs.walk;
             }
         } else if dist < range - 4.0 && clear_ahead(map, me, [-dir[0], -dir[1]]) {
             walk = [-dir[0], -dir[1]];
         }
         if self.tick >= self.strafe_until {
-            self.strafe = match self.rng.chance(self.skill.strafe) {
+            self.duck = self.rng.chance(self.skill.duck);
+            self.strafe = match !self.duck && self.rng.chance(self.skill.strafe) {
                 true if self.rng.chance(0.5) => 1.0,
                 true => -1.0,
                 false => 0.0,
@@ -657,8 +696,12 @@ impl Brain {
         if l > 1.0 {
             walk = [walk[0] / l, walk[1] / l];
         }
+        // Ducking, it holds its ground.
+        if self.duck {
+            return Legs { crouch: true, ..Default::default() };
+        }
         let hop = self.skill.hops && me.vel_y == 0.0 && self.rng.chance(0.03);
-        (walk, hop)
+        Legs { walk, jump: hop, ..Default::default() }
     }
 
     /// Settles what to do outside a fight. Hurt, a health pack comes first.
@@ -757,7 +800,7 @@ impl Brain {
             .filter_map(|(d, i)| {
                 let pack = map.health_packs[i];
                 let node = nav.nearest(pack).filter(|&n| nav.nodes[n as usize].reachable)?;
-                touches_health_pack(nav.pos(node), pack).then_some((d, i, node))
+                touches_health_pack(nav.pos(node), false, pack).then_some((d, i, node))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, i, node)| (i, node))
@@ -856,9 +899,10 @@ impl Brain {
         if self.buttons & bit == 0 { bit } else { 0 }
     }
 
-    /// Walks the route to `goal`. Returns the direction and whether to
-    /// jump, or None once there or if there's no way.
-    fn follow(&mut self, me: &EntityState, map: &Map, nav: &Nav, goal: u32) -> Option<([f32; 2], bool)> {
+    /// Walks the route to `goal`, sprinting if it can, and jumping and
+    /// crouch jumping where the nav says. None once there or if there's no
+    /// way.
+    fn follow(&mut self, me: &EntityState, map: &Map, nav: &Nav, goal: u32) -> Option<Legs> {
         let tick = self.tick;
         let end = nav.pos(goal);
         if flat_dist(me.pos, end) < ARRIVE && (me.pos[1] - end[1]).abs() < 0.9 {
@@ -881,9 +925,12 @@ impl Brain {
         }
         let &next = r.nodes.get(r.next)?;
         let from = r.next.checked_sub(1).map(|i| r.nodes[i]);
-        let leap = from.is_some_and(|f| nav.edge(f, next).is_some_and(|e| e.jump));
-        // Jump from where the nav found the jump works.
+        let edge = from.and_then(|f| nav.edge(f, next));
+        let leap = edge.is_some_and(|e| e.jump);
+        // Jump from where the nav found the jump works, and crouch in the
+        // air if it needs that too.
         let jump = leap && me.vel_y == 0.0 && from.is_some_and(|f| flat_dist(me.pos, nav.pos(f)) < 0.5);
+        let crouch = edge.is_some_and(|e| e.crouch) && me.vel_y != 0.0;
         // Cut corners: head for the furthest of the next few nodes that's a
         // straight walk away, and count the ones in between as passed.
         if !leap {
@@ -909,17 +956,20 @@ impl Brain {
             // Hop, and find the way again from wherever this is.
             r.goal = None;
             self.stuck += 1;
-            return Some(([0.0; 2], true));
+            return Some(Legs { jump: true, ..Default::default() });
         }
         let p = nav.pos(r.nodes[aim]);
         let (dx, dz) = (p[0] - me.pos[0], p[2] - me.pos[2]);
         let d = dx.hypot(dz);
         if d < 1e-4 {
-            return Some(([0.0; 2], jump));
+            return Some(Legs { jump, crouch, ..Default::default() });
         }
-        // Slow down onto the last node rather than overshoot it.
-        let speed = if aim + 1 == r.nodes.len() { (d / STEP).min(1.0) } else { 1.0 };
-        Some(([dx / d * speed, dz / d * speed], jump))
+        // Slow down onto the last node rather than overshoot it. Jumps go
+        // at the speed the nav tried them at.
+        let last = aim + 1 == r.nodes.len();
+        let speed = if last { (d / STEP).min(1.0) } else { 1.0 };
+        let sprint = self.skill.sprints && !last && !leap;
+        Some(Legs { walk: [dx / d * speed, dz / d * speed], jump, sprint, crouch })
     }
 
     /// Finishes an input: the wobble, the view, and the walk turned into
@@ -932,13 +982,12 @@ impl Brain {
         }
         self.shake = 1.0;
         let [yaw, pitch] = self.view();
-        let (sin, cos) = yaw.sin_cos();
+        let [move_x, move_y] = view_frame(walk, yaw);
         self.buttons = buttons;
         Input {
             seq: 0,
-            // right = (cos, -sin), forward = (-sin, -cos) on X/Z.
-            move_x: walk[0] * cos - walk[1] * sin,
-            move_y: -walk[0] * sin - walk[1] * cos,
+            move_x,
+            move_y,
             yaw,
             pitch,
             buttons,
@@ -951,6 +1000,14 @@ impl Brain {
     fn view(&self) -> [f32; 2] {
         [(self.aim[0] + self.wobble[0]).rem_euclid(TAU), (self.aim[1] + self.wobble[1]).clamp(-MAX_PITCH, MAX_PITCH)]
     }
+}
+
+/// A world X/Z walk as an input's move_x and move_y for a player facing
+/// `yaw`.
+fn view_frame(walk: [f32; 2], yaw: f32) -> [f32; 2] {
+    let (sin, cos) = yaw.sin_cos();
+    // right = (cos, -sin), forward = (-sin, -cos) on X/Z.
+    [walk[0] * cos - walk[1] * sin, -walk[0] * sin - walk[1] * cos]
 }
 
 /// The middle of the head and of the chest of player `e` if they were at
@@ -983,11 +1040,11 @@ fn clear_ahead(map: &Map, me: &EntityState, dir: [f32; 2]) -> bool {
     if me.vel_y != 0.0 {
         return true;
     }
-    let (mut pos, mut vel_y) = (me.pos, 0.0);
+    let mut s = OnFoot { pos: me.pos, vel_y: 0.0, crouched: me.crouched };
     for _ in 0..5 {
-        (pos, vel_y) = move_on_foot(map, pos, vel_y, 0.0, dir[0], -dir[1], 0);
+        s = move_on_foot(map, s, 0.0, dir[0], -dir[1], 0);
     }
-    vel_y == 0.0 && flat_dist(pos, me.pos) > 0.5
+    s.vel_y == 0.0 && flat_dist(s.pos, me.pos) > 0.5
 }
 
 /// Yaw facing along `d`: 0 faces -Z.

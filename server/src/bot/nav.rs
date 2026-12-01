@@ -1,6 +1,7 @@
 //! Where bots can walk: a grid of spots a player can stand on, over the
 //! whole map, joined wherever the movement rules take a player from one spot
-//! to another by walking, stepping up, dropping off a ledge or jumping.
+//! to another by walking, stepping up, dropping off a ledge, jumping or
+//! crouch jumping.
 //! Edges are found by running `sim::move_on_foot`, so they follow the game's
 //! own collision. Built once per map and shared by every bot on it.
 
@@ -9,15 +10,23 @@ use std::collections::{BinaryHeap, VecDeque};
 use std::f32::consts::TAU;
 
 use crate::map::{len, sub, Map, Vec3};
-use crate::protocol::{BTN_JUMP, MOVE_SPEED, STEP_HEIGHT, TICK_RATE};
-use crate::sim::move_on_foot;
+use crate::protocol::{BTN_CROUCH, BTN_JUMP, CROUCH_DROP, MOVE_SPEED, STEP_HEIGHT, TICK_RATE};
+use crate::sim::{move_on_foot, OnFoot};
 
 /// Grid spacing (m), so spots reach into any gap a player fits through.
 const CELL: f32 = 0.5;
 /// Bigger maps get a coarser grid, so building stays quick.
 const MAX_CELLS: f32 = 40_000.0;
-/// The highest ledge a jump gets onto: a jump peaks at 1.225 m.
+/// The highest ledge a jump gets onto: a jump peaks at 1.225 m. Crouching
+/// in the air pulls the feet up CROUCH_DROP more.
 const MAX_CLIMB: f32 = 1.2;
+const MAX_CROUCH_CLIMB: f32 = MAX_CLIMB + CROUCH_DROP;
+/// Ledges lower than this aren't tried with a crouch jump if a plain one
+/// doesn't make it, so building stays quick.
+const MIN_CROUCH_CLIMB: f32 = 0.9;
+/// A crouch jump crouches from this many inputs after the jump until it
+/// lands, so a bot that's a tick or two late still makes it.
+const TUCK_TICKS: u32 = 3;
 /// Jumps are tried to spots up to this many cells away on each axis.
 const JUMP_CELLS: i32 = 3;
 /// A jump costs as much as walking this far, so paths only jump to save
@@ -40,6 +49,8 @@ pub struct Edge {
     pub to: u32,
     /// Only a jump at the start gets there.
     pub jump: bool,
+    /// And only by crouching in the air after it, until landing.
+    pub crouch: bool,
     cost: f32,
 }
 
@@ -168,7 +179,7 @@ impl Nav {
         (1..=steps).all(|k| {
             let t = k as f32 / steps as f32;
             let p = [from[0] + (to[0] - from[0]) * t, to[1], from[2] + (to[2] - from[2]) * t];
-            map.player_fits(p) && map.on_ground(p)
+            map.player_fits(p, false) && map.on_ground(p, false)
         })
     }
 
@@ -196,14 +207,20 @@ impl Nav {
                 for b in self.cell_nodes(c + dc, r + dr) {
                     let to = self.nodes[b as usize].pos;
                     let rise = to[1] - from[1];
-                    if b as usize == a || rise > MAX_CLIMB {
+                    if b as usize == a || rise > MAX_CROUCH_CLIMB {
                         continue;
                     }
                     let cost = len(sub(to, from));
-                    if near && (level_walk(map, from, to) || reach(map, from, to, false)) {
-                        out.push(Edge { to: b, jump: false, cost });
-                    } else if rise > STEP_HEIGHT && reach(map, from, to, true) {
-                        out.push(Edge { to: b, jump: true, cost: cost + JUMP_COST });
+                    let edge = |jump, crouch| {
+                        let cost = if jump { cost + JUMP_COST } else { cost };
+                        Edge { to: b, jump, crouch, cost }
+                    };
+                    if near && rise <= MAX_CLIMB && (level_walk(map, from, to) || reach(map, from, to, false, false)) {
+                        out.push(edge(false, false));
+                    } else if rise > STEP_HEIGHT && rise <= MAX_CLIMB && reach(map, from, to, true, false) {
+                        out.push(edge(true, false));
+                    } else if rise > MIN_CROUCH_CLIMB && reach(map, from, to, true, true) {
+                        out.push(edge(true, true));
                     }
                 }
             }
@@ -255,10 +272,10 @@ fn standing_spots(map: &Map, x: f32, z: f32, top: f32) -> Vec<Vec3> {
 /// slope they rest where their box touches it. None if there's no room or
 /// it's too steep to stand on.
 fn settle(map: &Map, p: Vec3) -> Option<Vec3> {
-    let start = [0.5, 0.05].into_iter().map(|up| [p[0], p[1] + up, p[2]]).find(|&s| map.player_fits(s))?;
-    let (mut pos, _) = map.sweep_axis(start, 1, -(start[1] - p[1] + 0.5));
+    let start = [0.5, 0.05].into_iter().map(|up| [p[0], p[1] + up, p[2]]).find(|&s| map.player_fits(s, false))?;
+    let (mut pos, _) = map.sweep_axis(start, 1, -(start[1] - p[1] + 0.5), false);
     pos[1] = pos[1].max(0.0);
-    (map.on_ground(pos) && map.player_fits(pos)).then_some(pos)
+    (map.on_ground(pos, false) && map.player_fits(pos, false)).then_some(pos)
 }
 
 /// Two spots at the same height with flat, clear ground between.
@@ -266,32 +283,36 @@ fn level_walk(map: &Map, a: Vec3, b: Vec3) -> bool {
     a[1] == b[1]
         && [0.25, 0.5, 0.75].iter().all(|&t| {
             let p = [a[0] + (b[0] - a[0]) * t, a[1], a[2] + (b[2] - a[2]) * t];
-            map.player_fits(p) && map.on_ground(p)
+            map.player_fits(p, false) && map.on_ground(p, false)
         })
 }
 
 /// Runs the movement rules from `from`, heading for `to` (jumping on the
-/// first input if `jump`), and says whether the player comes to rest there.
-fn reach(map: &Map, from: Vec3, to: Vec3, jump: bool) -> bool {
-    let (mut pos, mut vel_y) = (from, 0.0);
+/// first input if `jump`, and then crouching in the air if `crouch`), and
+/// says whether the player comes to rest there, standing.
+fn reach(map: &Map, from: Vec3, to: Vec3, jump: bool, crouch: bool) -> bool {
+    let mut s = OnFoot { pos: from, vel_y: 0.0, crouched: false };
     let (mut best, mut stalled) = (f32::MAX, 0);
     for tick in 0..MAX_MOVE_TICKS {
-        let (dx, dz) = (to[0] - pos[0], to[2] - pos[2]);
+        let (dx, dz) = (to[0] - s.pos[0], to[2] - s.pos[2]);
         let d = (dx * dx + dz * dz).sqrt();
-        if d < 0.01 && vel_y == 0.0 {
-            return (pos[1] - to[1]).abs() < 0.1;
+        if d < 0.01 && s.vel_y == 0.0 && !s.crouched {
+            return (s.pos[1] - to[1]).abs() < 0.1;
         }
         if d < best - 0.01 {
             (best, stalled) = (d, 0);
-        } else if vel_y == 0.0 {
+        } else if s.vel_y == 0.0 {
             stalled += 1;
             if stalled > 3 {
                 return false;
             }
         }
         let yaw = if d > 1e-4 { (-dx).atan2(-dz).rem_euclid(TAU) } else { 0.0 };
-        let buttons = if jump && tick == 0 { BTN_JUMP } else { 0 };
-        (pos, vel_y) = move_on_foot(map, pos, vel_y, yaw, 0.0, (d / STEP).min(1.0), buttons);
+        let mut buttons = if jump && tick == 0 { BTN_JUMP } else { 0 };
+        if crouch && tick >= TUCK_TICKS && s.vel_y != 0.0 {
+            buttons |= BTN_CROUCH;
+        }
+        s = move_on_foot(map, s, yaw, 0.0, (d / STEP).min(1.0), buttons);
     }
     false
 }

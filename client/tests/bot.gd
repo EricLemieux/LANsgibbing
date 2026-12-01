@@ -1,8 +1,9 @@
 # Headless end-to-end check of the client net code against a running server.
 #   godot --headless --path client --script res://tests/bot.gd -- [options]
 # Every bot first walks from its spawn toward where it faces for three
-# seconds, jumping twice, then sprinting and crouching for a while each,
-# and checks that client prediction matched the server for every input,
+# seconds, jumping twice, then sprinting, then crouch jumping (crouching
+# just after a third jump, through the landing, then standing up), and
+# checks that client prediction matched the server for every input,
 # collisions included, and that snapshots showed it sprinting and crouched.
 # Options:
 #   --server HOST:PORT   default 127.0.0.1:7777
@@ -56,12 +57,12 @@ const NetScript := preload("res://net/net.gd")
 const Prediction := preload("res://game/prediction.gd")
 const Interpolation := preload("res://game/interpolation.gd")
 const WALK_INPUTS := P.TICK_RATE * 3
-const JUMP_AT_SEQS := [40, 60]
+const JUMP_AT_SEQS := [40, 60, 72]
 ## Walk inputs from SPRINT_FROM sprint, then from CROUCH_FROM crouch, then
 ## from STAND_FROM walk standing up again, as later checks expect.
 const SPRINT_FROM := 62
-const CROUCH_FROM := 72
-const STAND_FROM := 84
+const CROUCH_FROM := 74
+const STAND_FROM := 86
 ## With walls in the way the walk can stop early; it must cover at least this.
 const MIN_WALK_METRES := 2.0
 

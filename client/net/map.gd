@@ -1,8 +1,10 @@
 extends RefCounted
 ## Map data and collision, mirrored from server/src/map.rs. The server sends
 ## the map text in MapData; prediction uses `walk_axis`, `sweep_axis`,
-## `snap_down` and `on_ground`, so they must make the same decisions as the
-## Rust versions. See map.rs for how rotated boxes collide.
+## `snap_down`, `on_ground` and `player_fits`, so they must make the same
+## decisions as the Rust versions. See map.rs for how rotated boxes collide,
+## and how they collide with crouched players, whose collision box is
+## CROUCH_DROP shorter.
 
 const P := preload("res://net/protocol.gd")
 const MAGIC := "lansgibbing-map 1"
@@ -168,15 +170,37 @@ func clamp_to_bounds(pos: Vector3) -> Vector3:
 	return pos
 
 
+## True if a player at `pos`, crouched or not, is inside the bounds and clear
+## of every box.
+func player_fits(pos: Vector3, crouched := false) -> bool:
+	if pos.y < 0.0 or clamp_to_bounds(pos) != pos:
+		return false
+	var me_min := _player_min(pos)
+	var me_max := _player_max(pos, crouched)
+	for i in box_min.size():
+		if _overlaps_except(me_min, me_max, box_min[i], box_max[i], -1):
+			return false
+	var shrink := _shrink(crouched)
+	for i in obb_centre.size():
+		if _obb_contains(i, pos, shrink):
+			return false
+	return true
+
+
+## How tall a player's collision box is, standing or crouched.
+static func player_height(crouched: bool) -> float:
+	return P.PLAYER_HEIGHT - P.CROUCH_DROP if crouched else P.PLAYER_HEIGHT
+
+
 ## Moves a player along one axis (0 = X, 1 = Y, 2 = Z), stopping at the first
 ## box in the way. Returns [new position, whether a box stopped it, whether
 ## that box's sides are taller than a step, the outward normal of the rotated
 ## box face that stopped it or Vector3.ZERO].
-func sweep_axis(pos: Vector3, axis: int, delta: float) -> Array:
+func sweep_axis(pos: Vector3, axis: int, delta: float, crouched := false) -> Array:
 	var me_min := _player_min(pos)
-	var me_max := _player_max(pos)
+	var me_max := _player_max(pos, crouched)
 	var lo := 0.0 if axis == 1 else P.PLAYER_HALF_WIDTH
-	var hi := P.PLAYER_HEIGHT if axis == 1 else P.PLAYER_HALF_WIDTH
+	var hi := player_height(crouched) if axis == 1 else P.PLAYER_HALF_WIDTH
 	var target: float = pos[axis] + delta
 	var blocked := false
 	# The top of the nearest box in the way.
@@ -206,10 +230,11 @@ func sweep_axis(pos: Vector3, axis: int, delta: float) -> Array:
 		var s := signf(delta)
 		var dir := Vector3.ZERO
 		dir[axis] = s
+		var shrink := _shrink(crouched)
 		for i in obb_centre.size():
 			if not _inside_except(obb_min[i], obb_max[i], pos, axis):
 				continue
-			var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, dir)
+			var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, dir, shrink)
 			if e.w == INF:
 				continue
 			var limit: float = pos[axis] + s * e.w
@@ -226,52 +251,53 @@ func sweep_axis(pos: Vector3, axis: int, delta: float) -> Array:
 ## `resting` player steps up onto it if that gets farther and lands on
 ## walkable ground, and a steep rotated face makes them slide along it.
 ## Mirrors walk_axis in map.rs.
-func walk_axis(pos: Vector3, axis: int, delta: float, resting: bool) -> Vector3:
-	var flat: Array = sweep_axis(pos, axis, delta)
+func walk_axis(pos: Vector3, axis: int, delta: float, resting: bool, crouched := false) -> Vector3:
+	var flat: Array = sweep_axis(pos, axis, delta, crouched)
 	var stopped: Vector3 = flat[0]
 	if not flat[1]:
 		return stopped
 	if resting and not flat[2]:
-		var up: Vector3 = sweep_axis(pos, 1, P.STEP_HEIGHT)[0]
-		var across: Vector3 = sweep_axis(up, axis, delta)[0]
+		var up: Vector3 = sweep_axis(pos, 1, P.STEP_HEIGHT, crouched)[0]
+		var across: Vector3 = sweep_axis(up, axis, delta, crouched)[0]
 		var s := signf(delta)
 		if (across[axis] - pos[axis]) * s > (stopped[axis] - pos[axis]) * s:
-			var down: Vector3 = sweep_axis(across, 1, pos.y - up.y)[0]
+			var down: Vector3 = sweep_axis(across, 1, pos.y - up.y, crouched)[0]
 			down.y = maxf(down.y, 0.0)
-			if on_ground(down):
+			if on_ground(down, crouched):
 				return down
 	var n: Vector3 = flat[3]
 	if n != Vector3.ZERO and absf(n.y) < P.WALKABLE_NORMAL_Y:
-		return _slide(pos, axis, delta, stopped, n)
+		return _slide(pos, axis, delta, stopped, n, crouched)
 	return stopped
 
 
 ## Where a player who was standing on something, and has walked down a slope
 ## or off a step, lands: on walkable ground at most STEP_HEIGHT below. Null if
 ## there isn't any.
-func snap_down(pos: Vector3):
-	var swept: Array = sweep_axis(pos, 1, -P.STEP_HEIGHT)
+func snap_down(pos: Vector3, crouched := false):
+	var swept: Array = sweep_axis(pos, 1, -P.STEP_HEIGHT, crouched)
 	var p: Vector3 = swept[0]
 	if p.y <= 0.0:
 		p.y = 0.0
 	elif not swept[1]:
 		return null
-	return p if on_ground(p) else null
+	return p if on_ground(p, crouched) else null
 
 
 ## True if the player is standing on the floor or on walkable ground.
-func on_ground(pos: Vector3) -> bool:
+func on_ground(pos: Vector3, crouched := false) -> bool:
 	if pos.y <= COLLISION_EPS:
 		return true
 	var me_min := _player_min(pos)
-	var me_max := _player_max(pos)
+	var me_max := _player_max(pos, crouched)
 	for i in box_min.size():
 		if absf(me_min.y - box_max[i].y) <= COLLISION_EPS and _overlaps_except(me_min, me_max, box_min[i], box_max[i], 1):
 			return true
+	var shrink := _shrink(crouched)
 	for i in obb_centre.size():
 		if not _inside_except(obb_min[i], obb_max[i], pos, 1):
 			continue
-		var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, Vector3.DOWN)
+		var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, Vector3.DOWN, shrink)
 		if e.w <= COLLISION_EPS and e.y >= P.WALKABLE_NORMAL_Y:
 			return true
 	return false
@@ -373,10 +399,11 @@ static func _obb_faces(n: Vector3, centre: Vector3, half: Vector3, axes: Array[V
 
 
 ## Where a player at p moving along unit dir first touches a convex region:
-## the positions inside region_min..region_max and slabs first..last - 1.
-## Returns the outward normal of the face touched in xyz and the distance in
-## w, or NO_HIT. Mirrors enter() in map.rs.
-func _enter(region_min: Vector3, region_max: Vector3, first: int, last: int, p: Vector3, dir: Vector3) -> Vector4:
+## the positions inside region_min..region_max and slabs first..last - 1,
+## moved for a player `shrink` shorter than standing (see _shrunk). Returns
+## the outward normal of the face touched in xyz and the distance in w, or
+## NO_HIT. Mirrors enter() in map.rs.
+func _enter(region_min: Vector3, region_max: Vector3, first: int, last: int, p: Vector3, dir: Vector3, shrink := 0.0) -> Vector4:
 	var hit := -INF
 	var normal := Vector3.ZERO
 	var t_in := -INF
@@ -394,6 +421,9 @@ func _enter(region_min: Vector3, region_max: Vector3, first: int, last: int, p: 
 			n = slab_n[k]
 			lo = slab_lo[k]
 			hi = slab_hi[k]
+		var faces := _shrunk(n, lo, hi, shrink)
+		lo = faces.x
+		hi = faces.y
 		var x := n.dot(p)
 		var v := n.dot(dir)
 		if absf(v) < PARALLEL:
@@ -416,7 +446,7 @@ func _enter(region_min: Vector3, region_max: Vector3, first: int, last: int, p: 
 
 ## The rest of a move along `axis` that a steep rotated face with outward
 ## normal n stopped at `stopped`, redirected level along the face.
-func _slide(pos: Vector3, axis: int, delta: float, stopped: Vector3, n: Vector3) -> Vector3:
+func _slide(pos: Vector3, axis: int, delta: float, stopped: Vector3, n: Vector3, crouched: bool) -> Vector3:
 	var s := signf(delta)
 	var h := sqrt(n.x * n.x + n.z * n.z)
 	var mx := n.x / h
@@ -429,32 +459,63 @@ func _slide(pos: Vector3, axis: int, delta: float, stopped: Vector3, n: Vector3)
 	var rest: float = absf(delta) - (stopped[axis] - pos[axis]) * s
 	if l < PARALLEL or rest <= 0.0:
 		return stopped
-	return _cast(stopped, along * (1.0 / l), rest * l)
+	return _cast(stopped, along * (1.0 / l), rest * l, crouched)
 
 
 ## Moves a player from pos along unit dir by dist, stopping at the first box
 ## in the way.
-func _cast(pos: Vector3, dir: Vector3, dist: float) -> Vector3:
+func _cast(pos: Vector3, dir: Vector3, dist: float, crouched: bool) -> Vector3:
 	var best := dist
-	var below := Vector3(P.PLAYER_HALF_WIDTH, P.PLAYER_HEIGHT, P.PLAYER_HALF_WIDTH)
+	var below := Vector3(P.PLAYER_HALF_WIDTH, player_height(crouched), P.PLAYER_HALF_WIDTH)
 	var beside := Vector3(P.PLAYER_HALF_WIDTH, 0.0, P.PLAYER_HALF_WIDTH)
 	for i in box_min.size():
 		var e := _enter(box_min[i] - below, box_max[i] + beside, 0, 0, pos, dir)
 		if e.w < INF:
 			best = minf(best, e.w)
+	var shrink := _shrink(crouched)
 	for i in obb_centre.size():
-		var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, dir)
+		var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, dir, shrink)
 		if e.w < INF:
 			best = minf(best, e.w)
 	return pos + dir * best
+
+
+## True if a player at p, `shrink` shorter than standing, overlaps rotated
+## box i by more than COLLISION_EPS. Mirrors Obb::contains in map.rs.
+func _obb_contains(i: int, p: Vector3, shrink: float) -> bool:
+	for k in range(obb_slabs[i] - 3, obb_slabs[i + 1]):
+		var n: Vector3
+		var faces: Vector2
+		if k < obb_slabs[i]:
+			var a := k - obb_slabs[i] + 3
+			n = AXES[a]
+			faces = _shrunk(n, obb_min[i][a], obb_max[i][a], shrink)
+		else:
+			n = slab_n[k]
+			faces = _shrunk(n, slab_lo[k], slab_hi[k], shrink)
+		var x := n.dot(p)
+		if not (x > faces.x + COLLISION_EPS and x < faces.y - COLLISION_EPS):
+			return false
+	return true
+
+
+## How much shorter than standing a player's collision box is.
+static func _shrink(crouched: bool) -> float:
+	return P.CROUCH_DROP if crouched else 0.0
+
+
+## A rotated box region's face pair (lo, hi) along unit n, built for standing
+## players, moved for one `shrink` shorter. Mirrors shrunk() in map.rs.
+static func _shrunk(n: Vector3, lo: float, hi: float, shrink: float) -> Vector2:
+	return Vector2(lo + shrink * maxf(n.y, 0.0), hi - shrink * maxf(-n.y, 0.0))
 
 
 static func _player_min(pos: Vector3) -> Vector3:
 	return Vector3(pos.x - P.PLAYER_HALF_WIDTH, pos.y, pos.z - P.PLAYER_HALF_WIDTH)
 
 
-static func _player_max(pos: Vector3) -> Vector3:
-	return Vector3(pos.x + P.PLAYER_HALF_WIDTH, pos.y + P.PLAYER_HEIGHT, pos.z + P.PLAYER_HALF_WIDTH)
+static func _player_max(pos: Vector3, crouched := false) -> Vector3:
+	return Vector3(pos.x + P.PLAYER_HALF_WIDTH, pos.y + player_height(crouched), pos.z + P.PLAYER_HALF_WIDTH)
 
 
 static func _overlaps_except(a_min: Vector3, a_max: Vector3, b_min: Vector3, b_max: Vector3, skip: int) -> bool:

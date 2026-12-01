@@ -74,11 +74,21 @@ func reconcile(e: Dictionary, ack: int) -> void:
 	# doesn't stretch across it.
 	prev_state.pos += s.pos - state.pos
 	prev_state.alive = s.alive
+	if s.crouched != state.crouched:
+		prev_state.crouched = s.crouched
 	state = s
 
 
 func render_pos() -> Vector3:
 	return prev_state.pos.lerp(state.pos, Engine.get_physics_interpolation_fraction())
+
+
+## Our eye, lerped the same way. Crouching in the air raises the feet as
+## far as it lowers the eye above them, so the eye doesn't move.
+func render_eye() -> Vector3:
+	var before := prev_state.pos + Vector3.UP * Movement.eye_height(prev_state.crouched)
+	var after := state.pos + Vector3.UP * Movement.eye_height(state.crouched)
+	return before.lerp(after, Engine.get_physics_interpolation_fraction())
 
 
 static func _from_snapshot(e: Dictionary) -> Movement.State:

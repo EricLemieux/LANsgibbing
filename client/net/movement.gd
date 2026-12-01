@@ -51,35 +51,36 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 		s.cooldowns[i] = maxi(s.cooldowns[i] - 1, 0)
 	var pressed := buttons & ~s.prev_buttons
 	s.prev_buttons = buttons
-	var on_foot := s.alive and s.vehicle < 0
-	var now := stance(buttons, move.y) if on_foot else [false, false]
-	s.sprinting = now[0]
-	s.crouched = now[1]
 	# Inside a vehicle nobody walks or shoots.
-	if not on_foot:
+	if not s.alive or s.vehicle >= 0:
+		s.sprinting = false
+		s.crouched = false
 		return P.WEAPON_NONE
 	# Standing on something, or just bumped a ceiling, after the last input.
 	var resting := s.vel_y == 0.0
+	_crouch(s, buttons & P.BTN_CROUCH != 0, resting, map)
+	s.sprinting = sprinting(buttons, move.y, s.crouched)
 	if move.length() > 1.0:
 		move = move.normalized()
 	var sn := sin(yaw)
 	var cs := cos(yaw)
+	# Crouching slows a player down on the ground, not in the air.
 	var speed := P.MOVE_SPEED
 	if s.sprinting:
 		speed = P.SPRINT_SPEED
-	elif s.crouched:
+	elif s.crouched and resting:
 		speed = P.CROUCH_SPEED
 	var stride := speed * DT
 	# right = (cos, 0, -sin), forward = (-sin, 0, -cos)
-	s.pos = map.walk_axis(s.pos, 0, (cs * move.x - sn * move.y) * stride, resting)
-	s.pos = map.walk_axis(s.pos, 2, (-sn * move.x - cs * move.y) * stride, resting)
+	s.pos = map.walk_axis(s.pos, 0, (cs * move.x - sn * move.y) * stride, resting, s.crouched)
+	s.pos = map.walk_axis(s.pos, 2, (-sn * move.x - cs * move.y) * stride, resting, s.crouched)
 	s.pos = map.clamp_to_bounds(s.pos)
 
-	var jumped: bool = buttons & P.BTN_JUMP and map.on_ground(s.pos)
+	var jumped: bool = buttons & P.BTN_JUMP and map.on_ground(s.pos, s.crouched)
 	if jumped:
 		s.vel_y = P.JUMP_SPEED
 	s.vel_y -= P.GRAVITY * DT
-	var swept: Array = map.sweep_axis(s.pos, 1, s.vel_y * DT)
+	var swept: Array = map.sweep_axis(s.pos, 1, s.vel_y * DT, s.crouched)
 	s.pos = swept[0]
 	# Landing on a box, or bumping your head on one.
 	if swept[1]:
@@ -89,7 +90,7 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 		s.vel_y = 0.0
 	elif resting and not jumped and not swept[1]:
 		# Walked down a slope or off a step: stay on the ground.
-		var snapped = map.snap_down(s.pos)
+		var snapped = map.snap_down(s.pos, s.crouched)
 		if snapped != null:
 			s.pos = snapped
 			s.vel_y = 0.0
@@ -109,12 +110,32 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 	return P.WEAPON_NONE
 
 
-## [sprinting, crouched] for an input with `buttons` held, moving `move_y`
-## forward, on foot. Crouching wins over sprinting, and only running
-## forward is sprinting.
-static func stance(buttons: int, move_y: float) -> Array:
-	var crouched := buttons & P.BTN_CROUCH != 0
-	return [buttons & P.BTN_SPRINT != 0 and not crouched and move_y > 0.0, crouched]
+## Whether an input with `buttons` held, moving `move_y` forward, has a
+## player on foot sprinting, given whether it left them crouched. Only
+## running forward standing up is sprinting.
+static func sprinting(buttons: int, move_y: float, crouched: bool) -> bool:
+	return buttons & P.BTN_SPRINT != 0 and not crouched and move_y > 0.0
+
+
+## Crouching and standing up, at the start of an input, if they `want` to
+## be crouched. Crouching always works: on the ground (`resting`) it lowers
+## their top, in the air it pulls their feet up CROUCH_DROP. Standing up
+## needs room: in the air the feet go back down if they can, or else the
+## top goes up; on the ground the top goes up. Mirrors crouch() in sim.rs.
+static func _crouch(s: State, want: bool, resting: bool, map) -> void:
+	if want and not s.crouched:
+		s.crouched = true
+		if not resting:
+			s.pos.y += P.CROUCH_DROP
+	elif not want and s.crouched:
+		var tries: Array[Vector3] = [s.pos]
+		if not resting:
+			tries.push_front(Vector3(s.pos.x, s.pos.y - P.CROUCH_DROP, s.pos.z))
+		for p in tries:
+			if map.player_fits(p):
+				s.pos = p
+				s.crouched = false
+				return
 
 
 ## How far above their feet a player's eye is.

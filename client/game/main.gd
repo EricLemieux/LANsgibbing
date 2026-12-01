@@ -37,9 +37,6 @@ const CameraRig := preload("res://game/camera_rig.gd")
 const MOUSE_SENSITIVITY := 0.0025
 ## Radians per second with the right stick all the way over.
 const STICK_LOOK_SPEED := 3.0
-## Crouching or standing, the camera moves to the new eye height at this
-## many metres per second. Shots leave from there at once.
-const CROUCH_EYE_SPEED := 5.0
 
 ## Where we aim. The camera adds recoil and shake on top only as drawn.
 var _yaw := 0.0
@@ -64,9 +61,6 @@ var _using_pad := false
 ## until it's clicked again.
 var _pad_sprint := false
 var _pad_crouch := false
-## How high above our feet the camera is, easing between standing and
-## crouched.
-var _eye_height := P.EYE_HEIGHT
 var _last_tick := 0
 var _last_ack := 0
 var _has_snapshot := false
@@ -165,9 +159,8 @@ func _process(delta: float) -> void:
     _interp.advance(delta)
     var mine := _prediction.state
     var riding := _interp.sample_vehicle(mine.vehicle) if mine.vehicle >= 0 else {}
-    _eye_height = move_toward(_eye_height, Movement.eye_height(mine.crouched), CROUCH_EYE_SPEED * delta)
     if riding.is_empty():
-        _camera.first_person(_prediction.render_pos() + Vector3.UP * _eye_height, _yaw, _pitch)
+        _camera.first_person(_prediction.render_eye(), _yaw, _pitch)
     else:
         _camera.chase(riding, _yaw, _pitch)
     # Sprinting puts the gun away.
