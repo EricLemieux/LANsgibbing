@@ -7,6 +7,9 @@ const P := preload("res://net/protocol.gd")
 const Models := preload("res://game/models.gd")
 ## How fast pickups turn, in radians per second.
 const SPIN := 1.5
+## How wide a square of merged map boxes is on X and Z, in metres. Each one
+## is culled on its own.
+const CHUNK := 32.0
 
 ## What each weapon spawner holds (P.WEAPON_NONE when empty), from the
 ## server, in map order.
@@ -45,23 +48,25 @@ func build(map, mode: String) -> void:
 	floor_mesh.material_override = Models.checker(Color(0.35, 0.37, 0.4), Color(0.5, 0.52, 0.55))
 	add_child(floor_mesh)
 
-	# One material per colour, so boxes of a colour share it.
-	var box_mats := {}
-	for c in Array(map.box_colour) + Array(map.obb_colour):
-		if not box_mats.has(c):
-			box_mats[c] = Models.box_material(c)
+	# Boxes merged into one mesh per CHUNK square (by centre), one for the
+	# coloured boxes and one for the checkered, so the map takes tens of draw
+	# calls rather than one or two per box. Each box's colour goes on its
+	# vertices.
+	var box_mats := [Models.box_material(false), Models.box_material(true)]
+	var chunks := {}
 	for i in map.box_min.size():
-		var size: Vector3 = map.box_max[i] - map.box_min[i]
-		add_child(Models.box(map.box_min[i] + size / 2, size, box_mats[map.box_colour[i]]))
+		var half: Vector3 = (map.box_max[i] - map.box_min[i]) / 2
+		var centre: Vector3 = map.box_min[i] + half
+		_add_box(_chunk(chunks, map.box_colour[i], centre), centre, half, Basis.IDENTITY, map.box_colour[i])
 	for i in map.obb_centre.size():
-		var mesh := BoxMesh.new()
-		mesh.size = map.obb_half[i] * 2
-		var box := MeshInstance3D.new()
-		box.mesh = mesh
 		var axes: PackedVector3Array = map.obb_axes.slice(3 * i, 3 * i + 3)
-		box.transform = Transform3D(Basis(axes[0], axes[1], axes[2]), map.obb_centre[i])
-		box.material_override = box_mats[map.obb_colour[i]]
-		add_child(box)
+		_add_box(_chunk(chunks, map.obb_colour[i], map.obb_centre[i]), map.obb_centre[i], map.obb_half[i],
+			Basis(axes[0], axes[1], axes[2]), map.obb_colour[i])
+	for key in chunks:
+		var chunk := MeshInstance3D.new()
+		chunk.mesh = chunks[key].commit()
+		chunk.material_override = box_mats[int(key[0])]
+		add_child(chunk)
 
 	# Weapon spawners: a pad on the ground, with the weapon turning above it
 	# once the server says what's there.
@@ -112,6 +117,37 @@ func build(map, mode: String) -> void:
 	print("map %s (%s): %d boxes, %d of them rotated, %d weapon spawners, %d health packs, %d barrels, %d vehicles" % [
 		map.name, mode, map.box_count(), map.obb_centre.size(), map.weapons.size(), map.health_packs.size(),
 		map.barrels.size(), map.vehicles.size()])
+
+
+## The SurfaceTool that takes a box of `colour` centred at `centre`: its
+## CHUNK square's checkered one if `colour` is transparent (no colour of its
+## own), or the coloured one. Starts it if it's the first.
+static func _chunk(chunks: Dictionary, colour: Color, centre: Vector3) -> SurfaceTool:
+	var key := [colour.a == 0, floori(centre.x / CHUNK), floori(centre.z / CHUNK)]
+	if not chunks.has(key):
+		var tool := SurfaceTool.new()
+		tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+		chunks[key] = tool
+	return chunks[key]
+
+
+## Adds a box's 6 faces to `tool` in `colour`: centred at `centre`, `half`
+## its size along each column of `axes` (unit length, right-handed).
+static func _add_box(tool: SurfaceTool, centre: Vector3, half: Vector3, axes: Basis, colour: Color) -> void:
+	tool.set_color(colour)
+	for a in 3:
+		var u := axes[a] * half[a]
+		var v := axes[(a + 1) % 3] * half[(a + 1) % 3]
+		var w := axes[(a + 2) % 3] * half[(a + 2) % 3]
+		for side in [-1.0, 1.0]:
+			var mid: Vector3 = centre + u * side
+			# Clockwise seen from outside, which Godot draws as the front.
+			var corners := [mid - v - w, mid + v - w, mid + v + w, mid - v + w]
+			if side > 0:
+				corners.reverse()
+			tool.set_normal(axes[a] * side)
+			for k in [0, 1, 2, 0, 2, 3]:
+				tool.add_vertex(corners[k])
 
 
 ## Drops the map and everything on it.

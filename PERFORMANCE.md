@@ -63,10 +63,11 @@ Baseline, client, vale with 15 bots:
   - Related, riskier: polling `Net` at the start of `_physics_process` as well would make acks arrive sooner and shorten the pending list. That changes input timing, so only do it with the e2e bots watching prediction error (they fail above 1 mm).
   - Check: `just e2e` (prediction error must stay 0), and the "pred error" line in the in-game debug text.
 
-- [ ] **Merge the map's boxes into a few meshes.**
-  - Why: `level.gd` `build()` adds one `MeshInstance3D` with its own `BoxMesh` per box and per rotated box (`Models.box`). Vale's 757 boxes give about 1500 draw calls with the sun's shadow pass. The GTX 1650 copes (GPU 2 to 7 ms at 720p), but integrated graphics at a LAN party may not.
-  - Change: group boxes by material (they already share one per colour) and by a coarse X/Z chunk, say 32 m, and build one `ArrayMesh` per group with `SurfaceTool`, appending each box's 6 faces (rotated boxes through their `obb_axes` basis). Chunking keeps frustum culling working. Colourless boxes use `Models.checker`, which is world-triplanar, so its squares still line up on merged meshes. The map editor builds its own scene nodes, so it's unaffected.
-  - Check: draw calls in the perf autoload (expect tens, not 1500); screenshots before and after on vale and shipment under Xvfb; `just e2e`.
+- [x] **Merge the map's boxes into a few meshes.** Done.
+  - Why: `level.gd` `build()` added one `MeshInstance3D` with its own `BoxMesh` per box and per rotated box (`Models.box`). Vale's 757 boxes gave about 1500 draw calls with the sun's shadow pass. The GTX 1650 copes (GPU 2 to 7 ms at 720p), but integrated graphics at a LAN party may not.
+  - Change: `build()` now merges the boxes with `SurfaceTool` into one mesh per 32 m X/Z chunk (`CHUNK`, by box centre) for coloured boxes and one for checkered ones, so frustum culling still works chunk by chunk. Grouping by colour as first planned gave 339 meshes on vale, since its 34 colours are spread over every chunk, so colours go on the vertices instead (`vertex_color_is_srgb`, matching `albedo_color`). Vale has 48 box meshes; building them takes the same 30 ms as the old nodes did.
+  - Result: 4 fixed camera poses on vale at 720p went from 1030 to 1450 draw calls to 320 to 430, and renderer CPU from 2.1 to 3.0 ms to 1.0 to 1.2 ms. Shipment and ramps lost 3 to 30 calls (about 125 to 95). Screenshots match to within 220 of 717k pixels (3% fuzz). The rest of vale's calls are its 10 vehicles (about 140 meshes), the weapon spawners' guns, health packs and barrels.
+  - Not fixed: vale boxes 55/64 and 418/427 (lines in `maps/vale.map`) overlap with tops at the same height and different colours, so they z-fight. Merging changed which colour wins there; fix it in `maps_src/vale.tscn`.
 
 - [ ] **Decode snapshots more cheaply.** Lower priority; real work.
   - Why: `decode_server` (`protocol.gd:434`) builds a string-keyed `Dictionary` per entity and vehicle, plus small arrays for weapons and cooldowns, for 230 to 330 µs a packet on average.

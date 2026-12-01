@@ -444,13 +444,16 @@ static func barrel() -> Node3D:
 	return node
 
 
-## A map box's material: solid `colour`, or the default brown checker if
-## `colour` is transparent (a box with none of its own).
-static func box_material(colour: Color) -> StandardMaterial3D:
-	if colour.a == 0:
+## The material for merged map boxes: the default brown checker if
+## `checkered` (boxes with no colour of their own), or else each box's own
+## colour, taken from the mesh's vertex colours.
+static func box_material(checkered: bool) -> StandardMaterial3D:
+	if checkered:
 		return checker(BOX_COLOUR, Color(0.65, 0.55, 0.42))
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = colour
+	mat.vertex_color_use_as_albedo = true
+	# Map colours are sRGB, like albedo_color.
+	mat.vertex_color_is_srgb = true
 	return mat
 
 
