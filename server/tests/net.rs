@@ -619,10 +619,20 @@ fn flooding_client_is_disconnected() {
     std::thread::sleep(Duration::from_millis(300));
     c.pump();
     assert!(!c.disconnected);
-    for seq in 61..=400 {
-        c.send(&ClientMsg::Input(Input { seq, ..Default::default() }));
-    }
-    c.wait_until(|c| c.disconnected);
+    // Then a steady flood, the way a real one arrives. Sent all at once, the
+    // kernel drops much of it when the server's socket buffer fills, and too
+    // little gets through to count as flooding.
+    let mut seq = 60;
+    c.wait_until(|c| {
+        if c.disconnected {
+            return true;
+        }
+        for _ in 0..8 {
+            seq += 1;
+            c.send(&ClientMsg::Input(Input { seq, ..Default::default() }));
+        }
+        false
+    });
     assert!(c.inbox.contains(&ServerMsg::Reject(RejectReason::ProtocolError)));
     calm.wait_until(|c| c.inbox.contains(&ServerMsg::PlayerLeft { player_id: id }));
     assert!(!calm.disconnected);

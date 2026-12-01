@@ -19,7 +19,7 @@ var state := Movement.State.new()
 var prev_state := Movement.State.new()
 ## How far the prediction for the newest acked input was from the server, in
 ## metres. Zero while the GDScript and Rust movement code agree. Inputs where
-## either side had the player in a vehicle don't count.
+## either side had the player dead or in a vehicle don't count.
 var last_error := 0.0
 var max_error := 0.0
 var mispredictions := 0
@@ -46,7 +46,7 @@ func reset(e: Dictionary) -> void:
 func apply(seq: int, move: Vector2, yaw: float, buttons: int) -> int:
 	prev_state = state.copy()
 	var fired := Movement.step(state, move, yaw, buttons, map)
-	_pending.append({"seq": seq, "move": move, "yaw": yaw, "buttons": buttons, "pos": state.pos, "on_foot": state.vehicle < 0})
+	_pending.append({"seq": seq, "move": move, "yaw": yaw, "buttons": buttons, "pos": state.pos, "walking": _walking(state)})
 	if _pending.size() > MAX_PENDING:
 		_pending.pop_front()
 	return fired
@@ -57,8 +57,9 @@ func reconcile(e: Dictionary, ack: int) -> void:
 		var done: Dictionary = _pending.pop_front()
 		if done.seq == ack:
 			_acked_buttons = done.buttons
-			# Getting in or out moves the player in a way we don't predict.
-			if done.on_foot and e.vehicle < 0:
+			# Respawning, and getting in or out, move the player in ways we
+			# don't predict. The server respawns before running the input.
+			if done.walking and e.alive and e.vehicle < 0:
 				last_error = e.pos.distance_to(done.pos)
 				max_error = maxf(max_error, last_error)
 				if last_error > 0.001:
@@ -69,7 +70,7 @@ func reconcile(e: Dictionary, ack: int) -> void:
 	for input in _pending:
 		Movement.step(s, input.move, input.yaw, input.buttons, map)
 		input.pos = s.pos
-		input.on_foot = s.vehicle < 0
+		input.walking = _walking(s)
 	# Shift the previous frame by the same correction so the render lerp
 	# doesn't stretch across it.
 	prev_state.pos += s.pos - state.pos
@@ -89,6 +90,10 @@ func render_eye() -> Vector3:
 	var before := prev_state.pos + Vector3.UP * Movement.eye_height(prev_state.crouched)
 	var after := state.pos + Vector3.UP * Movement.eye_height(state.crouched)
 	return before.lerp(after, Engine.get_physics_interpolation_fraction())
+
+
+static func _walking(s: Movement.State) -> bool:
+	return s.alive and s.vehicle < 0
 
 
 static func _from_snapshot(e: Dictionary) -> Movement.State:

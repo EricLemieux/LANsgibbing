@@ -22,7 +22,9 @@
 #                        our rating to rise above 1000 (needs a server with a
 #                        database), and the next round to start
 #   --victim             then stand still until killed and respawned
-#   --strafe             with --victim: strafe left and right instead
+#   --strafe             with --victim: strafe left and right instead, and
+#                        keep strafing while dead, with prediction exact
+#                        through the respawn
 #   --accuracy PCT       with --shoot: at least PCT% of shots must hit
 #   --headshots          with --shoot: aim at the head and expect every hit
 #                        to be a headshot (otherwise aim at the chest and
@@ -292,9 +294,13 @@ func _process(delta: float) -> bool:
 				# 2.5 m one way, then back, at full speed.
 				sent += 1
 				var dir := 1.0 if (sent / (P.TICK_RATE / 2)) % 2 == 0 else -1.0
-				net.send_input(Vector2(dir, 0), spawn_yaw, 0.0)
+				var seq: int = net.send_input(Vector2(dir, 0), spawn_yaw, 0.0)
+				prediction.apply(seq, Vector2(dir, 0), spawn_yaw, 0)
 			var me: Dictionary = latest.get(net.player_id, {})
 			if died and not me.is_empty() and me.alive and me.health == P.MAX_HEALTH:
+				if prediction.mispredictions > 0:
+					_finish("prediction drifted through the respawn: %d misses, max error %.4f m" % [prediction.mispredictions, prediction.max_error])
+					return false
 				print("respawned at %s" % me.pos)
 				_pass()
 		"holding":
