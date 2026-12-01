@@ -458,15 +458,19 @@ static func box_material(checkered: bool) -> StandardMaterial3D:
 
 
 ## World-space triplanar checker with 1 m squares, so scale reads the same
-## on the floor and on every box.
+## on the floor and on every box. MSAA only smooths polygon edges, so the
+## squares' edges need a texture big enough to filter (128 texels a square)
+## and mipmaps, or distant floors shimmer.
 static func checker(dark: Color, light: Color) -> StandardMaterial3D:
-	var img := Image.create(2, 2, false, Image.FORMAT_RGB8)
+	const SQUARE := 128
+	var img := Image.create(SQUARE * 2, SQUARE * 2, false, Image.FORMAT_RGB8)
 	img.fill(dark)
-	img.set_pixel(0, 0, light)
-	img.set_pixel(1, 1, light)
+	img.fill_rect(Rect2i(0, 0, SQUARE, SQUARE), light)
+	img.fill_rect(Rect2i(SQUARE, SQUARE, SQUARE, SQUARE), light)
+	img.generate_mipmaps()
 	var mat := StandardMaterial3D.new()
 	mat.albedo_texture = ImageTexture.create_from_image(img)
-	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	mat.uv1_triplanar = true
 	mat.uv1_world_triplanar = true
 	mat.uv1_scale = Vector3.ONE * 0.5
