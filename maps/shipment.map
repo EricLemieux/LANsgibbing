@@ -30,3 +30,12 @@ spawn -6.5 0.0 -14.5 -3.142
 spawn -2.5 0.0 14.5 0.785
 vehicle -10.0 0.0 -10.0 -0.785 car
 vehicle 10.0 0.0 10.0 2.356 car
+health 0.0 0.0 0.0
+health -8.5 0.0 -8.5
+health 10.0 1.0 -10.0
+health -10.0 1.0 10.0
+health 8.5 0.0 8.5
+barrel -10.5 0.0 0.0
+barrel 10.5 0.0 0.0
+barrel 0.0 0.0 10.5
+barrel 0.0 0.0 -10.5

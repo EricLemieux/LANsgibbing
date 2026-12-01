@@ -1,6 +1,8 @@
 [gd_scene format=3 uid="uid://4quabwq7p0nu"]
 
 [ext_resource type="Script" uid="uid://dleysx7hissa3" path="res://tools/vehicle_spawner.gd" id="1_1h4wl"]
+[ext_resource type="Script" uid="uid://cuyqpknrbnb5" path="res://tools/barrel.gd" id="2_erffo"]
+[ext_resource type="Script" uid="uid://drfu57wk31qq" path="res://tools/health_pack.gd" id="3_6oyit"]
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_3wutl"]
 albedo_color = Color(0.671875, 0.671875, 0.671875, 1)
@@ -168,3 +170,42 @@ script = ExtResource("1_1h4wl")
 [node name="Car2" type="Marker3D" parent="Vehicles" unique_id=1895960766]
 transform = Transform3D(-0.7071067, 0, 0.7071067, 0, 1, 0, -0.7071067, 0, -0.7071067, 10, 0, 10)
 script = ExtResource("1_1h4wl")
+
+[node name="Barrels" type="Node3D" parent="." unique_id=1784067501]
+
+[node name="Barrel" type="Marker3D" parent="Barrels" unique_id=1248806451]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10.5, 1.9073486e-06, 0)
+script = ExtResource("2_erffo")
+
+[node name="Barrel2" type="Marker3D" parent="Barrels" unique_id=1120588309]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 10.5, 1.9073486e-06, 0)
+script = ExtResource("2_erffo")
+
+[node name="Barrel3" type="Marker3D" parent="Barrels" unique_id=644808505]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.9073486e-06, 10.5)
+script = ExtResource("2_erffo")
+
+[node name="Barrel4" type="Marker3D" parent="Barrels" unique_id=1965742954]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -10.5)
+script = ExtResource("2_erffo")
+
+[node name="HealthPacks" type="Node3D" parent="." unique_id=1084931010]
+
+[node name="HealthPack" type="Marker3D" parent="HealthPacks" unique_id=159929645]
+script = ExtResource("3_6oyit")
+
+[node name="HealthPack2" type="Marker3D" parent="HealthPacks" unique_id=924310965]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8.5, 0, -8.5)
+script = ExtResource("3_6oyit")
+
+[node name="HealthPack3" type="Marker3D" parent="HealthPacks" unique_id=440782869]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 1, -10)
+script = ExtResource("3_6oyit")
+
+[node name="HealthPack4" type="Marker3D" parent="HealthPacks" unique_id=735718608]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10, 1, 10)
+script = ExtResource("3_6oyit")
+
+[node name="HealthPack5" type="Marker3D" parent="HealthPacks" unique_id=129955961]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.5, 0, 8.5)
+script = ExtResource("3_6oyit")
