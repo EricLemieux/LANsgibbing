@@ -16,6 +16,11 @@
 //! faces whose outward normal points down (the player's top meeting the
 //! box) come up by CROUCH_DROP times the normal's Y. For standing players
 //! that's a move of exactly 0.
+//!
+//! Queries don't test every box: `Grid` lists the boxes by where they are on
+//! X and Z, and each query tests the ones listed near it, in map order. A box
+//! left out could never have changed the answer, so it's the same as testing
+//! them all.
 
 use crate::protocol::{
     VehicleKind, Weapon, CROUCH_DROP, PLAYER_HEIGHT, PLAYER_HALF_WIDTH, STEP_HEIGHT, WALKABLE_NORMAL_Y,
@@ -39,6 +44,11 @@ pub const COLLISION_EPS: f32 = 1e-4;
 /// Below this (a sine, or a rate of change) two directions count as
 /// parallel. Rotated boxes drop face pairs that are this close to another.
 const PARALLEL: f32 = 1e-6;
+/// How wide a `Grid` cell is, in metres.
+const GRID_CELL: f32 = 4.0;
+/// Room a `Grid` adds round each box, so rounding at a cell's edge never
+/// leaves a box out of a cell it touches.
+const GRID_MARGIN: f32 = 0.01;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Aabb {
@@ -110,7 +120,27 @@ pub struct Map {
     pub health_packs: Vec<Vec3>,
     /// Where each barrel stands: the middle of its bottom.
     pub barrels: Vec<Vec3>,
+    grid: Grid,
 }
+
+/// The map's boxes by where they are on X and Z. Each cell lists every box
+/// whose region (the positions where a player's collision box would overlap
+/// it) reaches into the cell, axis-aligned boxes numbered by their index in
+/// `Map::boxes` and rotated ones after them, in ascending order.
+#[derive(Debug, Clone, PartialEq)]
+struct Grid {
+    /// The corner of cell (0, 0), on X and Z.
+    min: [f32; 2],
+    cell: f32,
+    cols: usize,
+    rows: usize,
+    /// Cell `row * cols + col` lists `items[cells[i]..cells[i + 1]]`.
+    cells: Vec<u32>,
+    items: Vec<u16>,
+}
+
+/// A set of boxes in `Grid` numbering.
+struct Near([u64; MAX_BOXES / 64]);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MapError {
@@ -270,6 +300,7 @@ impl Map {
         if spawns.is_empty() {
             return Err(err(0, "no spawn points".into()));
         }
+        let grid = Grid::new(&boxes, &obbs, GRID_CELL);
         let map = Map {
             name,
             source: source.to_string(),
@@ -281,6 +312,7 @@ impl Map {
             vehicles: Vec::new(),
             health_packs: Vec::new(),
             barrels: Vec::new(),
+            grid,
         };
         // A player has to be able to stand at each of these.
         let points = spawns.iter().map(|(n, s)| (*n, s.pos, "spawn"));
@@ -322,10 +354,11 @@ impl Map {
     /// True if a player at `pos`, crouched or not, is inside the bounds and
     /// clear of every box.
     pub fn player_fits(&self, pos: Vec3, crouched: bool) -> bool {
+        let near = self.near(pos, pos);
         pos[1] >= 0.0
             && self.clamp_to_bounds(pos) == pos
-            && !self.boxes.iter().any(|b| overlaps(&player_box(pos, crouched), b))
-            && !self.obbs.iter().any(|o| o.contains(pos, shrink(crouched)))
+            && !near.aabbs(self).any(|b| overlaps(&player_box(pos, crouched), b))
+            && !near.obbs(self).any(|o| o.contains(pos, shrink(crouched)))
     }
 
     /// Checks that a vehicle at rest at its spawner stays in bounds and clear
@@ -362,8 +395,9 @@ impl Map {
     /// True if `p` is inside some box, by more than COLLISION_EPS.
     pub fn solid_at(&self, p: Vec3) -> bool {
         let inside = |x: f32, lo: f32, hi: f32| x > lo + COLLISION_EPS && x < hi - COLLISION_EPS;
-        self.boxes.iter().any(|b| (0..3).all(|i| inside(p[i], b.min[i], b.max[i])))
-            || self.obbs.iter().any(|o| {
+        let near = self.near(p, p);
+        near.aabbs(self).any(|b| (0..3).all(|i| inside(p[i], b.min[i], b.max[i])))
+            || near.obbs(self).any(|o| {
                 let d = sub(p, o.centre);
                 (0..3).all(|i| inside(dot(d, o.axes[i]), -o.half[i], o.half[i]))
             })
@@ -390,10 +424,13 @@ impl Map {
         let me = player_box(pos, crouched);
         let (lo, hi) = (player_extent_neg(axis), player_extent_pos(axis, crouched));
         let mut target = pos[axis] + delta;
+        let mut end = pos;
+        end[axis] = target;
+        let near = self.near(pos, end);
         let mut blocked = false;
         // The top of the nearest box in the way.
         let mut top = 0.0;
-        for b in &self.boxes {
+        for b in near.aabbs(self) {
             if !overlaps_except(&me, b, axis) {
                 continue;
             }
@@ -418,7 +455,7 @@ impl Map {
         let mut out = Sweep { pos, blocked, wall: blocked && top > step_top, normal: None };
         out.pos[axis] = target;
         if delta != 0.0 && !self.obbs.is_empty() {
-            self.sweep_obbs(pos, axis, delta, step_top, shrink(crouched), &mut out);
+            self.sweep_obbs(&near, pos, axis, delta, shrink(crouched), &mut out);
         }
         out
     }
@@ -427,11 +464,12 @@ impl Map {
     /// rotated box in the way, if that's nearer than what already stopped
     /// it. Kept out of line so maps without rotated boxes pay nothing.
     #[inline(never)]
-    fn sweep_obbs(&self, pos: Vec3, axis: usize, delta: f32, step_top: f32, shrink: f32, out: &mut Sweep) {
+    fn sweep_obbs(&self, near: &Near, pos: Vec3, axis: usize, delta: f32, shrink: f32, out: &mut Sweep) {
+        let step_top = pos[1] + STEP_HEIGHT + COLLISION_EPS;
         let s = delta.signum();
         let mut dir = [0.0; 3];
         dir[axis] = s;
-        for o in &self.obbs {
+        for o in near.obbs(self) {
             if !inside_except(&o.region, pos, axis) {
                 continue;
             }
@@ -505,12 +543,13 @@ impl Map {
     /// stopping at the first box in the way.
     fn cast(&self, pos: Vec3, dir: Vec3, dist: f32, crouched: bool) -> Vec3 {
         let mut best = dist;
-        for b in &self.boxes {
+        let near = self.near(pos, add(pos, scale(dir, dist)));
+        for b in near.aabbs(self) {
             if let Some((t, _)) = enter(&grown(b, crouched), &[], pos, dir, 0.0) {
                 best = best.min(t);
             }
         }
-        for o in &self.obbs {
+        for o in near.obbs(self) {
             if let Some((t, _)) = o.enter(pos, dir, shrink(crouched)) {
                 best = best.min(t);
             }
@@ -541,8 +580,9 @@ impl Map {
         }
         let me = player_box(pos, crouched);
         let down = [0.0, -1.0, 0.0];
-        self.boxes.iter().any(|b| (me.min[1] - b.max[1]).abs() <= COLLISION_EPS && overlaps_except(&me, b, 1))
-            || self.obbs.iter().any(|o| {
+        let near = self.near(pos, pos);
+        near.aabbs(self).any(|b| (me.min[1] - b.max[1]).abs() <= COLLISION_EPS && overlaps_except(&me, b, 1))
+            || near.obbs(self).any(|o| {
                 inside_except(&o.region, pos, 1)
                     && o.enter(pos, down, shrink(crouched))
                         .is_some_and(|(t, n)| t <= COLLISION_EPS && n[1] >= WALKABLE_NORMAL_Y)
@@ -556,17 +596,209 @@ impl Map {
         if dir[1] < 0.0 {
             best = best.min(-origin[1] / dir[1]);
         }
-        for b in &self.boxes {
-            if let Some(t) = ray_aabb(origin, dir, b) {
-                best = best.min(t);
+        // A box spans several cells, so it can turn up more than once.
+        let mut seen = Near::empty();
+        let n = self.boxes.len();
+        self.grid.walk(origin, dir, |items, t| {
+            if t > best {
+                return false;
             }
-        }
-        for o in &self.obbs {
-            if let Some(t) = o.ray(origin, dir) {
-                best = best.min(t);
+            for &i in items {
+                let i = i as usize;
+                if !seen.insert(i) {
+                    continue;
+                }
+                let hit = if i < n { ray_aabb(origin, dir, &self.boxes[i]) } else { self.obbs[i - n].ray(origin, dir) };
+                if let Some(t) = hit {
+                    best = best.min(t);
+                }
             }
-        }
+            true
+        });
         best.max(0.0)
+    }
+
+    /// The boxes a player could touch on the way from `a` to `b`.
+    fn near(&self, a: Vec3, b: Vec3) -> Near {
+        self.grid.near([a[0].min(b[0]), a[2].min(b[2]), a[0].max(b[0]), a[2].max(b[2])])
+    }
+}
+
+impl Grid {
+    /// Lists `boxes` and `obbs` in cells `cell` metres square, over as much
+    /// of X and Z as their regions cover.
+    fn new(boxes: &[Aabb], obbs: &[Obb], cell: f32) -> Self {
+        let (r, m) = (PLAYER_HALF_WIDTH + GRID_MARGIN, GRID_MARGIN);
+        let rects: Vec<[f32; 4]> = boxes
+            .iter()
+            .map(|b| [b.min[0] - r, b.min[2] - r, b.max[0] + r, b.max[2] + r])
+            .chain(obbs.iter().map(|o| [o.region.min[0] - m, o.region.min[2] - m, o.region.max[0] + m, o.region.max[2] + m]))
+            .collect();
+        let mut grid = Grid { min: [0.0; 2], cell, cols: 0, rows: 0, cells: vec![0], items: Vec::new() };
+        let Some(&first) = rects.first() else { return grid };
+        let all = rects.iter().fold(first, |a, q| [a[0].min(q[0]), a[1].min(q[1]), a[2].max(q[2]), a[3].max(q[3])]);
+        grid.min = [all[0], all[1]];
+        grid.cols = ((all[2] - all[0]) / cell).ceil().max(1.0) as usize;
+        grid.rows = ((all[3] - all[1]) / cell).ceil().max(1.0) as usize;
+        let mut lists = vec![Vec::new(); grid.cols * grid.rows];
+        for (i, &q) in rects.iter().enumerate() {
+            if let Some((cols, rows)) = grid.span(q) {
+                for row in rows {
+                    for col in cols.clone() {
+                        lists[row * grid.cols + col].push(i as u16);
+                    }
+                }
+            }
+        }
+        grid.cells.clear();
+        for list in lists {
+            grid.cells.push(grid.items.len() as u32);
+            grid.items.extend(list);
+        }
+        grid.cells.push(grid.items.len() as u32);
+        grid
+    }
+
+    /// The columns and rows of the cells the rectangle [min_x, min_z, max_x,
+    /// max_z] touches, or None if it misses the grid.
+    fn span(&self, q: [f32; 4]) -> Option<(std::ops::RangeInclusive<usize>, std::ops::RangeInclusive<usize>)> {
+        let index = |v: f32, min: f32| ((v - min) / self.cell).floor();
+        let (c0, r0) = (index(q[0], self.min[0]), index(q[1], self.min[1]));
+        let (c1, r1) = (index(q[2], self.min[0]), index(q[3], self.min[1]));
+        if self.cols == 0 || c1 < 0.0 || r1 < 0.0 || c0 >= self.cols as f32 || r0 >= self.rows as f32 {
+            return None;
+        }
+        let last = |v: f32, n: usize| (v as usize).min(n - 1);
+        Some((c0.max(0.0) as usize..=last(c1, self.cols), r0.max(0.0) as usize..=last(r1, self.rows)))
+    }
+
+    fn cell_items(&self, col: usize, row: usize) -> &[u16] {
+        let i = row * self.cols + col;
+        &self.items[self.cells[i] as usize..self.cells[i + 1] as usize]
+    }
+
+    /// Every box listed in the cells the rectangle touches.
+    fn near(&self, q: [f32; 4]) -> Near {
+        let mut near = Near::empty();
+        if let Some((cols, rows)) = self.span(q) {
+            for row in rows {
+                for col in cols.clone() {
+                    for &i in self.cell_items(col, row) {
+                        near.insert(i as usize);
+                    }
+                }
+            }
+        }
+        near
+    }
+
+    /// Calls `visit` with the boxes listed in each cell a ray from `origin`
+    /// along `dir` passes over, nearest first, and the distance along the
+    /// ray to where it enters the cell, until `visit` returns false.
+    fn walk(&self, origin: Vec3, dir: Vec3, mut visit: impl FnMut(&[u16], f32) -> bool) {
+        if self.cols == 0 {
+            return;
+        }
+        let (px, pz) = (origin[0] - self.min[0], origin[2] - self.min[1]);
+        let (dx, dz) = (dir[0], dir[2]);
+        let (w, h) = (self.cols as f32 * self.cell, self.rows as f32 * self.cell);
+        // The part of the ray over the grid.
+        let (mut t, mut t_end) = (0.0f32, f32::INFINITY);
+        for (p, d, size) in [(px, dx, w), (pz, dz, h)] {
+            if d.abs() < PARALLEL {
+                if p < 0.0 || p > size {
+                    return;
+                }
+            } else {
+                let (a, b) = (-p / d, (size - p) / d);
+                t = t.max(a.min(b));
+                t_end = t_end.min(a.max(b));
+            }
+        }
+        if t > t_end {
+            return;
+        }
+        let index = |p: f32, n: usize| ((p / self.cell).floor().max(0.0) as usize).min(n - 1);
+        let (mut col, mut row) = (index(px + t * dx, self.cols), index(pz + t * dz, self.rows));
+        // Distance along the ray to the next column (or row) edge it
+        // crosses, and between one edge and the next.
+        let edge = |p: f32, d: f32, i: usize| {
+            if d >= PARALLEL {
+                (((i + 1) as f32 * self.cell - p) / d, self.cell / d)
+            } else if d <= -PARALLEL {
+                ((i as f32 * self.cell - p) / d, -self.cell / d)
+            } else {
+                (f32::INFINITY, f32::INFINITY)
+            }
+        };
+        let ((mut next_x, step_x), (mut next_z, step_z)) = (edge(px, dx, col), edge(pz, dz, row));
+        while visit(self.cell_items(col, row), t) {
+            t = next_x.min(next_z);
+            if t > t_end || t == f32::INFINITY {
+                return;
+            }
+            if next_x <= next_z {
+                if dx > 0.0 && col + 1 < self.cols {
+                    col += 1;
+                } else if dx < 0.0 && col > 0 {
+                    col -= 1;
+                } else {
+                    return;
+                }
+                next_x += step_x;
+            } else {
+                if dz > 0.0 && row + 1 < self.rows {
+                    row += 1;
+                } else if dz < 0.0 && row > 0 {
+                    row -= 1;
+                } else {
+                    return;
+                }
+                next_z += step_z;
+            }
+        }
+    }
+}
+
+impl Near {
+    fn empty() -> Self {
+        Near([0; MAX_BOXES / 64])
+    }
+
+    /// Adds box `i`. False if it was already in.
+    fn insert(&mut self, i: usize) -> bool {
+        let (word, bit) = (i / 64, 1u64 << (i % 64));
+        let new = self.0[word] & bit == 0;
+        self.0[word] |= bit;
+        new
+    }
+
+    /// The boxes numbered `from..to`, in order, as indices from `from`.
+    fn range(&self, from: usize, to: usize) -> impl Iterator<Item = usize> + '_ {
+        (from / 64..to.div_ceil(64)).flat_map(move |w| {
+            let mut bits = self.0[w];
+            std::iter::from_fn(move || {
+                while bits != 0 {
+                    let i = w * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    if (from..to).contains(&i) {
+                        return Some(i - from);
+                    }
+                }
+                None
+            })
+        })
+    }
+
+    /// The axis-aligned boxes in the set, in map order.
+    fn aabbs<'a>(&'a self, map: &'a Map) -> impl Iterator<Item = &'a Aabb> + 'a {
+        self.range(0, map.boxes.len()).map(|i| &map.boxes[i])
+    }
+
+    /// The rotated boxes in the set, in map order.
+    fn obbs<'a>(&'a self, map: &'a Map) -> impl Iterator<Item = &'a Obb> + 'a {
+        let n = map.boxes.len();
+        self.range(n, n + map.obbs.len()).map(|i| &map.obbs[i])
     }
 }
 
@@ -1044,5 +1276,66 @@ spawn 0 0 10 0
     fn hash_ignores_crlf() {
         assert_eq!(fnv1a("a\r\nb"), fnv1a("a\nb"));
         assert_ne!(fnv1a("a"), fnv1a("b"));
+    }
+
+    /// The grid answers exactly as testing every box would: here against a
+    /// grid of one cell, which lists every box, at random places on every
+    /// map in maps/, most of them on or beside a box.
+    #[test]
+    fn grid_matches_testing_every_box() {
+        let dir = format!("{}/../maps", env!("CARGO_MANIFEST_DIR"));
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rand = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let m = Map::load(&entry.unwrap().path()).unwrap();
+            let whole = Map { grid: Grid::new(&m.boxes, &m.obbs, 1e9), ..m.clone() };
+            assert!(whole.grid.cols <= 1 && whole.grid.rows <= 1);
+            let [x0, z0, x1, z1] = m.bounds;
+            for _ in 0..20_000 {
+                let mut pos = [x0 + rand() * (x1 - x0), rand() * 10.0, z0 + rand() * (z1 - z0)];
+                if !whole.grid.items.is_empty() && rand() < 0.7 {
+                    // On top of a box, or up against one.
+                    let i = (rand() * (m.boxes.len() + m.obbs.len()) as f32) as usize;
+                    let (lo, hi) = match m.boxes.get(i) {
+                        Some(b) => (b.min, b.max),
+                        None => {
+                            let o = &m.obbs[i - m.boxes.len()];
+                            (sub(o.centre, o.half), add(o.centre, o.half))
+                        }
+                    };
+                    pos = [lo[0] - 1.0 + rand() * (hi[0] - lo[0] + 2.0), hi[1], lo[2] - 1.0 + rand() * (hi[2] - lo[2] + 2.0)];
+                    if rand() < 0.5 {
+                        pos[1] = lo[1] + rand() * (hi[1] - lo[1]);
+                    }
+                }
+                let crouched = rand() < 0.3;
+                let axis = [0, 1, 2][(rand() * 3.0) as usize % 3];
+                let delta = (rand() - 0.5) * if rand() < 0.8 { 0.4 } else { 12.0 };
+                let resting = rand() < 0.7;
+                let a = (rand() - 0.5) * 6.4;
+                let b = (rand() - 0.5) * 3.2;
+                let dir = [a.sin() * b.cos(), b.sin(), a.cos() * b.cos()];
+                let what = format!("{} at {pos:?}, axis {axis}, delta {delta}, crouched {crouched}, dir {dir:?}", m.name);
+                assert_eq!(m.sweep_axis(pos, axis, delta, crouched), whole.sweep_axis(pos, axis, delta, crouched), "{what}");
+                assert_eq!(
+                    m.walk_axis(pos, axis, delta, resting, crouched),
+                    whole.walk_axis(pos, axis, delta, resting, crouched),
+                    "{what}"
+                );
+                assert_eq!(m.on_ground(pos, crouched), whole.on_ground(pos, crouched), "{what}");
+                assert_eq!(m.snap_down(pos, crouched), whole.snap_down(pos, crouched), "{what}");
+                assert_eq!(m.player_fits(pos, crouched), whole.player_fits(pos, crouched), "{what}");
+                assert_eq!(m.solid_at(pos), whole.solid_at(pos), "{what}");
+                let eye = add(pos, [0.0, 1.6, 0.0]);
+                assert_eq!(m.raycast(eye, dir, 100.0), whole.raycast(eye, dir, 100.0), "{what}");
+                let far = [eye[0] - dir[0] * 300.0, eye[1] - dir[1] * 300.0, eye[2] - dir[2] * 300.0];
+                assert_eq!(m.raycast(far, dir, 600.0), whole.raycast(far, dir, 600.0), "{what}, from far");
+            }
+        }
     }
 }

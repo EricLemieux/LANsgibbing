@@ -4,7 +4,8 @@ extends RefCounted
 ## `snap_down`, `on_ground` and `player_fits`, so they must make the same
 ## decisions as the Rust versions. See map.rs for how rotated boxes collide,
 ## and how they collide with crouched players, whose collision box is
-## CROUCH_DROP shorter.
+## CROUCH_DROP shorter. Queries test only the boxes the grid lists near them,
+## as in map.rs, which gives the same answers as testing them all.
 
 const P := preload("res://net/protocol.gd")
 const MAGIC := "lansgibbing-map 1"
@@ -17,6 +18,10 @@ const AXES: Array[Vector3] = [Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 
 const NO_COLOUR := Color(0, 0, 0, 0)
 ## What _enter returns when the box isn't in the way.
 const NO_HIT := Vector4(0, 0, 0, INF)
+## How wide a grid cell is, in metres. Same as GRID_CELL in map.rs.
+const GRID_CELL := 4.0
+## Room the grid adds round each box. Same as GRID_MARGIN in map.rs.
+const GRID_MARGIN := 0.01
 
 var name := ""
 ## Play area on X and Z: (min_x, min_z, max_x, max_z). The floor is y = 0.
@@ -43,6 +48,15 @@ var obb_slabs := PackedInt32Array([0])
 var slab_n := PackedVector3Array()
 var slab_lo := PackedFloat32Array()
 var slab_hi := PackedFloat32Array()
+## The boxes by where they are on X and Z (see Grid in map.rs). Cell
+## row * grid_cols + col lists grid_items[grid_cells[i]] up to
+## grid_items[grid_cells[i + 1]]: every box whose region reaches into it,
+## axis-aligned boxes by index and rotated ones after them, ascending.
+var grid_min := Vector2.ZERO
+var grid_cols := 0
+var grid_rows := 0
+var grid_cells := PackedInt32Array([0])
+var grid_items := PackedInt32Array()
 var spawns: Array[Dictionary] = []  # {pos: Vector3, yaw: float}
 ## Weapon spawners, in map order: {pos: Vector3, weapon: int}. `weapon` is
 ## P.WEAPON_NONE for one that picks at random.
@@ -161,6 +175,8 @@ static func parse(text: String):
 		m.error = "empty map"
 	elif m.name.is_empty() or m.bounds == Vector4.ZERO:
 		m.error = "missing name or bounds"
+	else:
+		m._build_grid()
 	return m
 
 
@@ -184,12 +200,15 @@ func player_fits(pos: Vector3, crouched := false) -> bool:
 		return false
 	var me_min := _player_min(pos)
 	var me_max := _player_max(pos, crouched)
-	for i in box_min.size():
+	var near := _near(pos, pos)
+	var split := near.bsearch(box_min.size())
+	for k in split:
+		var i := near[k]
 		if _overlaps_except(me_min, me_max, box_min[i], box_max[i], -1):
 			return false
 	var shrink := _shrink(crouched)
-	for i in obb_centre.size():
-		if _obb_contains(i, pos, shrink):
+	for k in range(split, near.size()):
+		if _obb_contains(near[k] - box_min.size(), pos, shrink):
 			return false
 	return true
 
@@ -209,10 +228,15 @@ func sweep_axis(pos: Vector3, axis: int, delta: float, crouched := false) -> Arr
 	var lo := 0.0 if axis == 1 else P.PLAYER_HALF_WIDTH
 	var hi := player_height(crouched) if axis == 1 else P.PLAYER_HALF_WIDTH
 	var target: float = pos[axis] + delta
+	var end := pos
+	end[axis] = target
+	var near := _near(pos, end)
+	var split := near.bsearch(box_min.size())
 	var blocked := false
 	# The top of the nearest box in the way.
 	var top := 0.0
-	for i in box_min.size():
+	for k in split:
+		var i := near[k]
 		var b_min := box_min[i]
 		var b_max := box_max[i]
 		if not _overlaps_except(me_min, me_max, b_min, b_max, axis):
@@ -238,7 +262,8 @@ func sweep_axis(pos: Vector3, axis: int, delta: float, crouched := false) -> Arr
 		var dir := Vector3.ZERO
 		dir[axis] = s
 		var shrink := _shrink(crouched)
-		for i in obb_centre.size():
+		for k in range(split, near.size()):
+			var i := near[k] - box_min.size()
 			if not _inside_except(obb_min[i], obb_max[i], pos, axis):
 				continue
 			var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, dir, shrink)
@@ -297,11 +322,15 @@ func on_ground(pos: Vector3, crouched := false) -> bool:
 		return true
 	var me_min := _player_min(pos)
 	var me_max := _player_max(pos, crouched)
-	for i in box_min.size():
+	var near := _near(pos, pos)
+	var split := near.bsearch(box_min.size())
+	for k in split:
+		var i := near[k]
 		if absf(me_min.y - box_max[i].y) <= COLLISION_EPS and _overlaps_except(me_min, me_max, box_min[i], box_max[i], 1):
 			return true
 	var shrink := _shrink(crouched)
-	for i in obb_centre.size():
+	for k in range(split, near.size()):
+		var i := near[k] - box_min.size()
 		if not _inside_except(obb_min[i], obb_max[i], pos, 1):
 			continue
 		var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, Vector3.DOWN, shrink)
@@ -311,24 +340,96 @@ func on_ground(pos: Vector3, crouched := false) -> bool:
 
 
 ## Distance along a unit ray to the first box or the floor, capped at max_t.
+## Walks the grid cells under the ray nearest first, as Grid::walk in
+## map.rs does, and stops at the first cell that starts past the nearest hit.
 func raycast(origin: Vector3, dir: Vector3, max_t: float) -> float:
 	var best := max_t
 	if dir.y < 0.0:
 		best = minf(best, -origin.y / dir.y)
-	for i in box_min.size():
-		var t := _ray_box(origin, dir, box_min[i], box_max[i])
-		if t >= 0.0:
-			best = minf(best, t)
-	for i in obb_centre.size():
-		# In the box's own frame.
-		var o := origin - obb_centre[i]
-		var u0 := obb_axes[3 * i]
-		var u1 := obb_axes[3 * i + 1]
-		var u2 := obb_axes[3 * i + 2]
-		var h := obb_half[i]
-		var t := _ray_box(Vector3(o.dot(u0), o.dot(u1), o.dot(u2)), Vector3(dir.dot(u0), dir.dot(u1), dir.dot(u2)), -h, h)
-		if t >= 0.0:
-			best = minf(best, t)
+	if grid_cols == 0:
+		return maxf(best, 0.0)
+	var px := origin.x - grid_min.x
+	var pz := origin.z - grid_min.y
+	# The part of the ray over the grid.
+	var t := 0.0
+	var t_end := INF
+	for a in 2:
+		var p := px if a == 0 else pz
+		var d := dir.x if a == 0 else dir.z
+		var size := (grid_cols if a == 0 else grid_rows) * GRID_CELL
+		if absf(d) < PARALLEL:
+			if p < 0.0 or p > size:
+				return maxf(best, 0.0)
+		else:
+			var lo := -p / d
+			var hi := (size - p) / d
+			t = maxf(t, minf(lo, hi))
+			t_end = minf(t_end, maxf(lo, hi))
+	if t > t_end:
+		return maxf(best, 0.0)
+	var col := clampi(floori((px + t * dir.x) / GRID_CELL), 0, grid_cols - 1)
+	var row := clampi(floori((pz + t * dir.z) / GRID_CELL), 0, grid_rows - 1)
+	# Distance along the ray to the next column (or row) edge it crosses, and
+	# between one edge and the next.
+	var next_x := INF
+	var step_x := INF
+	if dir.x >= PARALLEL:
+		next_x = ((col + 1) * GRID_CELL - px) / dir.x
+		step_x = GRID_CELL / dir.x
+	elif dir.x <= -PARALLEL:
+		next_x = (col * GRID_CELL - px) / dir.x
+		step_x = -GRID_CELL / dir.x
+	var next_z := INF
+	var step_z := INF
+	if dir.z >= PARALLEL:
+		next_z = ((row + 1) * GRID_CELL - pz) / dir.z
+		step_z = GRID_CELL / dir.z
+	elif dir.z <= -PARALLEL:
+		next_z = (row * GRID_CELL - pz) / dir.z
+		step_z = -GRID_CELL / dir.z
+	# A box spans several cells, so it can turn up more than once.
+	var seen := PackedByteArray()
+	seen.resize(box_count())
+	while t <= best:
+		var cell := row * grid_cols + col
+		for k in range(grid_cells[cell], grid_cells[cell + 1]):
+			var i := grid_items[k]
+			if seen[i] == 1:
+				continue
+			seen[i] = 1
+			var hit := -1.0
+			if i < box_min.size():
+				hit = _ray_box(origin, dir, box_min[i], box_max[i])
+			else:
+				# In the box's own frame.
+				i -= box_min.size()
+				var o := origin - obb_centre[i]
+				var u0 := obb_axes[3 * i]
+				var u1 := obb_axes[3 * i + 1]
+				var u2 := obb_axes[3 * i + 2]
+				var h := obb_half[i]
+				hit = _ray_box(Vector3(o.dot(u0), o.dot(u1), o.dot(u2)), Vector3(dir.dot(u0), dir.dot(u1), dir.dot(u2)), -h, h)
+			if hit >= 0.0:
+				best = minf(best, hit)
+		t = minf(next_x, next_z)
+		if t > t_end or t == INF:
+			break
+		if next_x <= next_z:
+			if dir.x > 0.0 and col + 1 < grid_cols:
+				col += 1
+			elif dir.x < 0.0 and col > 0:
+				col -= 1
+			else:
+				break
+			next_x += step_x
+		else:
+			if dir.z > 0.0 and row + 1 < grid_rows:
+				row += 1
+			elif dir.z < 0.0 and row > 0:
+				row -= 1
+			else:
+				break
+			next_z += step_z
 	return maxf(best, 0.0)
 
 
@@ -340,6 +441,75 @@ static func fnv1a(text: String) -> int:
 			continue
 		h = ((h ^ b) * 0x01000193) & 0xffffffff
 	return h
+
+
+## Lists every box in the grid cells its region reaches into. Mirrors
+## Grid::new in map.rs.
+func _build_grid() -> void:
+	var r := P.PLAYER_HALF_WIDTH + GRID_MARGIN
+	var rects: Array[Rect2] = []
+	for i in box_min.size():
+		rects.append(Rect2(box_min[i].x - r, box_min[i].z - r, 0, 0).expand(Vector2(box_max[i].x + r, box_max[i].z + r)))
+	for i in obb_centre.size():
+		var lo := Vector2(obb_min[i].x - GRID_MARGIN, obb_min[i].z - GRID_MARGIN)
+		rects.append(Rect2(lo, Vector2.ZERO).expand(Vector2(obb_max[i].x + GRID_MARGIN, obb_max[i].z + GRID_MARGIN)))
+	if rects.is_empty():
+		return
+	var all := rects[0]
+	for q in rects:
+		all = all.merge(q)
+	grid_min = all.position
+	grid_cols = maxi(1, ceili(all.size.x / GRID_CELL))
+	grid_rows = maxi(1, ceili(all.size.y / GRID_CELL))
+	var lists := []
+	for c in grid_cols * grid_rows:
+		lists.append(PackedInt32Array())
+	for i in rects.size():
+		var span := _span(rects[i].position, rects[i].end)
+		if span.is_empty():
+			continue
+		for row in range(span[1], span[3] + 1):
+			for col in range(span[0], span[2] + 1):
+				lists[row * grid_cols + col].append(i)
+	grid_cells = PackedInt32Array()
+	for list in lists:
+		grid_cells.append(grid_items.size())
+		grid_items.append_array(list)
+	grid_cells.append(grid_items.size())
+
+
+## The cells the rectangle lo..hi on X and Z touches, as [first column,
+## first row, last column, last row], or empty if it misses the grid.
+func _span(lo: Vector2, hi: Vector2) -> PackedInt32Array:
+	var c0 := floori((lo.x - grid_min.x) / GRID_CELL)
+	var r0 := floori((lo.y - grid_min.y) / GRID_CELL)
+	var c1 := floori((hi.x - grid_min.x) / GRID_CELL)
+	var r1 := floori((hi.y - grid_min.y) / GRID_CELL)
+	if grid_cols == 0 or c1 < 0 or r1 < 0 or c0 >= grid_cols or r0 >= grid_rows:
+		return PackedInt32Array()
+	return PackedInt32Array([maxi(c0, 0), maxi(r0, 0), mini(c1, grid_cols - 1), mini(r1, grid_rows - 1)])
+
+
+## The boxes a player could touch on the way from a to b, in grid numbering
+## (rotated box i is box_min.size() + i), ascending.
+func _near(a: Vector3, b: Vector3) -> PackedInt32Array:
+	var span := _span(Vector2(minf(a.x, b.x), minf(a.z, b.z)), Vector2(maxf(a.x, b.x), maxf(a.z, b.z)))
+	if span.is_empty():
+		return span
+	if span[0] == span[2] and span[1] == span[3]:
+		var cell := span[1] * grid_cols + span[0]
+		return grid_items.slice(grid_cells[cell], grid_cells[cell + 1])
+	var all := PackedInt32Array()
+	for row in range(span[1], span[3] + 1):
+		for col in range(span[0], span[2] + 1):
+			var cell := row * grid_cols + col
+			all.append_array(grid_items.slice(grid_cells[cell], grid_cells[cell + 1]))
+	all.sort()
+	var near := PackedInt32Array()
+	for i in all:
+		if near.is_empty() or near[-1] != i:
+			near.append(i)
+	return near
 
 
 ## Adds a rotated box: lo..hi before rotation, turned about its centre by
@@ -475,12 +645,16 @@ func _cast(pos: Vector3, dir: Vector3, dist: float, crouched: bool) -> Vector3:
 	var best := dist
 	var below := Vector3(P.PLAYER_HALF_WIDTH, player_height(crouched), P.PLAYER_HALF_WIDTH)
 	var beside := Vector3(P.PLAYER_HALF_WIDTH, 0.0, P.PLAYER_HALF_WIDTH)
-	for i in box_min.size():
+	var near := _near(pos, pos + dir * dist)
+	var split := near.bsearch(box_min.size())
+	for k in split:
+		var i := near[k]
 		var e := _enter(box_min[i] - below, box_max[i] + beside, 0, 0, pos, dir)
 		if e.w < INF:
 			best = minf(best, e.w)
 	var shrink := _shrink(crouched)
-	for i in obb_centre.size():
+	for k in range(split, near.size()):
+		var i := near[k] - box_min.size()
 		var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, dir, shrink)
 		if e.w < INF:
 			best = minf(best, e.w)
