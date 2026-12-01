@@ -14,11 +14,18 @@ const CLOCK_GAIN := 0.1
 ## Fractional server tick being rendered, or -1 before the first snapshot.
 var render_tick := -1.0
 var _snaps: Array[Dictionary] = []  # {tick, players: {id: entity}, vehicles: {id: vehicle}}, oldest first
+## The newest snapshot at or before `render_tick` and the one after it, or
+## empty. Every sample between two changes of `render_tick` shares them, so
+## _find_pair finds them once instead of each sample scanning `_snaps`.
+var _before: Dictionary = {}
+var _after: Dictionary = {}
 
 
 func clear() -> void:
 	render_tick = -1.0
 	_snaps.clear()
+	_before = {}
+	_after = {}
 
 
 func push(tick: int, entities: Array, vehicle_list: Array = []) -> void:
@@ -39,12 +46,14 @@ func push(tick: int, entities: Array, vehicle_list: Array = []) -> void:
 		render_tick = target
 	else:
 		render_tick += (target - render_tick) * CLOCK_GAIN
+	_find_pair()
 
 
 func advance(delta: float) -> void:
 	if render_tick < 0.0:
 		return
 	render_tick = minf(render_tick + delta * P.TICK_RATE, _snaps[-1].tick)
+	_find_pair()
 
 
 ## Returns {pos, yaw, pitch, alive, health, weapon, vehicle, sprinting,
@@ -101,12 +110,33 @@ func latest_vehicles() -> Dictionary:
 	return {} if _snaps.is_empty() else _snaps[-1].vehicles
 
 
+## Finds the snapshots on either side of `render_tick`, from the newest end,
+## since `render_tick` is only DELAY_TICKS behind it. Leaves both empty when
+## `render_tick` is before every snapshot.
+func _find_pair() -> void:
+	_before = {}
+	_after = {}
+	for i in range(_snaps.size() - 1, -1, -1):
+		if _snaps[i].tick <= render_tick:
+			_before = _snaps[i]
+			if i + 1 < _snaps.size():
+				_after = _snaps[i + 1]
+			return
+
+
 ## Finds the snapshots of an entity (`group` "players" or "vehicles") on
 ## either side of `render_tick`. Returns [before, after, fraction between,
 ## ticks between] to interpolate, or [the one to show as is] when there's
 ## nothing to interpolate with or it jumped too far (a respawn), or [] when
-## no snapshot has it.
+## no snapshot has it. Uses the pair from _find_pair when the entity is in
+## both, and scans every snapshot only when it isn't (it just joined, died
+## or blew up).
 func _around(group: String, id: int) -> Array:
+	if not _before.is_empty() and _before[group].has(id):
+		if _after.is_empty():
+			return [_before[group][id]]
+		if _after[group].has(id):
+			return _between(_before[group][id], _after[group][id], _before.tick, _after.tick)
 	var before: Dictionary = {}
 	var after: Dictionary = {}
 	var before_tick := 0.0
@@ -123,6 +153,14 @@ func _around(group: String, id: int) -> Array:
 			break
 	if before.is_empty():
 		return [] if after.is_empty() else [after]
-	if after.is_empty() or before.pos.distance_to(after.pos) > TELEPORT_DISTANCE:
+	if after.is_empty():
+		return [before]
+	return _between(before, after, before_tick, after_tick)
+
+
+## _around's answer for an entity in snapshots at `before_tick` and
+## `after_tick`.
+func _between(before: Dictionary, after: Dictionary, before_tick: float, after_tick: float) -> Array:
+	if before.pos.distance_to(after.pos) > TELEPORT_DISTANCE:
 		return [before]
 	return [before, after, (render_tick - before_tick) / (after_tick - before_tick), after_tick - before_tick]

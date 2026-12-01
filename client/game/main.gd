@@ -55,8 +55,11 @@ var _models := {}  # player_id -> Node3D
 ## Vehicle models by vehicle ID. They live under the level, which drops
 ## them when the map changes.
 var _vehicle_models := {}  # id -> Node3D
-## Players from the newest snapshot, for who's in which vehicle.
+## Players from the newest snapshot.
 var _latest_entities: Array = []
+## Who's in each vehicle by the newest snapshot: vehicle ID -> player IDs
+## in seat order, the driver first. Empty vehicles aren't listed.
+var _occupants_by_vehicle := {}
 ## The vehicle we were in at the last snapshot, or -1, to notice getting in.
 var _riding := -1
 ## Whether the last input came from a gamepad, for the interact prompt.
@@ -279,6 +282,7 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
     _interp.push(tick, entities, vehicles)
     _net_stats.snapshot(tick)
     _latest_entities = entities
+    _find_occupants(entities)
     for e in entities:
         _model(e.player_id)
         if e.player_id != Net.player_id:
@@ -351,6 +355,7 @@ func _on_disconnected() -> void:
     _has_snapshot = false
     _vehicle_models.clear()
     _latest_entities.clear()
+    _occupants_by_vehicle.clear()
     _riding = -1
     _gun_fired_tick = -1
     _pad_sprint = false
@@ -439,16 +444,28 @@ func _driving(vehicle: int) -> bool:
 ## Who's in a vehicle by the newest snapshot: player IDs in seat order, the
 ## driver first.
 func _occupants(vehicle: int) -> Array[int]:
-    var seats := {}
-    for e in _latest_entities:
-        if e.vehicle == vehicle:
-            seats[e.seat] = e.player_id
-    var keys := seats.keys()
-    keys.sort()
-    var ids: Array[int] = []
-    for k in keys:
-        ids.append(seats[k])
-    return ids
+    if _occupants_by_vehicle.has(vehicle):
+        return _occupants_by_vehicle[vehicle]
+    return []
+
+
+## Fills `_occupants_by_vehicle` from a snapshot's players, once per
+## snapshot rather than every time _occupants is asked.
+func _find_occupants(entities: Array) -> void:
+    var seats := {}  # vehicle ID -> {seat: player ID}
+    for e in entities:
+        if e.vehicle >= 0:
+            if not seats.has(e.vehicle):
+                seats[e.vehicle] = {}
+            seats[e.vehicle][e.seat] = e.player_id
+    _occupants_by_vehicle.clear()
+    for vehicle in seats:
+        var keys: Array = seats[vehicle].keys()
+        keys.sort()
+        var ids: Array[int] = []
+        for k in keys:
+            ids.append(seats[vehicle][k])
+        _occupants_by_vehicle[vehicle] = ids
 
 
 ## What an interact press would do, as the prompt under the crosshair: ""

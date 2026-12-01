@@ -12,3 +12,12 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 rusqlite = { version = "0.43", features = ["bundled"] }
 rusty_enet = "0.4.1"
 tokio = { version = "1", features = ["rt", "net", "sync", "time"] }
+
+# Debug builds of the sim and AI bots run many times slower than release, so
+# playtests, `just e2e` and `cargo test` optimise a little and compile
+# dependencies fully (once).
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

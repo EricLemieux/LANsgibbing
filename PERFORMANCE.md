@@ -43,36 +43,19 @@ Baseline, client, vale with 15 bots:
 ## Server
 
 - [ ] **Let parked vehicles sleep.** Biggest server win.
-  - Why: with nobody playing, vale still costs 200 µs a tick, about 20 µs for each of its 10 vehicles. A parked vehicle still runs `SUBSTEPS` (4) passes of suspension raycasts for every wheel (`Rig::wheels`) and contact tests for every surface point (`Rig::collide`) in `server/src/vehicle.rs`. In debug that's most of vale's 4.4 ms.
+  - Why: with nobody playing, vale still costs 200 µs a tick, about 20 µs for each of its 10 vehicles. A parked vehicle still runs `SUBSTEPS` (4) passes of suspension raycasts for every wheel (`Rig::wheels`) and contact tests for every surface point (`Rig::collide`) in `server/src/vehicle.rs`. It's also most of vale's debug tick (240 µs of 290 µs with the `opt-level = 1` dev profile).
   - Why it's safe: only a driver moves a vehicle. `apply_blast` (`sim.rs:823`) only damages vehicles and never pushes them, vehicles don't collide with each other, and the map never moves. Once a driverless vehicle has stopped, every later step gives the same answer.
   - Change: in `World::step_vehicles` (`sim.rs:610`), skip `car.model.step` while the vehicle has no driver and has been nearly still for a few ticks (speed and spin under something like 1e-3 for, say, 8 ticks, so a vehicle still settling after `respawn_vehicle` or a crash finishes first). Keep the count on `VehicleSlot` (`sim.rs:152`) and clear it whenever a driver gets in, on `respawn_vehicle`, `reset_vehicles` and `change_map`. `Body` already has `speed()`; spin is `body.spin`. Skipping the step returns an impact of 0, and `roadkills` needs speed, so skip that too.
   - Unaffected: clients only interpolate vehicles from snapshots, so prediction can't change.
   - Check: a unit test in `sim.rs` that a vehicle left alone stops stepping and that a driver getting in moves it again; `cargo test` (the vehicle tests) and `just e2e` (the driving bots on the `lane` map); the probe's "no players" row on vale should drop from about 200 µs to about 25 µs.
 
-- [ ] **Run optimised builds for playtests.**
-  - Why: `just server` (`cargo run`) and `just dev` (`server/target/debug/...`) run debug builds, about 18x slower than release for the sim. The in-process AI bots are debug builds too. The collision grid commit (af7479f) measured 16 bots at 2.4 ms a tick in release, so roughly 40 ms of CPU a tick in debug across the bot threads, all competing with the tick thread. A debug playtest says little about how a real server behaves.
-  - Change, either:
-    - In `server/Cargo.toml`, add `[profile.dev] opt-level = 1` and `[profile.dev.package."*"] opt-level = 3`. Dependencies (SQLite, axum, tokio) compile once at `-O3`, and the crate's own code builds a little slower but runs many times faster. `just e2e` and `cargo test` get faster too.
-    - Or pass `--release` in the `server` and `dev` recipes and point `dev` at `server/target/release/`.
-  - Check: rerun the probe in debug, and watch the server log for "tick loop fell behind" during `just dev 1` on vale.
-
 - [ ] **Encode each tick's snapshot once.**
   - Why: `Server::tick` (`server.rs:436-444`) clones the entity and vehicle lists and runs the full `ServerMsg::encode` for every joined peer, though only `last_input_seq` differs between them.
   - Change: encode once and patch bytes 5..9 (`last_input_seq`, after the 1-byte ID and the 4-byte tick) per peer, or add a small encoder that takes the shared body. Keep `ServerMsg::Snapshot`'s encode for tests and bots.
-  - Gain: 30 µs to a few µs a tick in release, 0.6 ms to well under 0.1 ms in debug. Small, but easy.
+  - Gain: 30 µs to a few µs a tick in release, 65 µs to a few µs in debug. Small, but easy.
   - Check: `cargo test` (protocol round-trip tests), `just e2e`.
 
 ## Client
-
-- [ ] **Find the interpolation snapshots once per frame.** Biggest client win.
-  - Why: `_around` in `client/game/interpolation.gd` scans all `MAX_SNAPSHOTS` (32) buffered snapshots from the oldest for every sample, with string-keyed lookups (`snap[group]`, `.has(id)`) at each step, though `render_tick` is only `DELAY_TICKS` (2) behind the newest. Vehicles get sampled two or three times a frame: `_update_vehicles`, `_interact_target` (through `_interact_prompt` for the HUD), and `_aim` in physics. One `sample()` costs 67 µs; with the pair already known it costs 6.6 µs. Most of the 1.7 ms (remote players), 1.0 ms (vehicles) and 0.9 ms (HUD) per frame is this.
-  - Change: in `advance()` (and `push()`, which moves `render_tick`), find the two snapshots around `render_tick` by scanning from the newest end and keep them with the fraction. `sample` and `sample_vehicle` look the ID up in those two and fall back to the scan only when it's missing from either (a player who just joined or died, a vehicle that blew up). Keep the teleport check and the one-snapshot cases as they are.
-  - Check: `just e2e` (the smoke test runs the main scene headless and fails on script errors); the Godot test bots for remote players; a look at a `just dev 2` session for smooth remote players and vehicles.
-
-- [ ] **Work out vehicle occupants once per snapshot.**
-  - Why: `_occupants()` (`main.gd:441`) builds a dictionary and sorts its keys from `_latest_entities` each time it's called: once per vehicle per frame in `_update_vehicles`, in `_interact_prompt`, and through `_driving()` in `_process` and in `_aim` every physics tick.
-  - Change: build `vehicle id -> [player ids in seat order]` in `_on_snapshot` (`main.gd:276`) and have `_occupants` and `_driving` read it. `client/demo/demo.gd` uses `_latest_entities` directly, so keep that variable.
-  - Check: `just e2e`; `just demo` if `demo.gd` is touched (no test runs it).
 
 - [ ] **Reconcile once per frame, not once per snapshot.**
   - Why: `Net._process` (`net.gd:122`) handles every waiting packet in one frame. At low fps, two or three snapshots arrive between frames and `_on_snapshot` calls `_prediction.reconcile` for each, replaying every pending input each time (about 90 µs per `Movement.step` on vale) when only the last result counts. Slow frames mean more pending inputs, so this feeds on itself on slow machines. At 144 fps there's rarely more than one snapshot a frame and nothing changes.
@@ -87,7 +70,7 @@ Baseline, client, vale with 15 bots:
 
 - [ ] **Decode snapshots more cheaply.** Lower priority; real work.
   - Why: `decode_server` (`protocol.gd:434`) builds a string-keyed `Dictionary` per entity and vehicle, plus small arrays for weapons and cooldowns, for 230 to 330 µs a packet on average.
-  - Change: typed inner classes for entities and vehicles, or reading only what the frame needs. Every consumer (`main.gd`, `interpolation.gd`, `prediction.gd`, `tests/bot.gd`, `tests/smoke.gd`, `demo/demo.gd`) reads these dictionaries, so it's a wide change. Measure again after the interpolation fix before taking it on.
+  - Change: typed inner classes for entities and vehicles, or reading only what the frame needs. Every consumer (`main.gd`, `interpolation.gd`, `prediction.gd`, `tests/bot.gd`, `tests/smoke.gd`, `demo/demo.gd`) reads these dictionaries, so it's a wide change. The interpolation fix took `main.gd` `_process` from 3.4 ms to 1.3 ms a frame on vale, so measure `decode_server` again against that before taking this on.
 
 - [ ] **Update the debug stats text a few times a second.**
   - Why: `main.gd` `_process` formats four lines of stats and `hud.gd` `set_stats` sets the label every frame, so it's laid out again every frame. The label is always shown.
