@@ -14,6 +14,7 @@ extends Node3D
 ##   rockets.gd     rockets in flight
 ##   effects.gd     tracers, explosions, blood, gibs and sparks
 ##   models.gd      builders for players, guns, vehicles and health packs
+##   net_stats.gd   frame and network timing for the debug text
 ##   controls.gd    input bindings
 ##
 ## Auto-connect from the command line (--colour is optional, RRGGBB hex):
@@ -33,6 +34,7 @@ const Hud := preload("res://game/hud.gd")
 const Menu := preload("res://game/menu.gd")
 const Level := preload("res://game/level.gd")
 const CameraRig := preload("res://game/camera_rig.gd")
+const NetStats := preload("res://game/net_stats.gd")
 
 const MOUSE_SENSITIVITY := 0.0025
 ## Radians per second with the right stick all the way over.
@@ -43,6 +45,7 @@ var _yaw := 0.0
 var _pitch := 0.0
 var _prediction := Prediction.new()
 var _interp := Interpolation.new()
+var _net_stats := NetStats.new()
 var _health := P.MAX_HEALTH
 var _names := {}  # player_id -> String
 var _colours := {}  # player_id -> 0xRRGGBB, from the server
@@ -120,6 +123,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _physics_process(_delta: float) -> void:
     if Net.state != Net.State.JOINED or Net.map == null or not _has_snapshot:
+        _net_stats.tick(false)
         return
     var move := Vector2.ZERO
     var buttons := 0
@@ -142,6 +146,7 @@ func _physics_process(_delta: float) -> void:
     # The server rewinds other players to the tick we're drawing them at, so
     # shots land where they looked like they did.
     var seq := Net.send_input(move, _yaw, _pitch, buttons, _interp.render_tick)
+    _net_stats.tick(seq != 0)
     var fired := _prediction.apply(seq, move, _yaw, buttons)
     if fired != P.WEAPON_NONE:
         _camera.kick(fired)
@@ -150,6 +155,7 @@ func _physics_process(_delta: float) -> void:
 
 
 func _process(delta: float) -> void:
+    _net_stats.frame(delta)
     if Net.state == Net.State.JOINED and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
         var look := Input.get_vector("look_left", "look_right", "look_up", "look_down")
         # Squared, so small stick movements aim finely.
@@ -195,13 +201,22 @@ func _process(delta: float) -> void:
             var inside := _occupants(mine.vehicle)
             driving = not inside.is_empty() and inside[0] == Net.player_id
         _hud.set_vehicle(riding, driving)
-        _hud.set_stats("player %d  tick %d  ack %d  rtt %d ms  players %d\npred error %.1f cm (max %.1f, %d misses)" % [
-            Net.player_id, _last_tick, _last_ack, Net.rtt_ms(), _models.size(),
-            _prediction.last_error * 100, _prediction.max_error * 100, _prediction.mispredictions])
+        var s := _net_stats
+        _hud.set_stats("\n".join([
+            "%d fps  frame %.1f ms (max %.1f)  physics %d/s  inputs %d/s" % [
+                s.fps, s.frame_ms, s.max_frame_ms, s.tick_hz, s.input_hz],
+            "player %d  players %d  tick %d  ack %d  drawing %.1f ticks behind" % [
+                Net.player_id, _models.size(), _last_tick, _last_ack, _last_tick - _interp.render_tick],
+            "rtt %d ms (±%d)  snapshots %d/s  lost %d  max gap %.0f ms" % [
+                Net.rtt_ms(), Net.rtt_variance_ms(), s.snapshot_hz, s.snapshots_lost, s.max_snapshot_gap_ms],
+            "pred error %.1f cm (max %.1f, %d misses)" % [
+                _prediction.last_error * 100, _prediction.max_error * 100, _prediction.mispredictions],
+        ]))
 
 
 func _on_welcomed(_player_id: int) -> void:
     _has_snapshot = false
+    _net_stats.reset_snapshots()
     Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
@@ -241,6 +256,7 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
     _last_tick = tick
     _last_ack = last_input_seq
     _interp.push(tick, entities, vehicles)
+    _net_stats.snapshot(tick)
     _latest_entities = entities
     for e in entities:
         _model(e.player_id)

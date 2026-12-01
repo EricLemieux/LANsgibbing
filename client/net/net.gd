@@ -107,6 +107,13 @@ func rtt_ms() -> int:
 	return int(_peer.get_statistic(ENetPacketPeer.PEER_ROUND_TRIP_TIME))
 
 
+## How much the round trip time varies, as ENet measures it.
+func rtt_variance_ms() -> int:
+	if _peer == null:
+		return 0
+	return int(_peer.get_statistic(ENetPacketPeer.PEER_ROUND_TRIP_TIME_VARIANCE))
+
+
 func _process(_delta: float) -> void:
 	while _conn != null:
 		var ev := _conn.service()
