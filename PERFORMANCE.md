@@ -42,7 +42,9 @@ Baseline, client, vale with 15 bots:
 
 ## Server
 
-- [ ] **Let parked vehicles sleep.** Biggest server win.
+- [x] **Let parked vehicles sleep.** Done.
+  - Result: the probe's vale step went from 207 µs to 12 µs a tick with no players and from 218 µs to 34 µs with 16. Garage went from 102 µs to 7.5 µs empty. The debug numbers are about the same as release now that the dev profile is optimised. `empty_vehicles_sleep_until_someone_gets_in` in `sim.rs` checks it.
+  - What changed from the plan: `SLEEP_SPEED` is 0.01 (m/s and rad/s), not 1e-3, because parked planes never stop. They creep backwards at a steady 2.1 mm/s, so at 1e-3 two of vale's ten vehicles would never sleep. Every other kind settles under 1e-5. `SLEEP_TICKS` is half a second, not 8 ticks, because an empty car or plane eases its steering back to centre over up to 0.2 s, and stopping halfway would hand the next driver a turned wheel. A vehicle sleeps only with nobody inside, not just no driver, so a passenger getting in is still placed on it. Any occupant resets the count, so `get_in` didn't need touching.
   - Why: with nobody playing, vale still costs 200 µs a tick, about 20 µs for each of its 10 vehicles. A parked vehicle still runs `SUBSTEPS` (4) passes of suspension raycasts for every wheel (`Rig::wheels`) and contact tests for every surface point (`Rig::collide`) in `server/src/vehicle.rs`. It's also most of vale's debug tick (240 µs of 290 µs with the `opt-level = 1` dev profile).
   - Why it's safe: only a driver moves a vehicle. `apply_blast` (`sim.rs:823`) only damages vehicles and never pushes them, vehicles don't collide with each other, and the map never moves. Once a driverless vehicle has stopped, every later step gives the same answer.
   - Change: in `World::step_vehicles` (`sim.rs:610`), skip `car.model.step` while the vehicle has no driver and has been nearly still for a few ticks (speed and spin under something like 1e-3 for, say, 8 ticks, so a vehicle still settling after `respawn_vehicle` or a crash finishes first). Keep the count on `VehicleSlot` (`sim.rs:152`) and clear it whenever a driver gets in, on `respawn_vehicle`, `reset_vehicles` and `change_map`. `Body` already has `speed()`; spin is `body.spin`. Skipping the step returns an impact of 0, and `roadkills` needs speed, so skip that too.
@@ -57,7 +59,9 @@ Baseline, client, vale with 15 bots:
 
 ## Client
 
-- [ ] **Reconcile once per frame, not once per snapshot.**
+- [x] **Reconcile once per frame, not once per snapshot.** Done.
+  - Result: on vale with 15 bots, capped at 15 fps under Xvfb, the replay went from 63 ms a second (64 calls, 8 inputs each) to 11 ms a second (15 calls, 7 inputs each). `main.gd` keeps the newest own entity and ack in `_own_entity`/`_own_ack` and reconciles at the top of `_process`, which runs after `Net`'s since `Net` is an autoload. The ack-polling idea below wasn't tried.
+  - Found on the way: the "pred error" line counts every respawn as a miss of 100 m or more, before this change too. `World::step` respawns a player before running that tick's input, and the client predicted that input from where it died. The Godot test bots don't check prediction across a death, so `just e2e` doesn't see it. Not counting inputs predicted while dead would fix the counter.
   - Why: `Net._process` (`net.gd:122`) handles every waiting packet in one frame. At low fps, two or three snapshots arrive between frames and `_on_snapshot` calls `_prediction.reconcile` for each, replaying every pending input each time (about 90 µs per `Movement.step` on vale) when only the last result counts. Slow frames mean more pending inputs, so this feeds on itself on slow machines. At 144 fps there's rarely more than one snapshot a frame and nothing changes.
   - Change: keep pushing every snapshot to `_interp` and keep the per-snapshot health and getting-in handling, but keep the newest own entity and ack and reconcile once, at the end of the frame's packets or at the start of the next `_physics_process`. The misprediction count in `reconcile` compares the acked input's predicted position, so check it still sees each ack it needs (acks it skips just aren't measured).
   - Related, riskier: polling `Net` at the start of `_physics_process` as well would make acks arrive sooner and shorten the pending list. That changes input timing, so only do it with the e2e bots watching prediction error (they fail above 1 mm).
@@ -67,13 +71,13 @@ Baseline, client, vale with 15 bots:
   - Why: `level.gd` `build()` added one `MeshInstance3D` with its own `BoxMesh` per box and per rotated box (`Models.box`). Vale's 757 boxes gave about 1500 draw calls with the sun's shadow pass. The GTX 1650 copes (GPU 2 to 7 ms at 720p), but integrated graphics at a LAN party may not.
   - Change: `build()` now merges the boxes with `SurfaceTool` into one mesh per 32 m X/Z chunk (`CHUNK`, by box centre) for coloured boxes and one for checkered ones, so frustum culling still works chunk by chunk. Grouping by colour as first planned gave 339 meshes on vale, since its 34 colours are spread over every chunk, so colours go on the vertices instead (`vertex_color_is_srgb`, matching `albedo_color`). Vale has 48 box meshes; building them takes the same 30 ms as the old nodes did.
   - Result: 4 fixed camera poses on vale at 720p went from 1030 to 1450 draw calls to 320 to 430, and renderer CPU from 2.1 to 3.0 ms to 1.0 to 1.2 ms. Shipment and ramps lost 3 to 30 calls (about 125 to 95). Screenshots match to within 220 of 717k pixels (3% fuzz). The rest of vale's calls are its 10 vehicles (about 140 meshes), the weapon spawners' guns, health packs and barrels.
-  - Not fixed: vale boxes 55/64 and 418/427 (lines in `maps/vale.map`) overlap with tops at the same height and different colours, so they z-fight. Merging changed which colour wins there; fix it in `maps_src/vale.tscn`.
+  - Vale boxes 55/64 and 418/427 (lines in `maps/vale.map`) overlapped with the same top height and different colours, so they z-fought. Both `Shoulder` boxes in `maps_src/vale.tscn` now stop where the grey `Ridge/West` box starts, so the grey wins and the union, and so collision, is unchanged. No other map has a pair like that.
 
 - [ ] **Decode snapshots more cheaply.** Lower priority; real work.
   - Why: `decode_server` (`protocol.gd:434`) builds a string-keyed `Dictionary` per entity and vehicle, plus small arrays for weapons and cooldowns, for 230 to 330 µs a packet on average.
   - Change: typed inner classes for entities and vehicles, or reading only what the frame needs. Every consumer (`main.gd`, `interpolation.gd`, `prediction.gd`, `tests/bot.gd`, `tests/smoke.gd`, `demo/demo.gd`) reads these dictionaries, so it's a wide change. The interpolation fix took `main.gd` `_process` from 3.4 ms to 1.3 ms a frame on vale, so measure `decode_server` again against that before taking this on.
 
-- [ ] **Update the debug stats text a few times a second.**
+- [x] **Update the debug stats text a few times a second.** Done: `main.gd` `_show_stats`, every `STATS_INTERVAL` (0.25 s).
   - Why: `main.gd` `_process` formats four lines of stats and `hud.gd` `set_stats` sets the label every frame, so it's laid out again every frame. The label is always shown.
   - Change: refresh it 4 times a second; `net_stats.gd` already counts over one-second windows.
 

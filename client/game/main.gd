@@ -41,6 +41,9 @@ const MOUSE_SENSITIVITY := 0.0025
 const STICK_LOOK_SPEED := 3.0
 ## A propeller with someone in its plane turns this many radians a second.
 const PROP_SPIN := 40.0
+## Seconds between refreshes of the debug text. Setting a label lays it out
+## again, and most of the numbers only change once a second anyway.
+const STATS_INTERVAL := 0.25
 
 ## Where we aim. The camera adds recoil and shake on top only as drawn.
 var _yaw := 0.0
@@ -75,6 +78,13 @@ var _last_ack := 0
 ## show it reloading.
 var _gun_fired_tick := -1
 var _has_snapshot := false
+## Our entity from the newest snapshot and that snapshot's ack, until
+## `_process` reconciles against them. A slow frame can take in two or
+## three snapshots, and only the last one's result counts, so the unacked
+## inputs are replayed once a frame instead of once a snapshot.
+var _own_entity := {}
+var _own_ack := 0
+var _stats_wait := 0.0
 
 var _camera: CameraRig
 var _effects: Effects
@@ -170,6 +180,10 @@ func _physics_process(_delta: float) -> void:
 
 func _process(delta: float) -> void:
     _net_stats.frame(delta)
+    # Net is an autoload, so it has already handled this frame's packets.
+    if not _own_entity.is_empty():
+        _prediction.reconcile(_own_entity, _own_ack)
+        _own_entity = {}
     if Net.state == Net.State.JOINED and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
         var look := Input.get_vector("look_left", "look_right", "look_up", "look_down")
         # Squared, so small stick movements aim finely.
@@ -225,17 +239,25 @@ func _process(delta: float) -> void:
             var ready_tick: int = _gun_fired_tick + gun.fire_interval if _gun_fired_tick >= 0 else 0
             reload = maxf(ready_tick - _last_tick, 0) / float(P.TICK_RATE)
         _hud.set_vehicle(riding, driving, reload)
-        var s := _net_stats
-        _hud.set_stats("\n".join([
-            "%d fps  frame %.1f ms (max %.1f)  physics %d/s  inputs %d/s" % [
-                s.fps, s.frame_ms, s.max_frame_ms, s.tick_hz, s.input_hz],
-            "player %d  players %d  tick %d  ack %d  drawing %.1f ticks behind" % [
-                Net.player_id, _models.size(), _last_tick, _last_ack, _last_tick - _interp.render_tick],
-            "rtt %d ms (±%d)  snapshots %d/s  lost %d  max gap %.0f ms" % [
-                Net.rtt_ms(), Net.rtt_variance_ms(), s.snapshot_hz, s.snapshots_lost, s.max_snapshot_gap_ms],
-            "pred error %.1f cm (max %.1f, %d misses)" % [
-                _prediction.last_error * 100, _prediction.max_error * 100, _prediction.mispredictions],
-        ]))
+        _stats_wait -= delta
+        if _stats_wait <= 0.0:
+            _stats_wait = STATS_INTERVAL
+            _show_stats()
+
+
+## The debug text in the top left.
+func _show_stats() -> void:
+    var s := _net_stats
+    _hud.set_stats("\n".join([
+        "%d fps  frame %.1f ms (max %.1f)  physics %d/s  inputs %d/s" % [
+            s.fps, s.frame_ms, s.max_frame_ms, s.tick_hz, s.input_hz],
+        "player %d  players %d  tick %d  ack %d  drawing %.1f ticks behind" % [
+            Net.player_id, _models.size(), _last_tick, _last_ack, _last_tick - _interp.render_tick],
+        "rtt %d ms (±%d)  snapshots %d/s  lost %d  max gap %.0f ms" % [
+            Net.rtt_ms(), Net.rtt_variance_ms(), s.snapshot_hz, s.snapshots_lost, s.max_snapshot_gap_ms],
+        "pred error %.1f cm (max %.1f, %d misses)" % [
+            _prediction.last_error * 100, _prediction.max_error * 100, _prediction.mispredictions],
+    ]))
 
 
 func _on_welcomed(_player_id: int) -> void:
@@ -301,7 +323,8 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
             _has_snapshot = true
             _prediction.reset(e)
         else:
-            _prediction.reconcile(e, last_input_seq)
+            _own_entity = e
+            _own_ack = last_input_seq
         if e.health < _health:
             _hurt(_health - e.health)
         elif e.health > _health and _health > 0:
@@ -353,6 +376,7 @@ func _on_disconnected() -> void:
     _interp.clear()
     _prediction = Prediction.new()
     _has_snapshot = false
+    _own_entity = {}
     _vehicle_models.clear()
     _latest_entities.clear()
     _occupants_by_vehicle.clear()

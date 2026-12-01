@@ -2534,8 +2534,8 @@ size = Vector3(3, 2.5, 160)
 material = SubResource("StandardMaterial3D_ns6pu")
 
 [node name="Shoulder" type="CSGBox3D" parent="West/Terrain" unique_id=1927804670]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -52, 4.75, -61)
-size = Vector3(8, 4.5, 38)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -52, 4.75, -53)
+size = Vector3(8, 4.5, 22)
 material = SubResource("StandardMaterial3D_80idw")
 
 [node name="CliffRoad" type="CSGBox3D" parent="West/Terrain" unique_id=1142085420]
@@ -4540,8 +4540,8 @@ size = Vector3(3, 2.5, 160)
 material = SubResource("StandardMaterial3D_3oym9")
 
 [node name="Shoulder" type="CSGBox3D" parent="East/Terrain" unique_id=1007095939]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -52, 4.75, -61)
-size = Vector3(8, 4.5, 38)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -52, 4.75, -53)
+size = Vector3(8, 4.5, 22)
 material = SubResource("StandardMaterial3D_x39t4")
 
 [node name="CliffRoad" type="CSGBox3D" parent="East/Terrain" unique_id=405453690]

@@ -27,6 +27,12 @@ const DT: f32 = 1.0 / TICK_RATE as f32;
 /// normal) takes CRASH_DAMAGE for every m/s over it.
 const CRASH_SPEED: f32 = 10.0;
 const CRASH_DAMAGE: f32 = 25.0;
+/// An empty vehicle stops being stepped once it's moved slower than
+/// SLEEP_SPEED (m/s, and rad/s for spin) for SLEEP_TICKS ticks in a row.
+/// Parked planes creep backwards at about 2 mm/s forever, so the speed is
+/// above that. Half a second is longer than steering takes to centre.
+const SLEEP_SPEED: f32 = 0.01;
+const SLEEP_TICKS: u32 = TICK_RATE as u32 / 2;
 /// Getting out, a player lands this far clear of the vehicle's sides, front
 /// or back.
 const EXIT_GAP: f32 = 0.3;
@@ -171,6 +177,9 @@ struct VehicleSlot {
     /// Who brought its health to 0, if anyone did, on the tick it happened.
     wrecked_by: Option<u8>,
     colour: u32,
+    /// Ticks in a row it's sat empty and nearly still. From SLEEP_TICKS on
+    /// it isn't stepped (see `step_vehicles`).
+    still_ticks: u32,
 }
 
 impl VehicleSlot {
@@ -613,8 +622,23 @@ impl World {
             if !car.alive {
                 continue;
             }
+            // Only a driver moves a vehicle: blasts don't push it and the
+            // map never moves, so once an empty one stops, stepping it
+            // changes nothing. The occupants check also keeps a passenger
+            // getting in placed on it.
+            if !car.occupants.is_empty() {
+                car.still_ticks = 0;
+            } else if car.still_ticks >= SLEEP_TICKS {
+                continue;
+            }
             let controls = car.driver().map(|_| car.controls);
             let impact = car.model.step(controls, &self.map);
+            let body = car.model.body();
+            if car.occupants.is_empty() && body.speed() < SLEEP_SPEED && len(body.spin) < SLEEP_SPEED {
+                car.still_ticks += 1;
+            } else {
+                car.still_ticks = 0;
+            }
             let (pos, blame) = (car.model.body().pos, car.blame());
             for &id in &car.occupants {
                 let p = self.players[id as usize].as_mut().unwrap();
@@ -919,6 +943,7 @@ impl World {
         car.last_driver = None;
         car.wrecked_by = None;
         car.colour = VEHICLE_COLOUR;
+        car.still_ticks = 0;
     }
 
     fn record_frame(&mut self) {
@@ -1438,6 +1463,7 @@ fn new_vehicles(map: &Map) -> Vec<VehicleSlot> {
                 last_driver: None,
                 wrecked_by: None,
                 colour: VEHICLE_COLOUR,
+                still_ticks: 0,
             }
         })
         .collect()
@@ -2735,6 +2761,26 @@ weapon 0 0 9 rifle
         act(w, 0, 3, 0.0, BTN_INTERACT);
         assert_eq!(w.player(0).unwrap().vehicle, Some(0));
         3
+    }
+
+    #[test]
+    fn empty_vehicles_sleep_until_someone_gets_in() {
+        let mut w = garage();
+        for _ in 0..ticks(2.0) {
+            w.step();
+        }
+        assert!(car(&w).still_ticks >= SLEEP_TICKS, "still for {} ticks", car(&w).still_ticks);
+        // Asleep, it isn't stepped at all, so lifted off the ground it hangs there.
+        let spawner = w.map.vehicles[0];
+        w.vehicles[0].model.place(add(spawner.pos, [0.0, 0.5, 0.0]), spawner.yaw);
+        let lifted = car(&w).model.body().pos;
+        w.step();
+        assert_eq!(car(&w).model.body().pos, lifted);
+        // Getting in wakes it, and it drops back down.
+        let seq = drive_off(&mut w);
+        act(&mut w, 0, seq + 1, 0.0, 0);
+        assert!(car(&w).model.body().pos[1] < lifted[1], "{:?} from {lifted:?}", car(&w).model.body().pos);
+        assert_eq!(car(&w).still_ticks, 0);
     }
 
     #[test]
