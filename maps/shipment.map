@@ -2,10 +2,10 @@ lansgibbing-map 1
 # Exported from res://maps_src/shipment.tscn. Edit the scene and re-export rather than editing this file.
 name shipment
 bounds -16.0 -16.0 16.0 16.0
-box -16.0 0.0 -16.0 16.0 3.0 -15.0 colour ababab
-box -16.0 0.0 15.0 16.0 3.0 16.0 colour ababab
-box -16.0 0.0 -15.0 -15.0 3.0 15.0 colour ababab
-box 15.0 0.0 -15.0 16.0 3.0 15.0 colour ababab
+box -16.0 0.0 -16.0 16.0 6.0 -15.0 colour ababab
+box -16.0 0.0 15.0 16.0 6.0 16.0 colour ababab
+box -16.0 0.0 -15.0 -15.0 6.0 15.0 colour ababab
+box 15.0 0.0 -15.0 16.0 6.0 15.0 colour ababab
 box 2.0 0.0 -9.0 6.0 2.5 -1.0 colour 2b5628
 box -5.0 0.0 -9.0 -1.0 2.5 -1.0 colour 232a63
 box 1.0 0.0 1.0 5.0 2.5 9.0 colour 2b5628
