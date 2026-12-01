@@ -24,4 +24,4 @@ enabled=PackedStringArray("res://addons/map_editor/plugin.cfg")
 
 [physics]
 
-common/physics_ticks_per_second=30
+common/physics_ticks_per_second=64

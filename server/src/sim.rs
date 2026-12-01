@@ -16,7 +16,8 @@ use crate::protocol::{
 use crate::rng::Rng;
 use crate::vehicle::{self, rotate, slerp, Controls, Quat, Vehicle};
 
-const MAX_QUEUED_INPUTS: usize = 4;
+/// A player's queued inputs, about 125 ms of them.
+const MAX_QUEUED_INPUTS: usize = 8;
 /// Between two recorded ticks, a move this long is a respawn, so lag
 /// compensation snaps to the nearer tick instead of interpolating. Matches
 /// TELEPORT_DISTANCE in the client's interpolation.
@@ -1606,6 +1607,11 @@ spawn 0 0 -12 3.1416
         map_world(OPEN_MAP)
     }
 
+    /// Inputs (or ticks) in `secs` seconds.
+    fn ticks(secs: f32) -> u32 {
+        (secs * TICK_RATE as f32).round() as u32
+    }
+
     fn map_world(src: &str) -> World {
         World::new(Arc::new(Map::parse(src).unwrap()), WeaponRules::default())
     }
@@ -1675,14 +1681,16 @@ spawn 0 0 -12 3.1416
         let mut w = open_world();
         w.add_player(0, "a".into());
         let start = pos(&w);
-        for seq in 1..=30 {
+        // One second of walking.
+        let n = TICK_RATE as u32;
+        for seq in 1..=n {
             w.push_input(0, input(seq, 0.0, 1.0, 0.0));
             w.step();
         }
         let end = pos(&w);
         assert!((end[0] - start[0]).abs() < 1e-4);
         assert!((end[2] - start[2] + MOVE_SPEED).abs() < 1e-3, "moved {} m", start[2] - end[2]);
-        assert_eq!(w.player(0).unwrap().last_input_seq, 30);
+        assert_eq!(w.player(0).unwrap().last_input_seq, n);
     }
 
     #[test]
@@ -1731,11 +1739,11 @@ spawn 0 0 -12 3.1416
     fn queue_overflow_keeps_newest() {
         let mut w = open_world();
         w.add_player(0, "a".into());
-        for seq in 1..=10 {
+        for seq in 1..=20 {
             w.push_input(0, input(seq, 0.0, 0.0, 0.0));
         }
         w.step();
-        assert_eq!(w.player(0).unwrap().last_input_seq, 7);
+        assert_eq!(w.player(0).unwrap().last_input_seq, 20 - MAX_QUEUED_INPUTS as u32 + 1);
     }
 
     #[test]
@@ -1800,7 +1808,7 @@ spawn 0 0 -12 3.1416
     }
 
     #[test]
-    fn pistol_fires_once_per_press_every_8_inputs() {
+    fn pistol_fires_once_per_press_every_17_inputs() {
         let mut w = duel(10.0);
         place(&mut w, 1, [5.0, 0.0, -10.0]);
         // Held for five inputs: one shot.
@@ -1812,25 +1820,25 @@ spawn 0 0 -12 3.1416
         // Presses during the wait are wasted; the first one after it fires.
         press(&mut w, 6, 0);
         let mut seq = 6;
-        assert_eq!(click(&mut w, &mut seq, 15), vec![9, 17, 25, 33]);
+        assert_eq!(click(&mut w, &mut seq, 34), vec![19, 37, 55, 73]);
     }
 
     #[test]
-    fn rifle_fires_every_6_inputs_while_held() {
+    fn rifle_fires_every_13_inputs_while_held() {
         let mut w = duel(10.0);
         place(&mut w, 1, [5.0, 0.0, -10.0]);
         arm(&mut w, 0, Weapon::Rifle);
         let mut fired = Vec::new();
-        for seq in 1..=TICK_RATE as u32 + 1 {
+        for seq in 1..=53 {
             fire(&mut w, seq);
             if w.drain_events().iter().any(|e| matches!(e, GameEvent::Shot { .. })) {
                 fired.push(seq);
             }
         }
-        assert_eq!(fired, vec![1, 7, 13, 19, 25, 31]);
+        assert_eq!(fired, vec![1, 14, 27, 40, 53]);
         // Clicking doesn't get round the wait.
-        let mut seq = 31;
-        assert_eq!(click(&mut w, &mut seq, 5), vec![38]);
+        let mut seq = 53;
+        assert_eq!(click(&mut w, &mut seq, 7), vec![66]);
     }
 
     #[test]
@@ -1841,7 +1849,7 @@ spawn 0 0 -12 3.1416
         let mut seq = 0;
         // Presses during the wait are wasted; the first one after it fires.
         let fired = click(&mut w, &mut seq, 2 * TICK_RATE as u32 + 1);
-        assert_eq!(fired, vec![1, 61, 121]);
+        assert_eq!(fired, vec![1, 129, 257]);
     }
 
     #[test]
@@ -1862,7 +1870,7 @@ spawn 0 0 -12 3.1416
         assert!(w.drain_events().is_empty());
         seq = 6;
         let fired = click(&mut w, &mut seq, TICK_RATE as u32);
-        assert_eq!(fired.first(), Some(&61));
+        assert_eq!(fired.first(), Some(&129));
     }
 
     #[test]
@@ -1995,9 +2003,11 @@ spawn 0 0 0 0
             w.add_player(0, "a".into());
             place(&mut w, 0, [0.0, 0.0, -2.5]);
             let mut seq = 0;
-            let p = walk_with(&mut w, &mut seq, 40, 0.0, |t| match t {
+            // Crouched from 0.1 s after the jump to 1 s.
+            let tuck = ticks(0.1)..TICK_RATE as u32;
+            let p = walk_with(&mut w, &mut seq, ticks(4.0 / 3.0), 0.0, |t| match t {
                 0 => BTN_JUMP,
-                3..30 if crouch_jump => BTN_CROUCH,
+                t if crouch_jump && tuck.contains(&t) => BTN_CROUCH,
                 _ => 0,
             });
             (p, w.player(0).unwrap().crouched)
@@ -2034,7 +2044,7 @@ spawn 0 0 0 0
             let mut w = map_world(LEDGE_MAP);
             w.add_player(0, "a".into());
             let mut seq = 0;
-            let p = walk_with(&mut w, &mut seq, 45, std::f32::consts::PI, |_| buttons);
+            let p = walk_with(&mut w, &mut seq, ticks(1.5), std::f32::consts::PI, |_| buttons);
             (w, seq, p)
         };
         // Standing, the roof's edge stops them.
@@ -2045,9 +2055,9 @@ spawn 0 0 0 0
         assert!((p[2] - 4.5).abs() < 1e-3, "{p:?}");
         // Letting go of crouch there, they can't stand up, so they stay
         // crouched, and slow, until they're out from under it.
-        let p = walk_with(&mut w, &mut seq, 15, std::f32::consts::PI, |_| 0);
+        let p = walk_with(&mut w, &mut seq, ticks(0.5), std::f32::consts::PI, |_| 0);
         assert!(w.player(0).unwrap().crouched && (p[2] - 6.0).abs() < 1e-3, "{p:?}");
-        let p = walk_with(&mut w, &mut seq, 30, std::f32::consts::PI, |_| BTN_SPRINT);
+        let p = walk_with(&mut w, &mut seq, ticks(1.0), std::f32::consts::PI, |_| BTN_SPRINT);
         assert!(!w.player(0).unwrap().crouched && p[2] > 8.4, "{p:?}");
     }
 
@@ -2242,10 +2252,10 @@ spawn 0 0 0 0
         w.add_player(0, "a".into());
         let mut seq = 0;
         // Walking without jumping stops flush against the step.
-        walk(&mut w, &mut seq, 30, 0);
+        walk(&mut w, &mut seq, ticks(1.0), 0);
         assert_eq!(pos(&w), [0.0, 0.0, -1.0 + PLAYER_HALF_WIDTH]);
         // Jumping climbs onto it, then the wall stops us on top.
-        walk(&mut w, &mut seq, 60, BTN_JUMP);
+        walk(&mut w, &mut seq, ticks(2.0), BTN_JUMP);
         let p = pos(&w);
         assert_eq!(p[2], -7.0 + PLAYER_HALF_WIDTH);
         assert!(p[1] >= 1.0, "fell off the step: {p:?}");
@@ -2287,11 +2297,11 @@ spawn 0 0 4 0
         w.add_player(0, "a".into());
         let mut seq = 0;
         // 12 m: up the ramp and onto the platform.
-        walk_grounded(&mut w, &mut seq, 60, 0.0);
+        walk_grounded(&mut w, &mut seq, ticks(2.0), 0.0);
         assert_eq!(pos(&w)[1], 2.0);
         assert!((pos(&w)[2] + 8.0).abs() < 1e-3, "{:?}", pos(&w));
         // And back down to the floor.
-        walk_grounded(&mut w, &mut seq, 60, std::f32::consts::PI);
+        walk_grounded(&mut w, &mut seq, ticks(2.0), std::f32::consts::PI);
         assert_eq!(pos(&w)[1], 0.0);
     }
 
@@ -2300,10 +2310,10 @@ spawn 0 0 4 0
         let mut w = map_world(SLOPES_MAP);
         w.add_player(0, "a".into());
         let mut seq = 0;
-        walk_grounded(&mut w, &mut seq, 30, 0.0);
+        walk_grounded(&mut w, &mut seq, ticks(1.0), 0.0);
         let on_ramp = pos(&w);
         assert!(on_ramp[1] > 0.5 && on_ramp[1] < 1.5, "{on_ramp:?}");
-        for _ in 0..30 {
+        for _ in 0..ticks(1.0) {
             seq += 1;
             w.push_input(0, input(seq, 0.0, 0.0, 0.0));
             w.step();
@@ -2317,7 +2327,7 @@ spawn 0 0 4 0
         w.add_player(0, "a".into());
         place(&mut w, 0, [10.0, 0.0, 4.0]);
         let mut seq = 0;
-        walk(&mut w, &mut seq, 60, 0);
+        walk(&mut w, &mut seq, ticks(2.0), 0);
         // Stopped where the player's front edge meets the slab at the floor.
         let p = pos(&w);
         assert_eq!(p[1], 0.0);
@@ -2330,9 +2340,10 @@ spawn 0 0 4 0
         w.add_player(0, "a".into());
         place(&mut w, 0, [-10.0, 0.0, 4.0]);
         let mut seq = 0;
-        walk_grounded(&mut w, &mut seq, 35, 0.0);
+        // 7 m each way.
+        walk_grounded(&mut w, &mut seq, ticks(7.0 / MOVE_SPEED), 0.0);
         assert_eq!(pos(&w)[1], 0.75);
-        walk_grounded(&mut w, &mut seq, 35, std::f32::consts::PI);
+        walk_grounded(&mut w, &mut seq, ticks(7.0 / MOVE_SPEED), std::f32::consts::PI);
         assert_eq!(pos(&w)[1], 0.0);
     }
 
@@ -2351,10 +2362,10 @@ spawn 0 0 0 0
         let mut w = map_world(ANGLED_WALL);
         w.add_player(0, "a".into());
         let mut seq = 0;
-        walk(&mut w, &mut seq, 60, 0);
+        walk(&mut w, &mut seq, ticks(2.0), 0);
         // Walking straight at it, the player meets the wall after 4.08 m
-        // (20.4 ticks), then slides off to the right along it at half speed:
-        // 39.6 ticks * 1/10 m * cos 30 degrees = 3.43 m on X.
+        // (0.68 s), then slides off to the right along it at half speed:
+        // 1.32 s * 3 m/s * cos 30 degrees = 3.43 m on X.
         let p = pos(&w);
         assert!((p[0] - 3.43).abs() < 0.01, "{p:?}");
         // The wall's face is 0.25 m out from its centre along (0.5, 0, 0.866)
@@ -2601,13 +2612,13 @@ spawn 0 0 0 0
 ";
 
     /// Steps once with the target still (tick 1), then strafes the target
-    /// along +X for `ticks` ticks, 1/5 m per tick. Returns the next input seq
-    /// for the shooter.
-    fn strafe(w: &mut World, ticks: u32) -> u32 {
+    /// along +X for `n` ticks, MOVE_SPEED * DT (0.09375 m) per tick. Returns
+    /// the next input seq for the shooter.
+    fn strafe(w: &mut World, n: u32) -> u32 {
         w.add_player(0, "shooter".into());
         w.add_player(1, "target".into());
         w.step();
-        for seq in 1..=ticks {
+        for seq in 1..=n {
             w.push_input(1, input(seq, 1.0, 0.0, 0.0));
             w.step();
         }
@@ -2627,8 +2638,8 @@ spawn 0 0 0 0
     #[test]
     fn lag_compensation_hits_where_the_target_was_seen() {
         let mut w = map_world(LANE_MAP);
-        let seq = strafe(&mut w, 6);
-        assert!((w.player(1).unwrap().pos[0] - 1.2).abs() < 1e-4);
+        let seq = strafe(&mut w, ticks(0.2));
+        assert!((w.player(1).unwrap().pos[0] - ticks(0.2) as f32 * MOVE_SPEED * DT).abs() < 1e-4);
         // At tick 1 the target was still on the shooter's line.
         assert_eq!(fire_seen(&mut w, seq, 1, 0), Some(1));
         assert_eq!(w.player(1).unwrap().health, MAX_HEALTH.saturating_sub(Weapon::Pistol.stats().headshot_damage as u8));
@@ -2637,27 +2648,28 @@ spawn 0 0 0 0
     #[test]
     fn without_view_tick_shots_use_current_positions() {
         let mut w = map_world(LANE_MAP);
-        let seq = strafe(&mut w, 6);
+        let seq = strafe(&mut w, ticks(0.2));
         assert_eq!(fire_seen(&mut w, seq, 0, 0), None);
     }
 
     #[test]
     fn lag_compensation_interpolates_between_ticks() {
         let mut w = map_world(LANE_MAP);
-        let seq = strafe(&mut w, 6);
+        let seq = strafe(&mut w, ticks(0.2));
         // A level shot from eye height goes at the head, HEAD_RADIUS (0.2 m)
-        // wide. At tick 2.5 the target was 0.3 m along the strafe, so the
-        // shot misses; at tick 1.5 (0.1 m) it hits.
-        assert_eq!(fire_seen(&mut w, seq, 2, 128), None);
+        // wide. At tick 3.5 the target was 0.23 m along the strafe, so the
+        // shot misses, though at tick 3 (0.19 m) it would hit. At tick
+        // 3.0625 (0.19 m) it hits, though at tick 4 (0.28 m) it would miss.
+        assert_eq!(fire_seen(&mut w, seq, 3, 128), None);
         let mut w = map_world(LANE_MAP);
-        let seq = strafe(&mut w, 6);
-        assert_eq!(fire_seen(&mut w, seq, 1, 128), Some(1));
+        let seq = strafe(&mut w, ticks(0.2));
+        assert_eq!(fire_seen(&mut w, seq, 3, 16), Some(1));
     }
 
     #[test]
     fn rewind_is_capped() {
         let mut w = map_world(LANE_MAP);
-        let seq = strafe(&mut w, 30);
+        let seq = strafe(&mut w, ticks(1.0));
         // Tick 1 is beyond MAX_REWIND_TICKS; the shot is traced at the
         // oldest allowed tick instead, where the target was long gone.
         assert_eq!(fire_seen(&mut w, seq, 1, 0), None);
@@ -2761,7 +2773,7 @@ weapon 0 0 9 rifle
         let mut w = garage();
         let mut seq = drive_off(&mut w);
         let start = car(&w).model.body().pos;
-        for _ in 0..60 {
+        for _ in 0..ticks(2.0) {
             seq += 1;
             act(&mut w, 0, seq, 1.0, 0);
         }
@@ -2803,7 +2815,7 @@ weapon 0 0 9 rifle
         assert_eq!((p.pos[1], p.vel_y), (0.0, 0.0));
         assert_eq!((car(&w).driver(), car(&w).colour), (Some(1), 0x445566));
         // Player 1 drives now.
-        for seq in 2..40 {
+        for seq in 2..ticks(4.0 / 3.0) {
             act(&mut w, 1, seq, 1.0, 0);
         }
         assert!(car(&w).model.body().pos[2] < 0.0);
@@ -2882,7 +2894,7 @@ weapon 0 0 9 rifle
         let mut w = garage();
         let mut seq = drive_off(&mut w);
         let mut killed = None;
-        for _ in 0..60 {
+        for _ in 0..ticks(2.0) {
             seq += 1;
             act(&mut w, 0, seq, 1.0, 0);
             killed = killed.or(w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Killed { .. })));
@@ -2896,7 +2908,7 @@ weapon 0 0 9 rifle
         let mut seq = drive_off(&mut w);
         place(&mut w, 1, [0.0, 0.0, 3.0]);
         // A gentle push forward: under ROADKILL_SPEED the whole way.
-        for _ in 0..60 {
+        for _ in 0..ticks(2.0) {
             seq += 1;
             act(&mut w, 0, seq, 0.25, 0);
             assert!(car(&w).model.body().speed() < ROADKILL_SPEED);
@@ -2910,7 +2922,7 @@ weapon 0 0 9 rifle
         let mut w = garage();
         let mut seq = drive_off(&mut w);
         place(&mut w, 1, [10.0, 0.0, -10.0]);
-        for _ in 0..30 {
+        for _ in 0..ticks(1.0) {
             seq += 1;
             act(&mut w, 0, seq, 1.0, 0);
         }
@@ -2922,7 +2934,7 @@ weapon 0 0 9 rifle
         let ahead = add(car(&w).model.body().pos, [0.0, -0.75, -4.0]);
         place(&mut w, 1, ahead);
         let mut killed = None;
-        for _ in 0..30 {
+        for _ in 0..ticks(1.0) {
             w.step();
             killed = killed.or(w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Killed { .. })));
         }
@@ -2942,7 +2954,7 @@ weapon 0 0 9 rifle
         let mut w = crash_course();
         let mut seq = 1;
         act(&mut w, 0, seq, 0.0, BTN_INTERACT);
-        for _ in 0..90 {
+        for _ in 0..ticks(3.0) {
             seq += 1;
             act(&mut w, 0, seq, 1.0, 0);
         }
@@ -2953,7 +2965,7 @@ weapon 0 0 9 rifle
         act(&mut w, 0, 1, 0.0, BTN_INTERACT);
         w.vehicles[0].health = 10;
         w.drain_events();
-        for seq in 2..90 {
+        for seq in 2..ticks(3.0) {
             act(&mut w, 0, seq, 1.0, 0);
         }
         let events = w.drain_events();
@@ -2965,7 +2977,7 @@ weapon 0 0 9 rifle
         let mut w = garage();
         w.damage_enabled = false;
         let mut seq = drive_off(&mut w);
-        for _ in 0..60 {
+        for _ in 0..ticks(2.0) {
             seq += 1;
             act(&mut w, 0, seq, 1.0, 0);
         }
@@ -2977,7 +2989,7 @@ weapon 0 0 9 rifle
     fn leaving_the_game_or_a_new_round_empties_the_seats() {
         let mut w = garage();
         let mut seq = drive_off(&mut w);
-        for _ in 0..20 {
+        for _ in 0..ticks(2.0 / 3.0) {
             seq += 1;
             act(&mut w, 0, seq, 1.0, 0);
         }
@@ -3034,7 +3046,7 @@ vehicle 30 0 0 0 plane
         let (yaw, pitch) = ((-to[0]).atan2(-to[2]), to[1].atan2(to[0].hypot(to[2])));
         let mut fired = Vec::new();
         let mut events = Vec::new();
-        for i in 0..100 {
+        for i in 0..ticks(10.0 / 3.0) {
             aim(&mut w, 0, seq + i, 0.0, yaw, pitch, BTN_FIRE);
             for e in w.drain_events() {
                 if let GameEvent::RocketFired { shooter, tick, origin, dir, speed, .. } = e {
@@ -3044,7 +3056,7 @@ vehicle 30 0 0 0 plane
             }
         }
         assert_eq!(fired.len(), 2, "{fired:?}");
-        assert_eq!(fired[1].1 - fired[0].1, 90);
+        assert_eq!(fired[1].1 - fired[0].1, 3 * TICK_RATE as u32);
         let (shooter, _, origin, dir, speed) = fired[0];
         assert_eq!((shooter, speed), (0, 2.0 * ROCKET_SPEED));
         // From the end of the barrel, outside the tank, toward player 1.
@@ -3061,13 +3073,13 @@ vehicle 30 0 0 0 plane
         // Straight ahead of the left wing's gun.
         let (mut w, seq) = board(1, [27.5, 0.0, -15.0]);
         let mut shots = Vec::new();
-        for i in 0..4 {
+        for i in 0..7 {
             aim(&mut w, 0, seq + i, 0.0, 0.0, 0.0, BTN_FIRE);
             shots.extend(w.drain_events().into_iter().filter(|e| matches!(e, GameEvent::Shot { .. })).map(|e| (w.tick, e)));
         }
-        // Two volleys three ticks apart, a shot from each wing in each.
+        // Two volleys six ticks apart, a shot from each wing in each.
         assert_eq!(shots.len(), 4, "{shots:?}");
-        assert_eq!((shots[0].0, shots[2].0 - shots[0].0), (shots[1].0, 3));
+        assert_eq!((shots[0].0, shots[2].0 - shots[0].0), (shots[1].0, 6));
         let mut hits = 0;
         for (_, shot) in &shots[..2] {
             let GameEvent::Shot { shooter, weapon, origin, hit, vehicle, .. } = *shot else { unreachable!() };
@@ -3101,8 +3113,8 @@ vehicle 30 0 0 0 plane
     fn bailing_out_of_a_plane_in_the_air_is_safe() {
         let (mut w, mut seq) = board(1, [0.0, 0.0, 250.0]);
         // Take off down -Z and climb.
-        for i in 0..240 {
-            let pitch = if i < 75 { 0.0 } else { 0.3 };
+        for i in 0..ticks(8.0) {
+            let pitch = if i < ticks(2.5) { 0.0 } else { 0.3 };
             aim(&mut w, 0, seq, 1.0, 0.0, pitch, 0);
             seq += 1;
         }
@@ -3116,7 +3128,7 @@ vehicle 30 0 0 0 plane
         let beside = vehicle::distance(VehicleKind::Plane, plane.pos, plane.rot, p.pos);
         assert!(beside > 0.5, "{beside} m from the plane");
         // A long fall, and a landing that does no harm.
-        for _ in 0..120 {
+        for _ in 0..ticks(4.0) {
             aim(&mut w, 0, seq, 0.0, 0.0, 0.0, 0);
             seq += 1;
         }
@@ -3130,13 +3142,13 @@ vehicle 30 0 0 0 plane
         let mut w = garage();
         let mut seq = drive_off(&mut w);
         place(&mut w, 1, [10.0, 0.0, -10.0]);
-        for _ in 0..60 {
+        for _ in 0..ticks(2.0) {
             seq += 1;
             act(&mut w, 0, seq, 1.0, 0);
         }
-        // Side on to the car's path, at its centre eight ticks ago. It's
-        // gone more than half its length since, so it isn't there now.
-        let seen = w.tick - 8;
+        // Side on to the car's path, at its centre a quarter second ago.
+        // It's gone more than half its length since, so it isn't there now.
+        let seen = w.tick - ticks(0.25);
         let was = w.vehicle_pose_at(0, seen as f64).unwrap().0;
         let now = car(&w).model.body().pos;
         assert!(len(sub(now, was)) > 2.2, "only moved {was:?} -> {now:?}");
@@ -3186,12 +3198,15 @@ vehicle 30 0 0 0 plane
         let tick = w.tick;
         let [GameEvent::RocketFired { shooter: 0, tick: t, origin, dir, .. }] = fired[..] else { panic!("{fired:?}") };
         assert_eq!((t, origin, dir), (tick, [0.0, EYE_HEIGHT, 0.0], [0.0, 0.0, -1.0]));
-        // Their head's front is 9.8 m away, 11.76 ticks at 25 m/s. The rocket
+        // Their head's front is 9.8 m away, 25.09 ticks at 25 m/s. The rocket
         // flies through the shooter's own head on the way out.
-        let (pos, hit, events) = fly(&mut w, 20);
-        assert_eq!(w.tick - tick, 12);
+        let (pos, hit, events) = fly(&mut w, ticks(1.0));
+        assert_eq!(w.tick - tick, 26);
         assert!(hit);
-        assert!((pos[2] + 9.8 - BLAST_STANDOFF).abs() < 1e-4, "{pos:?}");
+        // It blows up BLAST_STANDOFF short of the head, or where its last
+        // tick's flight began if that's nearer.
+        let short = (9.8 - BLAST_STANDOFF).max(25.0 * ROCKET_SPEED * DT);
+        assert!((pos[2] + short).abs() < 1e-4, "{pos:?}");
         assert!(events.contains(&GameEvent::Killed { killer: 0, victim: 1, cause: KillCause::Rocket }), "{events:?}");
         assert_eq!(w.player(0).unwrap().health, MAX_HEALTH);
     }
@@ -3246,14 +3261,14 @@ vehicle 30 0 0 0 plane
         place(&mut w, 0, [0.0; 3]);
         arm(&mut w, 0, Weapon::Rocket);
         fire(&mut w, 1);
-        let (pos, hit, _) = fly(&mut w, 5);
+        let (pos, hit, _) = fly(&mut w, ticks(0.25));
         assert!((pos[2] + 3.4 - BLAST_STANDOFF).abs() < 1e-4, "{pos:?}");
         assert!(!hit);
         assert_eq!(w.player(0).unwrap().health, 100 - 79);
         // The next one kills them, and the kill is theirs.
         w.players[0].as_mut().unwrap().cooldowns = [0; 2];
         fire(&mut w, 2);
-        let (_, _, events) = fly(&mut w, 5);
+        let (_, _, events) = fly(&mut w, ticks(0.25));
         assert!(events.contains(&GameEvent::Killed { killer: 0, victim: 0, cause: KillCause::Rocket }), "{events:?}");
     }
 
@@ -3263,7 +3278,7 @@ vehicle 30 0 0 0 plane
         arm(&mut w, 0, Weapon::Rocket);
         fire(&mut w, 1);
         w.remove_player(0);
-        let (_, hit, events) = fly(&mut w, 20);
+        let (_, hit, events) = fly(&mut w, ticks(1.0));
         assert!(hit);
         assert!(events.contains(&GameEvent::Killed { killer: 1, victim: 1, cause: KillCause::Rocket }), "{events:?}");
     }
@@ -3277,7 +3292,7 @@ vehicle 30 0 0 0 plane
         let aim = |seq, pitch| Input { seq, yaw: std::f32::consts::FRAC_PI_2, pitch, buttons: BTN_FIRE, ..Default::default() };
         w.push_input(0, aim(1, 0.0));
         w.step();
-        let (pos, hit, _) = fly(&mut w, 30);
+        let (pos, hit, _) = fly(&mut w, ticks(1.0));
         assert!((pos[0] + 20.0 - BLAST_STANDOFF).abs() < 1e-3 && !hit, "{pos:?}");
         // Almost straight up, it blows up in the sky.
         w.players[0].as_mut().unwrap().cooldowns = [0; 2];
@@ -3309,7 +3324,7 @@ vehicle 30 0 0 0 plane
         let pitch = ((0.75 - EYE_HEIGHT) / 6.0f32).atan();
         w.push_input(1, Input { seq: 1, yaw: std::f32::consts::PI, pitch, buttons: BTN_FIRE, ..Default::default() });
         w.step();
-        let (pos, hit, events) = fly(&mut w, 10);
+        let (pos, hit, events) = fly(&mut w, ticks(0.5));
         assert!((pos[2] - 3.9).abs() < 0.1 && !hit, "{pos:?}");
         assert_eq!(Weapon::Rocket.stats().damage, VehicleKind::Car.stats().health);
         assert!(events.iter().any(|e| matches!(e, GameEvent::VehicleDestroyed { vehicle: 0, .. })), "{events:?}");
@@ -3327,14 +3342,14 @@ vehicle 30 0 0 0 plane
             let mut seq = drive_off(&mut w);
             place(&mut w, 1, [0.0, 0.0, -20.0 - shift as f32 * 0.1]);
             arm(&mut w, 1, Weapon::Rocket);
-            for _ in 0..10 {
+            for _ in 0..ticks(1.0 / 3.0) {
                 seq += 1;
                 act(&mut w, 0, seq, 1.0, 0);
             }
             let level = Input { seq: 1, yaw: std::f32::consts::PI, buttons: BTN_FIRE, ..Default::default() };
             w.push_input(1, level);
             // Through the car, it would fly on to the bounds, 50 m away.
-            let (_, _, events) = fly(&mut w, 70);
+            let (_, _, events) = fly(&mut w, ticks(7.0 / 3.0));
             assert!(
                 events.contains(&GameEvent::Killed { killer: 1, victim: 0, cause: KillCause::Explosion }),
                 "shift {shift}: {events:?}"
@@ -3354,7 +3369,7 @@ vehicle 30 0 0 0 plane
             let pitch = (-0.6f32 / 18.0).atan();
             w.push_input(0, Input { seq: 1, pitch, buttons: BTN_FIRE, ..Default::default() });
             let mut events = Vec::new();
-            for seq in 1..40 {
+            for seq in 1..ticks(4.0 / 3.0) {
                 w.push_input(1, input(seq, 0.0, 1.0, std::f32::consts::PI));
                 w.step();
                 events.extend(w.drain_events());
@@ -3400,7 +3415,7 @@ vehicle 30 0 0 0 plane
         let mut w = barrel_range();
         arm(&mut w, 0, Weapon::Rifle);
         let mut events = Vec::new();
-        for seq in 1..30 {
+        for seq in 1..ticks(1.0) {
             w.push_input(0, at_barrel(seq, BTN_FIRE));
             w.step();
             events.extend(w.drain_events());
@@ -3420,7 +3435,7 @@ vehicle 30 0 0 0 plane
         let gone = w.tick;
         // Shots go through where it was.
         w.players[0].as_mut().unwrap().cooldowns = [0; 2];
-        w.push_input(0, at_barrel(40, BTN_FIRE));
+        w.push_input(0, at_barrel(ticks(1.0), BTN_FIRE));
         w.step();
         let shot = w.drain_events().into_iter().find_map(|e| if let GameEvent::Shot { end, .. } = e { Some(end) } else { None });
         assert!(shot.is_some_and(|end| end[1] < 1e-3), "{shot:?}");
@@ -3479,7 +3494,7 @@ vehicle 30 0 0 0 plane
         arm(&mut w, 0, Weapon::Rocket);
         w.push_input(0, at_barrel(1, BTN_FIRE));
         w.step();
-        let (pos, hit, events) = fly(&mut w, 10);
+        let (pos, hit, events) = fly(&mut w, ticks(0.5));
         // It stops BLAST_STANDOFF back along its path from the barrel's front.
         assert!(hit && pos[2] > -5.0 + BARREL_RADIUS && pos[2] < -5.0 + BARREL_RADIUS + BLAST_STANDOFF, "{pos:?}");
         // The rocket's blast gets player 1 first; the barrel goes off on the

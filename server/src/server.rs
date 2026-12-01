@@ -26,7 +26,7 @@ use crate::sim::{GameEvent, World};
 /// `Reject(ServerFull)` instead of a silent connection timeout.
 const SPARE_PEERS: usize = 4;
 /// Ticks between admin status updates (3 a second).
-const ADMIN_STATUS_TICKS: u32 = 10;
+const ADMIN_STATUS_TICKS: u32 = TICK_RATE as u32 / 3;
 /// Per-connection packet allowance: a burst of 2 s of input, refilled at
 /// twice the input rate. Packets past it are dropped.
 const PACKET_BURST: f32 = 2.0 * TICK_RATE as f32;
@@ -799,7 +799,8 @@ mod tests {
         // A burst lands in one instant: the bucket covers 2 s of input,
         // drops the next MAX_DROPPED_PER_SEC, then calls it flooding.
         let now = start + Duration::from_secs(20);
-        let verdicts: Vec<_> = (0..200).map(|_| l.check(now)).collect();
+        let packets = PACKET_BURST as usize + MAX_DROPPED_PER_SEC as usize + 10;
+        let verdicts: Vec<_> = (0..packets).map(|_| l.check(now)).collect();
         let accepted = verdicts.iter().filter(|v| **v == Verdict::Accept).count();
         assert_eq!(accepted, PACKET_BURST as usize);
         assert_eq!(verdicts[PACKET_BURST as usize + MAX_DROPPED_PER_SEC as usize - 1], Verdict::Drop);

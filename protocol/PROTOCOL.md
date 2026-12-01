@@ -35,7 +35,7 @@ packet it can't decode.
 | Name | Value | Notes |
 |---|---|---|
 | `PROTOCOL_VERSION` | 0 | |
-| `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
+| `TICK_RATE` | 64 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
 | `MOVE_SPEED` | 6.0 | m/s on the ground plane |
@@ -57,22 +57,22 @@ packet it can't decode.
 | `MAX_HEALTH` | 100 | |
 | `WEAPON_RANGE` | 100.0 | m, for every weapon |
 | `PICKUP_RADIUS` | 1.5 | m from a player's position to a weapon they can pick up |
-| `WEAPON_RESPAWN_TICKS` | 300 | Server ticks from a weapon being picked up to its spawner filling again (10 s) |
+| `WEAPON_RESPAWN_TICKS` | 640 | Server ticks from a weapon being picked up to its spawner filling again (10 s) |
 | `HEALTH_PACK_HALF_WIDTH` | 0.3 | Half the width of a health pack's box, on X and Z |
 | `HEALTH_PACK_HEIGHT` | 0.8 | Height of a health pack's box |
-| `HEALTH_RESPAWN_TICKS` | 600 | Server ticks from a health pack being taken to it coming back (20 s) |
+| `HEALTH_RESPAWN_TICKS` | 1280 | Server ticks from a health pack being taken to it coming back (20 s) |
 | `BARREL_RADIUS` | 0.3 | Radius of an explosive barrel's cylinder |
 | `BARREL_HEIGHT` | 1.0 | Height of a barrel's cylinder |
 | `BARREL_HEALTH` | 50 | Damage a barrel takes before it blows up |
-| `BARREL_RESPAWN_TICKS` | 900 | Server ticks from a barrel blowing up to it coming back (30 s) |
-| `RESPAWN_TICKS` | 90 | Server ticks from death to respawn (3 s) |
-| `MAX_REWIND_TICKS` | 10 | Lag compensation rewinds at most this far (~333 ms) |
+| `BARREL_RESPAWN_TICKS` | 1920 | Server ticks from a barrel blowing up to it coming back (30 s) |
+| `RESPAWN_TICKS` | 192 | Server ticks from death to respawn (3 s) |
+| `MAX_REWIND_TICKS` | 21 | Lag compensation rewinds at most this far (~330 ms) |
 | `VEHICLE_REACH` | 1.5 | m from the middle of a player's collision box to the nearest point of a vehicle they can get into |
 | `ROADKILL_SPEED` | 6.0 | m/s; a vehicle this fast kills anyone on foot it touches |
-| `VEHICLE_RESPAWN_TICKS` | 450 | Server ticks from a vehicle blowing up to it being back at its spawner (15 s) |
+| `VEHICLE_RESPAWN_TICKS` | 960 | Server ticks from a vehicle blowing up to it being back at its spawner (15 s) |
 | `VEHICLE_COLOUR` | `0x808080` | A vehicle's colour until someone drives it |
 | `ROCKET_SPEED` | 25.0 | m/s a rocket launcher's rocket flies at (a tank's go twice as fast; see Vehicles) |
-| `ROCKET_LIFETIME_TICKS` | 150 | Server ticks a rocket flies before blowing up on its own (5 s) |
+| `ROCKET_LIFETIME_TICKS` | 320 | Server ticks a rocket flies before blowing up on its own (5 s) |
 | `SPLASH_RADIUS` | 3.5 | m; a rocket's blast hurts what's this close |
 | `HELLO_TIMEOUT_MS` | 5000 | Server drops connections that don't say `Hello` in time |
 | `BOT_SUFFIX` | `(bot)` | Every bot's name ends with this, and nobody else's may (see Bots) |
@@ -82,10 +82,10 @@ packet it can't decode.
 
 | ID | Name | Body | Head | Fires | `fire_interval` |
 |---|---|---|---|---|---|
-| 1 | `pistol` | 50 | 100 | once per press | 8 (3.75 shots/s) |
-| 2 | `rifle` | 20 | 40 | while held | 6 (5 shots/s) |
-| 3 | `sniper` | 100 | 200 | once per press | 60 (2 s) |
-| 4 | `rocket` | 500 | 500 | while held | 30 (1 s) |
+| 1 | `pistol` | 50 | 100 | once per press | 17 (3.76 shots/s) |
+| 2 | `rifle` | 20 | 40 | while held | 13 (4.92 shots/s) |
+| 3 | `sniper` | 100 | 200 | once per press | 128 (2 s) |
+| 4 | `rocket` | 500 | 500 | while held | 64 (1 s) |
 
 Body and Head are damage per hit. The rocket launcher fires rockets rather
 than hitscan shots (see Rockets); its damage is what a direct hit does,
@@ -473,8 +473,8 @@ damage. Players inside vehicles are safe; their vehicle takes the damage.
 
 | Vehicle | Gun | Fires | Every | Muzzles | Turret |
 |---|---|---|---|---|---|
-| `tank` | `rocket` | rockets at 50 m/s (2 × `ROCKET_SPEED`) | 90 ticks (3 s) | (0, 0.2, -3.6) in the turret's frame | pivot (0, 0.8, 0.3), pitch -0.1 to 0.5 |
-| `plane` | `rifle` | hitscan shots | 3 ticks (10 a second) | (±2.5, 0, -1.3), one on each wing | none |
+| `tank` | `rocket` | rockets at 50 m/s (2 × `ROCKET_SPEED`) | 192 ticks (3 s) | (0, 0.2, -3.6) in the turret's frame | pivot (0, 0.8, 0.3), pitch -0.1 to 0.5 |
+| `plane` | `rifle` | hitscan shots | 6 ticks (10.7 a second) | (±2.5, 0, -1.3), one on each wing | none |
 
 A vehicle's boxes and wheels are in its own frame: origin at its centre of
 mass, X to its right, Y up, -Z forward. Its position on the wire is the
@@ -696,7 +696,7 @@ client is a bot (see Bots).
 
 The client sends one `Input` per client tick, with `seq` starting at 1 and
 going up by 1 each time. The server queues them per player and simulates one
-per server tick, so every input is simulated once. It keeps at most 4 queued
+per server tick, so every input is simulated once. It keeps at most 8 queued
 and drops the oldest past that. Inputs with `seq` at or below the last one
 queued are dropped. `buttons`: bit 0 jump, bit 1 fire, bit 2 interact,
 bit 3 swap, bit 4 sprint, bit 5 crouch, all meaning "held this tick". While a player drives,
@@ -820,7 +820,7 @@ all: it comes from snapshots, health packs included. Getting into or out of a
 vehicle isn't predicted either, and a player inside one isn't predicted at
 all: its snapshots place them. Prediction error only counts for inputs
 where both the prediction and the server had the player on foot. Remote
-players and vehicles render 2 ticks (~67 ms) behind the newest snapshot,
+players and vehicles render 2 ticks (~31 ms) behind the newest snapshot,
 interpolated between the two snapshots around that time (a vehicle's
 rotation by slerp). A jump over 3 m between snapshots is treated as a
 respawn and not interpolated. Clients draw only the vehicles in the newest

@@ -1,9 +1,9 @@
 extends RefCounted
 ## Buffers snapshots and samples remote players and vehicles a little in the
-## past, so they move smoothly between 30 Hz updates instead of stepping.
+## past, so they move smoothly between 64 Hz updates instead of stepping.
 
 const P := preload("res://net/protocol.gd")
-## How far behind the newest snapshot to render, in ticks (~67 ms).
+## How far behind the newest snapshot to render, in ticks (~31 ms).
 const DELAY_TICKS := 2.0
 const MAX_SNAPSHOTS := 32
 ## A jump this large between two snapshots is a respawn, not movement.

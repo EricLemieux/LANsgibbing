@@ -138,10 +138,10 @@ fn turret_quat(aim: [f32; 2]) -> Quat {
     mul(yaw_quat(aim[0]), [s, 0.0, 0.0, c])
 }
 
-/// Vehicle physics runs this many steps per server tick. At a plane's top
-/// speed that moves it about 18 cm a step, under the thinnest wall's half
-/// width, so it can't pass through one.
-const SUBSTEPS: u32 = 8;
+/// Vehicle physics runs this many steps per server tick (256 a second). At
+/// a plane's top speed that moves it about 21 cm a step, under the thinnest
+/// wall's half width, so it can't pass through one.
+const SUBSTEPS: u32 = 4;
 /// Rolling slower than this, throttle against the roll reverses instead of
 /// braking.
 const BRAKE_BELOW: f32 = 0.5;
@@ -986,8 +986,13 @@ spawn 0 0 0 0
         car
     }
 
-    fn run(v: &mut impl Vehicle, map: &Map, controls: Option<Controls>, ticks: u32) -> f32 {
-        (0..ticks).map(|_| v.step(controls, map)).fold(0.0, f32::max)
+    fn ticks(secs: f32) -> u32 {
+        (secs * TICK_RATE as f32).round() as u32
+    }
+
+    /// Steps `v` for `secs` seconds. Returns the hardest impact.
+    fn run(v: &mut impl Vehicle, map: &Map, controls: Option<Controls>, secs: f32) -> f32 {
+        (0..ticks(secs)).map(|_| v.step(controls, map)).fold(0.0, f32::max)
     }
 
     fn up(v: &impl Vehicle) -> Vec3 {
@@ -1014,7 +1019,7 @@ spawn 0 0 0 0
     fn settles_on_its_wheels_at_ride_height() {
         let m = map(FLAT);
         let mut car = car_at([0.0; 3], 0.0);
-        let impact = run(&mut car, &m, None, 60);
+        let impact = run(&mut car, &m, None, 2.0);
         let b = car.rig.body;
         assert!((b.pos[1] - 0.75).abs() < 0.02, "{:?}", b.pos);
         assert!(b.speed() < 0.01 && len(b.spin) < 0.01, "{b:?}");
@@ -1026,12 +1031,12 @@ spawn 0 0 0 0
     fn drives_forward_and_tops_out() {
         let m = map(FLAT);
         let mut car = car_at([0.0, 0.0, 150.0], 0.0);
-        run(&mut car, &m, throttle(1.0), 90);
+        run(&mut car, &m, throttle(1.0), 3.0);
         let b = car.rig.body;
         // From rest, three seconds of throttle goes about 31 m at 17.5 m/s.
         assert!(b.pos[2] < 150.0 - 25.0 && b.pos[0].abs() < 0.01, "{:?}", b.pos);
         assert!((15.0..20.0).contains(&b.speed()), "{} m/s", b.speed());
-        run(&mut car, &m, throttle(1.0), 240);
+        run(&mut car, &m, throttle(1.0), 8.0);
         assert!((23.0..=CAR.top_speed).contains(&car.rig.body.speed()), "{} m/s", car.rig.body.speed());
     }
 
@@ -1039,12 +1044,12 @@ spawn 0 0 0 0
     fn brakes_then_reverses() {
         let m = map(FLAT);
         let mut car = car_at([0.0; 3], 0.0);
-        run(&mut car, &m, throttle(1.0), 60);
+        run(&mut car, &m, throttle(1.0), 2.0);
         let fast = car.rig.body.speed();
-        run(&mut car, &m, throttle(-1.0), 40);
+        run(&mut car, &m, throttle(-1.0), 4.0 / 3.0);
         let fwd = rotate(car.rig.body.rot, [0.0, 0.0, -1.0]);
         assert!(dot(car.rig.body.vel, fwd) < 0.0, "still rolling forward after braking from {fast} m/s");
-        run(&mut car, &m, throttle(-1.0), 150);
+        run(&mut car, &m, throttle(-1.0), 5.0);
         let speed = car.rig.body.speed();
         assert!((8.0..=CAR.reverse_speed).contains(&speed), "{speed} m/s in reverse");
     }
@@ -1053,8 +1058,8 @@ spawn 0 0 0 0
     fn coasts_to_a_stop() {
         let m = map(FLAT);
         let mut car = car_at([0.0; 3], 0.0);
-        run(&mut car, &m, throttle(1.0), 30);
-        run(&mut car, &m, throttle(0.0), 30 * 8);
+        run(&mut car, &m, throttle(1.0), 1.0);
+        run(&mut car, &m, throttle(0.0), 8.0);
         assert!(car.rig.body.speed() < 0.05, "{} m/s", car.rig.body.speed());
     }
 
@@ -1062,8 +1067,8 @@ spawn 0 0 0 0
     fn steering_right_turns_right() {
         let m = map(FLAT);
         let mut car = car_at([0.0; 3], 0.0);
-        run(&mut car, &m, throttle(1.0), 30);
-        run(&mut car, &m, Some(Controls { steer: 1.0, throttle: 0.5, ..Default::default() }), 30);
+        run(&mut car, &m, throttle(1.0), 1.0);
+        run(&mut car, &m, Some(Controls { steer: 1.0, throttle: 0.5, ..Default::default() }), 1.0);
         let fwd = rotate(car.rig.body.rot, [0.0, 0.0, -1.0]);
         // Facing -Z, right is +X.
         assert!(fwd[0] > 0.5 && car.rig.body.pos[0] > 1.0, "facing {fwd:?} at {:?}", car.rig.body.pos);
@@ -1074,7 +1079,7 @@ spawn 0 0 0 0
     fn falls_and_lands_on_its_wheels() {
         let m = map(FLAT);
         let mut car = car_at([0.0, 4.0, 0.0], 0.3);
-        run(&mut car, &m, None, 90);
+        run(&mut car, &m, None, 3.0);
         assert!((car.rig.body.pos[1] - 0.75).abs() < 0.03 && up(&car)[1] > 0.99, "{:?}", car.rig.body);
     }
 
@@ -1083,7 +1088,7 @@ spawn 0 0 0 0
         let m = map(FLAT);
         let mut car = car_at([0.0, 2.0, 0.0], 0.0);
         car.rig.body.rot = mul([0.0, 0.0, 1.0, 0.0], car.rig.body.rot);
-        run(&mut car, &m, throttle(1.0), 120);
+        run(&mut car, &m, throttle(1.0), 4.0);
         // The cabin's roof is 1 m above the centre.
         assert!(up(&car)[1] < -0.95, "turned back over: {:?}", up(&car));
         assert!((car.rig.body.pos[1] - 1.0).abs() < 0.03 && car.rig.body.speed() < 0.05, "{:?}", car.rig.body);
@@ -1105,7 +1110,7 @@ spawn 0 0 50 0
     fn hitting_a_wall_fast_is_a_crash() {
         let m = map(WALLS);
         let mut car = car_at([0.0, 0.0, 30.0], 0.0);
-        let impact = run(&mut car, &m, throttle(1.0), 150);
+        let impact = run(&mut car, &m, throttle(1.0), 5.0);
         assert!(impact > 15.0, "hit at {impact} m/s");
         // It stops at the wall rather than going through.
         assert!(car.rig.body.pos[2] > -19.5 + 1.9, "{:?}", car.rig.body.pos);
@@ -1113,7 +1118,7 @@ spawn 0 0 50 0
 
         // Rolling into it slowly isn't.
         let mut car = car_at([0.0, 0.0, -14.0], 0.0);
-        let impact = run(&mut car, &m, throttle(0.2), 60);
+        let impact = run(&mut car, &m, throttle(0.2), 2.0);
         assert!(impact < 5.0, "hit at {impact} m/s");
     }
 
@@ -1124,7 +1129,7 @@ spawn 0 0 50 0
         let mut airborne = 0;
         let mut highest = 0.0f32;
         let solids = Solids::near(&m, car.rig.body.pos, 1000.0);
-        for _ in 0..150 {
+        for _ in 0..ticks(5.0) {
             car.step(throttle(1.0), &m);
             highest = highest.max(car.rig.body.pos[1]);
             let down = scale(up(&car), -1.0);
@@ -1134,7 +1139,7 @@ spawn 0 0 50 0
             }
         }
         // Off the end of the platform at z = -10, it flies for a while.
-        assert!(airborne > 10 && highest > 2.5, "{airborne} ticks in the air, {highest} m up");
+        assert!(airborne > ticks(1.0 / 3.0) && highest > 2.5, "{airborne} ticks in the air, {highest} m up");
         assert!(car.rig.body.pos[2] < -15.0 && car.rig.body.pos[1] > 0.4, "{:?}", car.rig.body.pos);
     }
 
@@ -1143,7 +1148,7 @@ spawn 0 0 50 0
         // Only the left wheels go up the ramp, at about 15 m/s.
         let m = map(WALLS);
         let mut car = car_at([42.3, 0.0, 42.0], 0.0);
-        run(&mut car, &m, throttle(1.0), 180);
+        run(&mut car, &m, throttle(1.0), 6.0);
         assert!(up(&car)[1] < -0.99, "still upright: {:?}", up(&car));
         assert!((car.rig.body.pos[1] - 1.0).abs() < 0.03, "{:?}", car.rig.body.pos);
     }
@@ -1152,9 +1157,9 @@ spawn 0 0 50 0
     fn parked_cars_stay_put_on_a_ramp() {
         let m = map(WALLS);
         let mut car = car_at([40.0, 1.7, -3.0], 0.0);
-        run(&mut car, &m, None, 60);
+        run(&mut car, &m, None, 2.0);
         let parked = car.rig.body.pos;
-        run(&mut car, &m, None, 60);
+        run(&mut car, &m, None, 2.0);
         assert!(len(sub(car.rig.body.pos, parked)) < 0.02, "rolled from {parked:?} to {:?}", car.rig.body.pos);
     }
 
@@ -1180,13 +1185,13 @@ spawn 0 0 50 0
     fn tanks_settle_and_drive_slowly() {
         let m = map(FLAT);
         let mut tank = tank_at([0.0, 0.0, 150.0], 0.0);
-        run(&mut tank, &m, None, 60);
+        run(&mut tank, &m, None, 2.0);
         let b = tank.rig.body;
         assert!((b.pos[1] - 0.9).abs() < 0.02 && b.speed() < 0.01 && up(&tank)[1] > 0.999, "{b:?}");
-        run(&mut tank, &m, throttle(1.0), 90);
+        run(&mut tank, &m, throttle(1.0), 3.0);
         let speed = tank.rig.body.speed();
         assert!((6.0..10.0).contains(&speed), "{speed} m/s after 3 s");
-        run(&mut tank, &m, throttle(1.0), 150);
+        run(&mut tank, &m, throttle(1.0), 5.0);
         let speed = tank.rig.body.speed();
         assert!((10.5..=TANK.top_speed).contains(&speed), "{speed} m/s after 8 s");
         assert!(tank.rig.body.pos[0].abs() < 0.01, "{:?}", tank.rig.body.pos);
@@ -1196,8 +1201,8 @@ spawn 0 0 50 0
     fn tanks_turn_on_the_spot() {
         let m = map(FLAT);
         let mut tank = tank_at([0.0; 3], 0.0);
-        run(&mut tank, &m, None, 30);
-        run(&mut tank, &m, Some(Controls { steer: 1.0, ..Default::default() }), 30);
+        run(&mut tank, &m, None, 1.0);
+        run(&mut tank, &m, Some(Controls { steer: 1.0, ..Default::default() }), 1.0);
         // Facing -Z, right is +X.
         assert!(fwd(&tank)[0] > 0.5, "facing {:?}", fwd(&tank));
         let moved = len(sub(tank.rig.body.pos, [0.0, 0.9, 0.0]));
@@ -1242,13 +1247,13 @@ spawn 0 0 50 0
     fn planes_take_off_and_climb() {
         let m = map(FLAT);
         let mut plane = plane_at([0.0, 0.0, 150.0], 0.0);
-        run(&mut plane, &m, None, 60);
+        run(&mut plane, &m, None, 2.0);
         assert!((plane.rig.body.pos[1] - 1.2).abs() < 0.05 && plane.rig.body.speed() < 0.01, "{:?}", plane.rig.body);
         // Full throttle along the ground, then pull up.
-        run(&mut plane, &m, fly(1.0, [0.0, 0.0, -1.0]), 60);
+        run(&mut plane, &m, fly(1.0, [0.0, 0.0, -1.0]), 2.0);
         assert!(plane.rig.body.pos[1] < 1.5, "off the ground too soon: {:?}", plane.rig.body.pos);
         let up_a_bit = [0.0, 0.25f32.sin(), -(0.25f32.cos())];
-        run(&mut plane, &m, fly(1.0, up_a_bit), 120);
+        run(&mut plane, &m, fly(1.0, up_a_bit), 4.0);
         let b = plane.rig.body;
         assert!(b.pos[1] > 15.0 && b.speed() > 20.0, "{b:?}");
         assert!(b.pos[0].abs() < 0.01 && up(&plane)[1] > 0.95, "{b:?}");
@@ -1259,7 +1264,7 @@ spawn 0 0 50 0
         let m = map(FLAT);
         let mut plane = flying(50.0);
         plane.rig.body.pos[2] = 150.0;
-        run(&mut plane, &m, fly(0.0, [0.0, 0.0, -1.0]), 120);
+        run(&mut plane, &m, fly(0.0, [0.0, 0.0, -1.0]), 4.0);
         let b = plane.rig.body;
         assert!((b.pos[1] - 50.0).abs() < 2.0 && (34.0..40.0).contains(&b.speed()), "{b:?}");
         assert!(len(b.spin) < 0.01 && up(&plane)[1] > 0.999, "{b:?}");
@@ -1270,7 +1275,7 @@ spawn 0 0 50 0
         let m = map(FLAT);
         let mut plane = flying(50.0);
         let mut most_bank = 0.0f32;
-        for _ in 0..120 {
+        for _ in 0..ticks(4.0) {
             plane.step(fly(0.0, [0.0, 0.0, 1.0]), &m);
             most_bank = most_bank.max(up(&plane)[0].abs());
         }
@@ -1285,7 +1290,7 @@ spawn 0 0 50 0
         let m = map(FLAT);
         let mut plane = flying(50.0);
         // Rolling right puts the right wing down.
-        run(&mut plane, &m, Some(Controls { steer: 1.0, ..Default::default() }), 10);
+        run(&mut plane, &m, Some(Controls { steer: 1.0, ..Default::default() }), 1.0 / 3.0);
         let right = rotate(plane.rig.body.rot, [1.0, 0.0, 0.0]);
         assert!(right[1] < -0.3, "right wing at {right:?}");
     }
@@ -1295,7 +1300,7 @@ spawn 0 0 50 0
         let m = map(FLAT);
         let mut plane = flying(50.0);
         plane.rig.body.pos[2] = -150.0;
-        run(&mut plane, &m, fly(1.0, [0.0, 0.0, -1.0]), 300);
+        run(&mut plane, &m, fly(1.0, [0.0, 0.0, -1.0]), 10.0);
         let b = plane.rig.body;
         assert!(b.pos[2] > -200.0 + 5.0 && b.pos[1] > 30.0, "{b:?}");
     }
@@ -1305,7 +1310,7 @@ spawn 0 0 50 0
         let m = map(FLAT);
         let mut plane = flying(30.0);
         plane.rig.body.pos[2] = 150.0;
-        let impact = run(&mut plane, &m, None, 300);
+        let impact = run(&mut plane, &m, None, 10.0);
         let b = plane.rig.body;
         // It lands on its wheels, gently enough not to crash, and stops.
         assert!(b.pos[1] < 1.5 && up(&plane)[1] > 0.99 && impact < 10.0, "{b:?} hit at {impact} m/s");
@@ -1316,9 +1321,9 @@ spawn 0 0 50 0
     fn planes_brake_on_the_ground_and_never_reverse() {
         let m = map(FLAT);
         let mut plane = plane_at([0.0, 0.0, 150.0], 0.0);
-        run(&mut plane, &m, fly(1.0, [0.0, 0.0, -1.0]), 30);
+        run(&mut plane, &m, fly(1.0, [0.0, 0.0, -1.0]), 1.0);
         let fast = plane.rig.body.speed();
-        run(&mut plane, &m, fly(-1.0, [0.0, 0.0, -1.0]), 90);
+        run(&mut plane, &m, fly(-1.0, [0.0, 0.0, -1.0]), 3.0);
         let b = plane.rig.body;
         assert!(fast > 5.0 && b.speed() < 0.05, "{fast} m/s, then {b:?}");
         assert!(dot(b.vel, fwd(&plane)) > -0.05);

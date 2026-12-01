@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use lansgibbing_server::protocol::{
     is_bot_name, ClientMsg, Input, KillCause, RejectReason, ServerMsg, Weapon, BTN_FIRE, CHANNEL_COUNT,
-    DEFAULT_COLOURS, CH_RELIABLE, CH_UNRELIABLE, MOVE_SPEED, PROTOCOL_VERSION,
+    DEFAULT_COLOURS, CH_RELIABLE, CH_UNRELIABLE, MOVE_SPEED, PROTOCOL_VERSION, TICK_RATE,
 };
 use lansgibbing_server::bot::{self, NavCache};
 use lansgibbing_server::game::Game;
@@ -72,7 +72,8 @@ fn start_full(
     bots: BotSettings,
 ) -> (SocketAddr, Option<SocketAddr>) {
     let map = std::sync::Arc::new(Map::parse(map).unwrap());
-    let game = Game::new(map, Box::new(Deathmatch { score_limit, time_limit_ticks: 18_000, weapons }), 300);
+    let mode = Deathmatch { score_limit, time_limit_ticks: 600 * TICK_RATE as u32, weapons };
+    let game = Game::new(map, Box::new(mode), 10 * TICK_RATE as u32);
     let persist = db.map(|path| lansgibbing_server::persist::Persist::open(path).unwrap());
     let mut server = Server::bind("127.0.0.1:0", game, persist).unwrap();
     server.set_bots(bots);
@@ -164,7 +165,7 @@ impl Client {
         self.wait_until(|c| {
             seq += 1;
             c.send(&ClientMsg::Input(Input { seq, ..input(seq) }));
-            std::thread::sleep(Duration::from_secs_f64(1.0 / 30.0));
+            std::thread::sleep(Duration::from_secs_f64(1.0 / TICK_RATE as f64));
             done(c)
         });
         seq
@@ -204,12 +205,13 @@ fn join_move_and_snapshot() {
     let start = entities.iter().find(|e| e.player_id == id).unwrap().pos;
 
     // One second of "forward" at yaw 0, one input per server tick.
-    for seq in 1..=30 {
+    let n = TICK_RATE as u32;
+    for seq in 1..=n {
         c.send(&ClientMsg::Input(Input { seq, move_y: 1.0, ..Default::default() }));
-        std::thread::sleep(Duration::from_secs_f64(1.0 / 30.0));
+        std::thread::sleep(Duration::from_secs_f64(1.0 / TICK_RATE as f64));
         c.pump();
     }
-    c.wait_until(|c| c.latest_snapshot().is_some_and(|(_, ack, _)| ack == 30));
+    c.wait_until(|c| c.latest_snapshot().is_some_and(|(_, ack, _)| ack == n));
     let (_, _, entities) = c.latest_snapshot().unwrap();
     let end = entities.iter().find(|e| e.player_id == id).unwrap().pos;
     let moved = start[2] - end[2];

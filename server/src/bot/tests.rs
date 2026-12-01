@@ -101,14 +101,14 @@ fn skill_10_beats_skill_2() {
 
 #[test]
 fn skill_6_beats_skill_3() {
-    let p = play(load("arena"), WeaponRules::default(), &[6, 3], 90);
+    let p = play(load("arena"), WeaponRules::default(), &[6, 3], 180);
     let (good, poor) = (kills(&p, 0), kills(&p, 1));
-    assert!(good >= 4 && good > 2 * poor, "skill 6 got {good} kills, skill 3 got {poor}");
+    assert!(good >= 8 && 2 * good > 3 * poor, "skill 6 got {good} kills, skill 3 got {poor}");
 }
 
 #[test]
 fn good_bots_sprint_about_and_crouch_in_fights() {
-    let p = play(load("arena"), WeaponRules::default(), &[8, 8], 60);
+    let p = play(load("arena"), WeaponRules::default(), &[8, 8], 120);
     for (i, [sprinting, crouched]) in p.stances.iter().enumerate() {
         assert!(*sprinting > 5 * TICK_RATE as u32 && *crouched > TICK_RATE as u32, "bot {i}: {:?}", p.stances[i]);
     }

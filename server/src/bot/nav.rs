@@ -24,16 +24,16 @@ const MAX_CROUCH_CLIMB: f32 = MAX_CLIMB + CROUCH_DROP;
 /// Ledges lower than this aren't tried with a crouch jump if a plain one
 /// doesn't make it, so building stays quick.
 const MIN_CROUCH_CLIMB: f32 = 0.9;
-/// A crouch jump crouches from this many inputs after the jump until it
-/// lands, so a bot that's a tick or two late still makes it.
-const TUCK_TICKS: u32 = 3;
+/// A crouch jump crouches from this many inputs (0.1 s) after the jump
+/// until it lands, so a bot that's a few ticks late still makes it.
+const TUCK_TICKS: u32 = TICK_RATE as u32 / 10;
 /// Jumps are tried to spots up to this many cells away on each axis.
 const JUMP_CELLS: i32 = 3;
 /// A jump costs as much as walking this far, so paths only jump to save
 /// a real detour.
 const JUMP_COST: f32 = 1.5;
-/// Inputs one move between spots may take, falls and jumps included.
-const MAX_MOVE_TICKS: u32 = 45;
+/// Inputs one move between spots may take (1.5 s), falls and jumps included.
+const MAX_MOVE_TICKS: u32 = 3 * TICK_RATE as u32 / 2;
 const STEP: f32 = MOVE_SPEED / TICK_RATE as f32;
 
 pub struct Node {

@@ -58,9 +58,10 @@ pub struct Skill {
     fights: bool,
     /// Ticks from someone coming into view to going for them.
     reaction: u32,
-    /// In a fight: the fastest it turns (rad/s), the share of the way to
-    /// its mark it turns each tick, and the share of a moving target's
-    /// sweep across its view it follows without thinking.
+    /// In a fight: the fastest it turns (rad/s), how fast it closes in on
+    /// its mark (the gap shrinks by a factor of e every 1/`snap` s), and the
+    /// share of a moving target's sweep across its view it follows without
+    /// thinking.
     turn: f32,
     snap: f32,
     track: f32,
@@ -110,14 +111,14 @@ impl Skill {
             fights: level >= 2,
             reaction: (lerp(0.9, 0.25) * TICK_RATE as f32).round() as u32,
             turn: lerp(3.0, 14.0),
-            snap: lerp(0.2, 0.6),
+            snap: lerp(6.7, 27.5),
             track: lerp(0.0, 0.9),
             look: lerp(2.5, 6.0),
             // Geometric, so the middle levels are already fair shots.
             wobble: 0.09 * (0.015f32 / 0.09).powf(t),
             tolerance: lerp(2.5, 0.7),
             head: t * t,
-            click: lerp(10.0, 4.0).round() as u32,
+            click: (lerp(0.33, 0.13) * TICK_RATE as f32).round() as u32,
             fov: lerp(50.0, 75.0).to_radians(),
             hearing: if level >= 3 { lerp(15.0, 45.0) } else { 0.0 },
             strafe: if level >= 4 { lerp(0.4, 0.95) } else { 0.0 },
@@ -414,7 +415,7 @@ impl Brain {
             present[id] = true;
             match &mut self.players[id] {
                 Some(s) => {
-                    let moved = s.now.alive && e.alive && gap <= 3;
+                    let moved = s.now.alive && e.alive && gap <= SECOND / 10;
                     s.vel = if moved { scale(sub(e.pos, s.now.pos), TICK_RATE as f32 / gap as f32) } else { [0.0; 3] };
                     s.now = *e;
                 }
@@ -595,13 +596,14 @@ impl Brain {
         if let Some(a) = self.alert {
             let d = sub(a.pos, eye);
             let rate = if a.shot { self.skill.turn } else { self.skill.look };
-            self.turn([yaw_of(d), pitch_of(d)], rate, 0.3);
+            self.turn([yaw_of(d), pitch_of(d)], rate, 10.7);
         } else if walk[0].hypot(walk[1]) > 0.1 {
-            self.turn([yaw_of([walk[0], 0.0, walk[1]]), 0.0], self.skill.look, 0.2);
+            self.turn([yaw_of([walk[0], 0.0, walk[1]]), 0.0], self.skill.look, 6.7);
         }
     }
 
-    /// Turns the aim toward `want`: `snap` of the way, at most `rate`.
+    /// Turns the aim toward `want`, closing the gap at `snap` (see
+    /// `Skill::snap`) but no faster than `rate` (rad/s).
     fn turn(&mut self, want: [f32; 2], rate: f32, snap: f32) {
         let dy = wrap(want[0] - self.aim[0]);
         let dp = want[1] - self.aim[1];
@@ -609,7 +611,7 @@ impl Brain {
         if off < 1e-6 {
             return;
         }
-        let k = (off * snap).min(rate * DT) / off;
+        let k = (off * (1.0 - (-snap * DT).exp())).min(rate * DT) / off;
         self.aim = [wrap(self.aim[0] + dy * k), (self.aim[1] + dp * k).clamp(-MAX_PITCH, MAX_PITCH)];
     }
 
@@ -682,7 +684,7 @@ impl Brain {
                 true => -1.0,
                 false => 0.0,
             };
-            self.strafe_until = self.tick + self.rng.range(9, 30);
+            self.strafe_until = self.tick + self.rng.range(3 * SECOND / 10, SECOND);
         }
         if self.strafe != 0.0 {
             let side = [-dir[1] * self.strafe, dir[0] * self.strafe];
@@ -700,7 +702,8 @@ impl Brain {
         if self.duck {
             return Legs { crouch: true, ..Default::default() };
         }
-        let hop = self.skill.hops && me.vel_y == 0.0 && self.rng.chance(0.03);
+        // About once a second.
+        let hop = self.skill.hops && me.vel_y == 0.0 && self.rng.chance(0.9 * DT);
         Legs { walk, jump: hop, ..Default::default() }
     }
 
@@ -862,7 +865,7 @@ impl Brain {
             }
         }
         let Some(o) = other else { return 0 };
-        if !self.skill.arms || self.tick.wrapping_sub(self.last_swap) < 20 {
+        if !self.skill.arms || self.tick.wrapping_sub(self.last_swap) < 2 * SECOND / 3 {
             return 0;
         }
         let mut here = held.map_or(0.0, |h| self.value(h, fight));
@@ -870,10 +873,10 @@ impl Brain {
         // A good shot swaps off a sniper that's waiting to fire, and not
         // back to one.
         if self.skill.level >= 7 && fight.is_some() {
-            if held == Some(Weapon::Sniper) && me.cooldowns[slot] > 10 {
+            if held == Some(Weapon::Sniper) && me.cooldowns[slot] as u32 > SECOND / 3 {
                 here = 0.3;
             }
-            if o == Weapon::Sniper && me.cooldowns[1 - slot] > 10 {
+            if o == Weapon::Sniper && me.cooldowns[1 - slot] as u32 > SECOND / 3 {
                 there = 0.3;
             }
         }

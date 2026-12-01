@@ -1,7 +1,7 @@
 //! Wire format. Mirrors `protocol/PROTOCOL.md`; keep the two in sync.
 
 pub const PROTOCOL_VERSION: u16 = 0;
-pub const TICK_RATE: u16 = 30;
+pub const TICK_RATE: u16 = 64;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
 pub const MOVE_SPEED: f32 = 6.0;
@@ -41,14 +41,14 @@ pub const WEAPON_RANGE: f32 = 100.0;
 /// A player can pick up a weapon this close to their position.
 pub const PICKUP_RADIUS: f32 = 1.5;
 /// Server ticks from a weapon being picked up to its spawner refilling (10 s).
-pub const WEAPON_RESPAWN_TICKS: u32 = 300;
+pub const WEAPON_RESPAWN_TICKS: u32 = 10 * TICK_RATE as u32;
 /// A health pack's box: this far either side of its position on X and Z,
 /// and this tall from it. A hurt player whose collision box touches it
 /// takes it.
 pub const HEALTH_PACK_HALF_WIDTH: f32 = 0.3;
 pub const HEALTH_PACK_HEIGHT: f32 = 0.8;
 /// Server ticks from a health pack being taken to it coming back (20 s).
-pub const HEALTH_RESPAWN_TICKS: u32 = 600;
+pub const HEALTH_RESPAWN_TICKS: u32 = 20 * TICK_RATE as u32;
 /// An explosive barrel: an upright cylinder this wide and tall, standing on
 /// its position. It blows up like a rocket once it's taken BARREL_HEALTH
 /// damage. Players walk through barrels; shots and rockets don't.
@@ -56,23 +56,24 @@ pub const BARREL_RADIUS: f32 = 0.3;
 pub const BARREL_HEIGHT: f32 = 1.0;
 pub const BARREL_HEALTH: u16 = 50;
 /// Server ticks from a barrel blowing up to it coming back (30 s).
-pub const BARREL_RESPAWN_TICKS: u32 = 900;
-/// Lag compensation rewinds other players at most this far (~333 ms).
-pub const MAX_REWIND_TICKS: u32 = 10;
-pub const RESPAWN_TICKS: u32 = 90;
+pub const BARREL_RESPAWN_TICKS: u32 = 30 * TICK_RATE as u32;
+/// Lag compensation rewinds other players at most this far (~330 ms).
+pub const MAX_REWIND_TICKS: u32 = TICK_RATE as u32 / 3;
+/// Server ticks from death to respawn (3 s).
+pub const RESPAWN_TICKS: u32 = 3 * TICK_RATE as u32;
 /// A player can get into a vehicle from this close to it: the distance from
 /// the middle of their collision box to the nearest point of its boxes.
 pub const VEHICLE_REACH: f32 = 1.5;
 /// A vehicle going at least this fast (m/s) kills anyone on foot it touches.
 pub const ROADKILL_SPEED: f32 = 6.0;
 /// Server ticks from a vehicle blowing up to its spawner filling again (15 s).
-pub const VEHICLE_RESPAWN_TICKS: u32 = 450;
+pub const VEHICLE_RESPAWN_TICKS: u32 = 15 * TICK_RATE as u32;
 /// A vehicle's colour until someone drives it.
 pub const VEHICLE_COLOUR: u32 = 0x808080;
 /// Rockets fly straight from the shooter's eye at this speed (m/s).
 pub const ROCKET_SPEED: f32 = 25.0;
 /// A rocket that hasn't hit anything blows up after this many ticks (5 s).
-pub const ROCKET_LIFETIME_TICKS: u32 = 150;
+pub const ROCKET_LIFETIME_TICKS: u32 = 5 * TICK_RATE as u32;
 /// A rocket's blast hurts what's this close (m), less the further away.
 pub const SPLASH_RADIUS: f32 = 3.5;
 /// Every bot's name ends with this, and no one else's may.
@@ -124,10 +125,10 @@ pub struct WeaponStats {
 }
 
 const WEAPON_STATS: [WeaponStats; 4] = [
-    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 8, rocket: false },
-    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 6, rocket: false },
-    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 60, rocket: false },
-    WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 30, rocket: true },
+    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 17, rocket: false },
+    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 13, rocket: false },
+    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 128, rocket: false },
+    WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 64, rocket: true },
 ];
 
 impl Weapon {
@@ -252,7 +253,7 @@ const VEHICLE_STATS: [VehicleStats; 3] = [
         ride_height: 0.9,
         gun: Some(VehicleGun {
             weapon: Weapon::Rocket,
-            fire_interval: 90,
+            fire_interval: 192,
             rocket_speed: ROCKET_SPEED * 2.0,
             muzzles: &[[0.0, 0.2, -3.6]],
             // Tipped down any further, the barrel would go through the hull.
@@ -269,7 +270,7 @@ const VEHICLE_STATS: [VehicleStats; 3] = [
         ride_height: 1.2,
         gun: Some(VehicleGun {
             weapon: Weapon::Rifle,
-            fire_interval: 3,
+            fire_interval: 6,
             rocket_speed: 0.0,
             // One on each wing, just ahead of it.
             muzzles: &[[-2.5, 0.0, -1.3], [2.5, 0.0, -1.3]],
@@ -1166,7 +1167,7 @@ mod tests {
         }
         assert_eq!(Weapon::from_u8(NO_WEAPON), None);
         assert_eq!(Weapon::from_name("Rifle"), None);
-        assert_eq!((Weapon::Rifle.stats().damage, Weapon::Rifle.stats().fire_interval), (20, 6));
+        assert_eq!((Weapon::Rifle.stats().damage, Weapon::Rifle.stats().fire_interval), (20, 13));
     }
 
     #[test]

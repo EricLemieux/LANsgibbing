@@ -57,12 +57,12 @@ const NetScript := preload("res://net/net.gd")
 const Prediction := preload("res://game/prediction.gd")
 const Interpolation := preload("res://game/interpolation.gd")
 const WALK_INPUTS := P.TICK_RATE * 3
-const JUMP_AT_SEQS := [40, 60, 72]
+const JUMP_AT_SEQS := [85, 128, 154]
 ## Walk inputs from SPRINT_FROM sprint, then from CROUCH_FROM crouch, then
 ## from STAND_FROM walk standing up again, as later checks expect.
-const SPRINT_FROM := 62
-const CROUCH_FROM := 74
-const STAND_FROM := 86
+const SPRINT_FROM := 132
+const CROUCH_FROM := 158
+const STAND_FROM := 183
 ## With walls in the way the walk can stop early; it must cover at least this.
 const MIN_WALK_METRES := 2.0
 
@@ -94,6 +94,9 @@ var saw_crouch := false
 var latest := {}  # player_id -> entity from the newest snapshot
 var vehicles := {}  # vehicle id -> vehicle from the newest snapshot
 var latest_ack := 0
+## The seq of our last interact press. We don't press again until a
+## snapshot acks it, or a second press could undo the first unseen.
+var interact_seq := 0
 var saw_self_join := false
 var reject_reason := 0
 var hits := 0
@@ -288,7 +291,7 @@ func _process(delta: float) -> bool:
 			if opts.strafe and _tick_due():
 				# 2.5 m one way, then back, at full speed.
 				sent += 1
-				var dir := 1.0 if (sent / 15) % 2 == 0 else -1.0
+				var dir := 1.0 if (sent / (P.TICK_RATE / 2)) % 2 == 0 else -1.0
 				net.send_input(Vector2(dir, 0), spawn_yaw, 0.0)
 			var me: Dictionary = latest.get(net.player_id, {})
 			if died and not me.is_empty() and me.alive and me.health == P.MAX_HEALTH:
@@ -475,10 +478,9 @@ func _fetch() -> void:
 	if to.length() > 0.3:
 		fetch_yaw = atan2(-to.x, -to.z)
 		move = Vector2(0, 1)
-	elif not prediction.state.prev_buttons & P.BTN_INTERACT:
-		buttons = P.BTN_INTERACT
-	var seq: int = net.send_input(move, fetch_yaw, 0.0, buttons)
-	prediction.apply(seq, move, fetch_yaw, buttons)
+	else:
+		buttons = _interact()
+	_send_moving(move, buttons)
 
 
 ## One tick of swapping to the other weapon and back. Each swap is pressed
@@ -532,10 +534,25 @@ func _board() -> void:
 		var to: Vector3 = nearest.pos - prediction.state.pos
 		fetch_yaw = atan2(-to.x, -to.z)
 		move = Vector2(0, 1)
-	elif not prediction.state.prev_buttons & P.BTN_INTERACT:
-		buttons = P.BTN_INTERACT
-	var seq: int = net.send_input(move, fetch_yaw, 0.0, buttons)
-	prediction.apply(seq, move, fetch_yaw, buttons)
+	else:
+		buttons = _interact()
+	_send_moving(move, buttons)
+
+
+## Interact for the next input: pressed if it wasn't held on the last one
+## and the server has simulated our last press.
+func _interact() -> int:
+	if prediction.state.prev_buttons & P.BTN_INTERACT or latest_ack < interact_seq:
+		return 0
+	return P.BTN_INTERACT
+
+
+## Sends and predicts one input facing `fetch_yaw`, noting an interact press.
+func _send_moving(move: Vector2, buttons: int) -> void:
+	sent = net.send_input(move, fetch_yaw, 0.0, buttons)
+	prediction.apply(sent, move, fetch_yaw, buttons)
+	if buttons & P.BTN_INTERACT:
+		interact_seq = sent
 
 
 ## One tick of driving flat out, steering at the first other living player,
@@ -551,8 +568,7 @@ func _drive() -> void:
 			walk_from = sent
 			phase = "walking"
 			return
-		if not prediction.state.prev_buttons & P.BTN_INTERACT:
-			buttons = P.BTN_INTERACT
+		buttons = _interact()
 	else:
 		var car: Dictionary = vehicles.get(me.vehicle, {})
 		if car.is_empty():
@@ -568,8 +584,7 @@ func _drive() -> void:
 			# Positive when they're to our left.
 			steer = clampf(-2.0 * atan2(ahead.cross(to).y, ahead.dot(to)), -1.0, 1.0)
 		move = Vector2(steer, 1.0)
-	sent = net.send_input(move, fetch_yaw, 0.0, buttons)
-	prediction.apply(sent, move, fetch_yaw, buttons)
+	_send_moving(move, buttons)
 
 
 ## One tick of firing at a vehicle that has someone in it, aimed at its

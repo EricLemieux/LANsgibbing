@@ -2,7 +2,7 @@
 ## all three in sync.
 
 const PROTOCOL_VERSION := 0
-const TICK_RATE := 30
+const TICK_RATE := 64
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
 const MOVE_SPEED := 6.0
@@ -32,26 +32,26 @@ const SPRINT_LEAN := 0.35
 const MAX_HEALTH := 100
 const WEAPON_RANGE := 100.0
 const PICKUP_RADIUS := 1.5
-const WEAPON_RESPAWN_TICKS := 300
+const WEAPON_RESPAWN_TICKS := 10 * TICK_RATE
 ## Health packs; see protocol.rs. A pack's box is HEALTH_PACK_HALF_WIDTH
 ## either side of its position on X and Z and HEALTH_PACK_HEIGHT tall, and a
 ## hurt player whose collision box touches it takes it.
 const HEALTH_PACK_HALF_WIDTH := 0.3
 const HEALTH_PACK_HEIGHT := 0.8
-const HEALTH_RESPAWN_TICKS := 600
+const HEALTH_RESPAWN_TICKS := 20 * TICK_RATE
 ## Explosive barrels; see protocol.rs. An upright cylinder BARREL_RADIUS
 ## wide and BARREL_HEIGHT tall standing on its position, which blows up like
 ## a rocket once it's taken BARREL_HEALTH damage.
 const BARREL_RADIUS := 0.3
 const BARREL_HEIGHT := 1.0
 const BARREL_HEALTH := 50
-const BARREL_RESPAWN_TICKS := 900
-const RESPAWN_TICKS := 90
+const BARREL_RESPAWN_TICKS := 30 * TICK_RATE
+const RESPAWN_TICKS := 3 * TICK_RATE
 ## Vehicles; see protocol.rs. Players get in from VEHICLE_REACH of one, and
 ## one going ROADKILL_SPEED (m/s) kills anyone on foot it touches.
 const VEHICLE_REACH := 1.5
 const ROADKILL_SPEED := 6.0
-const VEHICLE_RESPAWN_TICKS := 450
+const VEHICLE_RESPAWN_TICKS := 15 * TICK_RATE
 ## A vehicle's colour until someone drives it.
 const VEHICLE_COLOUR := 0x808080
 ## Rockets; see protocol.rs. They fly straight at ROCKET_SPEED (m/s; a
@@ -59,7 +59,7 @@ const VEHICLE_COLOUR := 0x808080
 ## ROCKET_LIFETIME_TICKS if nothing stops them, and their blast reaches
 ## SPLASH_RADIUS (m).
 const ROCKET_SPEED := 25.0
-const ROCKET_LIFETIME_TICKS := 150
+const ROCKET_LIFETIME_TICKS := 5 * TICK_RATE
 const SPLASH_RADIUS := 3.5
 ## Every bot's name ends with this, and no one else's may.
 const BOT_SUFFIX := "(bot)"
@@ -119,10 +119,10 @@ const WEAPON_ROCKET := 4
 ## `fire_interval` is the simulated inputs after a shot before the next.
 ## `rocket` weapons fire rockets rather than hitscan shots.
 const WEAPONS := {
-	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 8, "rocket": false},
-	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 6, "rocket": false},
-	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 60, "rocket": false},
-	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 30, "rocket": true},
+	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 17, "rocket": false},
+	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 13, "rocket": false},
+	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 128, "rocket": false},
+	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 64, "rocket": true},
 }
 
 ## Vehicle kinds as on the wire, and their stats; see protocol.rs. `boxes`
@@ -154,7 +154,7 @@ const VEHICLES := {
 		],
 		"wheel_radius": 0.35, "ride_height": 0.9,
 		"gun": {
-			"weapon": WEAPON_ROCKET, "fire_interval": 90, "rocket_speed": ROCKET_SPEED * 2,
+			"weapon": WEAPON_ROCKET, "fire_interval": 192, "rocket_speed": ROCKET_SPEED * 2,
 			"muzzles": [Vector3(0, 0.2, -3.6)],
 			"turret": {"pivot": Vector3(0, 0.8, 0.3), "pitch": Vector2(-0.1, 0.5)},
 		},
@@ -168,7 +168,7 @@ const VEHICLES := {
 		"wheels": [Vector3(0, -0.9, -2.5), Vector3(-1.2, -0.9, 0.5), Vector3(1.2, -0.9, 0.5)],
 		"wheel_radius": 0.3, "ride_height": 1.2,
 		"gun": {
-			"weapon": WEAPON_RIFLE, "fire_interval": 3, "rocket_speed": 0.0,
+			"weapon": WEAPON_RIFLE, "fire_interval": 6, "rocket_speed": 0.0,
 			"muzzles": [Vector3(-2.5, 0, -1.3), Vector3(2.5, 0, -1.3)],
 			"turret": null,
 		},
