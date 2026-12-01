@@ -4,7 +4,8 @@ extends VBoxContainer
 ## palette on the left adds blocks, ramps, spawns, health packs and weapon
 ## and vehicle spawners where the view is looking. The view (map_view.gd) selects,
 ## moves, turns and resizes them. The panel on the right edits the numbers a
-## map file keeps. Saving a map scene writes maps/NAME.map with
+## map file keeps, and blocks' colours, picked freely or from the map's
+## palette (kept on the scene root, see PALETTE). Saving a map scene writes maps/NAME.map with
 ## tools/map_export.gd. For anything else, the 3D tab edits the same scene
 ## and selection.
 
@@ -14,12 +15,17 @@ const P := preload("res://net/protocol.gd")
 const WeaponSpawner := preload("res://tools/weapon_spawner.gd")
 const VehicleSpawner := preload("res://tools/vehicle_spawner.gd")
 const HealthPack := preload("res://tools/health_pack.gd")
+const Models := preload("res://game/models.gd")
 const MAPS_SRC := "res://maps_src/"
 ## What the server accepts in a map's `name` line.
 const NAME_PATTERN := "^[A-Za-z0-9_-]{1,32}$"
 ## A ramp rises 2 m over 6 m, like those on the ramps map.
 const RAMP_SIZE := Vector3(4, 0.4, 6.3245554)
 const RAMP_PITCH := 0.32175055  # atan(1 / 3)
+## The scene root's metadata entry for the map's palette: a
+## PackedColorArray of colours to give blocks, so a map keeps to a few. Only
+## the editor uses it; the map file has each block's own colour.
+const PALETTE := "palette"
 const HINT := "Click selects, Shift+click adds. Drag a node to slide it. Middle drag orbits, Shift pans. Hold right and press WASD to fly. F frames."
 
 var undo: EditorUndoRedoManager
@@ -370,6 +376,8 @@ func _rebuild_props() -> void:
 		for k in P.VEHICLES:
 			choices[k] = P.VEHICLES[k].name.capitalize()
 		_choice_row("Vehicle", choices, node, "kind")
+	if kind == MapExport.Kind.BOX:
+		_colour_rows()
 	if kind == MapExport.Kind.BOX and not node is CSGBox3D:
 		var note := Label.new()
 		note.text = "Resize this mesh box in the 3D tab; the Map tab resizes CSGBox3D blocks."
@@ -417,6 +425,129 @@ func _choice_row(title: String, choices: Dictionary, node: Node, property: Strin
 		undo.commit_action())
 	_props.add_child(options)
 	_updaters.append(func() -> void: options.select(options.get_item_index(node.get(property))))
+
+
+## The selected blocks' colour: a picker, buttons to save the picked colour
+## to the palette or go back to the game's default, and the palette.
+func _colour_rows() -> void:
+	_props.add_child(_heading("Colour"))
+	var row := HBoxContainer.new()
+	var picker := ColorPickerButton.new()
+	picker.edit_alpha = false
+	picker.size_flags_horizontal = SIZE_EXPAND_FILL
+	picker.tooltip_text = "Pick any colour for the selected blocks"
+	# Its presets are the editor's, shared by every project. The palette
+	# below is this map's.
+	picker.get_picker().presets_visible = false
+	picker.color_changed.connect(func(c: Color) -> void: _set_colour(c, UndoRedo.MERGE_ENDS))
+	row.add_child(picker)
+	var save := _icon_button("Add", "Save the picked colour to this map's palette")
+	save.pressed.connect(func() -> void: _add_to_palette(picker.color))
+	row.add_child(save)
+	var reset := _icon_button("Reload", "Back to the game's default colour")
+	reset.pressed.connect(_set_colour.bind(Color(0, 0, 0, 0)))
+	row.add_child(reset)
+	_props.add_child(row)
+	var swatches := HFlowContainer.new()
+	_props.add_child(swatches)
+	var empty := Label.new()
+	empty.text = "This map's palette is empty. + saves the picked colour to it."
+	empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_props.add_child(empty)
+	# What the swatches show, so they're only rebuilt when it changes.
+	var shown := [""]
+	_updaters.append(func() -> void:
+		var c := MapExport.box_colour(_props_node)
+		picker.color = Models.BOX_COLOUR if c.a == 0 else c
+		reset.disabled = c.a == 0
+		var palette := _palette()
+		var key := "%s %s" % [c.to_html(), palette]
+		if key == shown[0]:
+			return
+		shown[0] = key
+		for child in swatches.get_children():
+			swatches.remove_child(child)
+			child.queue_free()
+		for p in palette:
+			swatches.add_child(_swatch(p, c.a > 0 and p.to_html(false) == c.to_html(false)))
+		empty.visible = palette.is_empty())
+
+
+## A palette colour's button. `current` outlines it: the block has it.
+func _swatch(c: Color, current: bool) -> Button:
+	var b := Button.new()
+	b.focus_mode = FOCUS_NONE
+	b.custom_minimum_size = Vector2.ONE * 24 * EditorInterface.get_editor_scale()
+	b.tooltip_text = "%s\nClick to colour the selected blocks. Right-click to take it out of the palette." % c.to_html(false)
+	for state in ["normal", "hover", "pressed"]:
+		var style := StyleBoxFlat.new()
+		style.bg_color = c
+		style.set_corner_radius_all(3)
+		if current or state != "normal":
+			style.set_border_width_all(2)
+			style.border_color = get_theme_color("accent_color" if current else "font_color", "Editor")
+		b.add_theme_stylebox_override(state, style)
+	b.pressed.connect(_set_colour.bind(c))
+	b.gui_input.connect(func(e: InputEvent) -> void:
+		if e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_RIGHT and e.pressed:
+			_remove_from_palette(c))
+	return b
+
+
+## Gives every selected block a material of colour `c`, or none if `c` is
+## transparent, so it's drawn in the game's default.
+func _set_colour(c: Color, merge := UndoRedo.MERGE_DISABLE) -> void:
+	var boxes := _selected().filter(func(n: Node3D) -> bool: return MapExport.kind_of(n) == MapExport.Kind.BOX)
+	if boxes.is_empty():
+		return
+	undo.create_action("Colour %s" % boxes[0].name if boxes.size() == 1 else "Colour %d blocks" % boxes.size(), merge)
+	for node in boxes:
+		var property := "material" if node is CSGBox3D else "material_override"
+		# A new material each time: blocks never share one, so changing one
+		# block's colour, here or in the inspector, leaves the others alone.
+		var mat: StandardMaterial3D = null
+		if c.a > 0:
+			mat = StandardMaterial3D.new()
+			mat.albedo_color = c
+		undo.add_do_property(node, property, mat)
+		undo.add_undo_property(node, property, node.get(property))
+	undo.commit_action()
+
+
+## A copy of the palette, to change and hand to _set_palette.
+func _palette() -> PackedColorArray:
+	var palette: PackedColorArray = _root.get_meta(PALETTE, PackedColorArray())
+	return palette.duplicate()
+
+
+func _add_to_palette(c: Color) -> void:
+	var palette := _palette()
+	for p in palette:
+		if p.to_html(false) == c.to_html(false):
+			return
+	palette.append(c)
+	_set_palette(palette, "Add %s to the palette" % c.to_html(false))
+
+
+func _remove_from_palette(c: Color) -> void:
+	var palette := _palette()
+	var i := palette.find(c)
+	if i >= 0:
+		palette.remove_at(i)
+		_set_palette(palette, "Remove %s from the palette" % c.to_html(false))
+
+
+func _set_palette(palette: PackedColorArray, action: String) -> void:
+	undo.create_action(action)
+	if palette.is_empty():
+		undo.add_do_method(_root, "remove_meta", PALETTE)
+	else:
+		undo.add_do_method(_root, "set_meta", PALETTE, palette)
+	if _root.has_meta(PALETTE):
+		undo.add_undo_method(_root, "set_meta", PALETTE, _palette())
+	else:
+		undo.add_undo_method(_root, "remove_meta", PALETTE)
+	undo.commit_action()
 
 
 func _kind_name(node: Node, kind: int) -> String:

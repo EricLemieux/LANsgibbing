@@ -178,7 +178,13 @@ impl Map {
                     bounds = Some([v[0], v[1], v[2], v[3]]);
                 }
                 "box" => {
-                    let v = nums(&rest)?;
+                    // The colour only changes how clients draw the box.
+                    let coords = match rest[..] {
+                        [.., "colour", hex] if valid_colour(hex) => &rest[..rest.len() - 2],
+                        [.., "colour", hex] => return Err(err(n, format!("colour must be RRGGBB in hex, got {hex:?}"))),
+                        _ => &rest[..],
+                    };
+                    let v = nums(coords)?;
                     if v.len() != 6 && v.len() != 9 {
                         return Err(err(n, format!("box takes 6 or 9 numbers, got {}", v.len())));
                     }
@@ -730,6 +736,11 @@ pub fn valid_map_name(name: &str) -> bool {
     (1..=32).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// A box colour in a map: six hex digits, RRGGBB.
+fn valid_colour(hex: &str) -> bool {
+    hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// FNV-1a over the text with `\r` removed, so CRLF checkouts hash the same.
 /// Clients compare it against their own parse to catch transfer bugs.
 pub fn fnv1a(text: &str) -> u32 {
@@ -771,6 +782,7 @@ lansgibbing-map 1
 name test
 bounds -20 -20 20 20
 box -1 0 -1 1 2 1   # cube
+box 15 0 15 16 3 16 colour 3366cc
 spawn 10 0 0 1.5708
 spawn -10 0 0 -1.5708
 weapon 0 2 0 sniper # on the cube
@@ -783,7 +795,13 @@ health -5 0 -5
     fn parses_test_map() {
         let m = Map::parse(TEST_MAP).unwrap();
         assert_eq!(m.name, "test");
-        assert_eq!(m.boxes, vec![Aabb { min: [-1.0, 0.0, -1.0], max: [1.0, 2.0, 1.0] }]);
+        assert_eq!(
+            m.boxes,
+            vec![
+                Aabb { min: [-1.0, 0.0, -1.0], max: [1.0, 2.0, 1.0] },
+                Aabb { min: [15.0, 0.0, 15.0], max: [16.0, 3.0, 16.0] },
+            ]
+        );
         assert_eq!(m.spawns.len(), 2);
         assert_eq!(
             m.weapons,
@@ -805,6 +823,8 @@ health -5 0 -5
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1\nspawn 5 0 5 0\n", "takes 6 or 9"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1 1 0.5\nspawn 5 0 5 0\n", "takes 6 or 9"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 2 0 0 1 1 1\nspawn 5 0 5 0\n", "below max"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1 1 colour 36c\nspawn 5 0 5 0\n", "RRGGBB"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1 1 colour #3366cc\nspawn 5 0 5 0\n", "bad number \"colour\""),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 4 0 4 6 1 6\nspawn 5 0 5 0\n", "overlaps a box"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 20 0 5 0\n", "outside"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 nan 0\n", "bad number"),
@@ -888,6 +908,9 @@ spawn 0 0 5 0
         // A general rotation needs edge-against-edge faces as well.
         let m = Map::parse(&DIAMOND_MAP.replace("0.785398 0 0", "0.5 0.4 0.3")).unwrap();
         assert!(m.obbs[0].slabs.len() > 3, "{} slabs", m.obbs[0].slabs.len());
+        // A colour after the angles leaves the shape alone.
+        let m = Map::parse(&DIAMOND_MAP.replace("0.785398 0 0", "0.785398 0 0 colour A0b1C2")).unwrap();
+        assert_eq!((m.boxes.len(), m.obbs.len()), (0, 1));
         // No rotation at all is an axis-aligned box.
         let m = Map::parse(&DIAMOND_MAP.replace("0.785398 0 0", "0 -0 0")).unwrap();
         assert_eq!((m.boxes.len(), m.obbs.len()), (1, 0));

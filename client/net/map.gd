@@ -11,6 +11,8 @@ const COLLISION_EPS := 1e-4
 ## Below this two directions count as parallel. Same as PARALLEL in map.rs.
 const PARALLEL := 1e-6
 const AXES: Array[Vector3] = [Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1)]
+## A box with no colour of its own; the client draws it in the default one.
+const NO_COLOUR := Color(0, 0, 0, 0)
 ## What _enter returns when the box isn't in the way.
 const NO_HIT := Vector4(0, 0, 0, INF)
 
@@ -29,6 +31,10 @@ var obb_axes := PackedVector3Array()
 var obb_min := PackedVector3Array()
 var obb_max := PackedVector3Array()
 var obb_upright := PackedByteArray()
+## Each box's colour from its `colour RRGGBB`, or NO_COLOUR (box_colour for
+## axis-aligned boxes, obb_colour for rotated ones, in the same order).
+var box_colour := PackedColorArray()
+var obb_colour := PackedColorArray()
 ## Rotated box i's other faces are slabs obb_slabs[i] to obb_slabs[i + 1] - 1:
 ## positions p with slab_lo < slab_n.dot(p) < slab_hi.
 var obb_slabs := PackedInt32Array([0])
@@ -75,6 +81,14 @@ static func parse(text: String):
 		if words[0] == "vehicle" and words.size() == 6:
 			vehicle_name = words[5]
 			words = words.slice(0, 5)
+		# `box ... colour RRGGBB`
+		var colour := NO_COLOUR
+		if words[0] == "box" and words.size() >= 3 and words[-2] == "colour":
+			if words[-1].length() != 6 or not words[-1].is_valid_hex_number():
+				m.error = "line %d: colour must be RRGGBB in hex" % (i + 1)
+				return m
+			colour = Color.html(words[-1])
+			words = words.slice(0, -2)
 		var nums := []
 		if words[0] != "name":
 			for w in words.slice(1):
@@ -98,9 +112,11 @@ static func parse(text: String):
 				var hi := Vector3(nums[3], nums[4], nums[5])
 				if nums.size() == 9 and (nums[6] != 0.0 or nums[7] != 0.0 or nums[8] != 0.0):
 					m._add_obb(lo, hi, Vector3(nums[6], nums[7], nums[8]))
+					m.obb_colour.append(colour)
 				else:
 					m.box_min.append(lo)
 					m.box_max.append(hi)
+					m.box_colour.append(colour)
 			"spawn":
 				if nums.size() != 4:
 					m.error = "line %d: spawn takes 4 numbers" % (i + 1)

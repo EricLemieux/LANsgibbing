@@ -1,6 +1,6 @@
 extends RefCounted
 ## Builds what the game draws out of boxes and balls: players, guns,
-## vehicles, health packs and the map's checker material. Each function
+## vehicles, health packs and the map's checker materials. Each function
 ## returns new nodes for the caller to place; nothing here keeps state.
 
 const P := preload("res://net/protocol.gd")
@@ -33,6 +33,8 @@ const STRIDE := 1.8
 const LEG_SWING := 0.6
 ## How fast the swing grows or settles, per second.
 const LEG_EASE := 10.0
+## A map box with no colour of its own: the dark squares of its checker.
+const BOX_COLOUR := Color(0.55, 0.45, 0.35)
 
 
 ## A colour as the protocol sends it, 0xRRGGBB.
@@ -260,6 +262,14 @@ static func health_pack() -> Node3D:
 		bar.position.y = P.HEALTH_PACK_HEIGHT - arm / 2
 		node.add_child(bar)
 	return node
+
+
+## A map box's checker in `colour` and a lighter shade of it, or the
+## default brown if `colour` is transparent (a box with none of its own).
+static func box_material(colour: Color) -> StandardMaterial3D:
+	if colour.a == 0:
+		return checker(BOX_COLOUR, Color(0.65, 0.55, 0.42))
+	return checker(colour, colour.lightened(0.12))
 
 
 ## World-space triplanar checker with 1 m squares, so scale reads the same

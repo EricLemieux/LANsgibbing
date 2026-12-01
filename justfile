@@ -61,7 +61,8 @@ e2e:
     cargo build -q --manifest-path server/Cargo.toml
     pids=()
     trap 'kill "${pids[@]}" 2>/dev/null; rm -f "$big" "$db" "$db-wal" "$db-shm" "$kicklog" "$maplog" "$smokelog"' EXIT
-    # A ~50 KB map, so MapData reaches Godot in several ENet fragments.
+    # A ~50 KB map, so MapData reaches Godot in several ENet fragments. Every
+    # tenth box has a colour.
     big=$(mktemp --suffix .map)
     db=$(mktemp -u --suffix .db)
     kicklog=$(mktemp)
@@ -71,7 +72,7 @@ e2e:
         printf 'lansgibbing-map 1\nname big\nbounds -100 -100 100 100\nspawn 0 0 0 0\n'
         for i in $(seq 0 1999); do
             x=$((2 + i % 40 * 2)); z=$((2 + i / 40 * 2))
-            echo "box $x 0 $z $x.5 1.25 $z.5"
+            echo "box $x 0 $z $x.5 1.25 $z.5$( ((i % 10 == 0)) && echo ' colour 3366cc')"
         done
     } > "$big"
     $srv --bind 127.0.0.1:7799 --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)

@@ -133,7 +133,7 @@ lines are ignored. Numbers are decimal floats.
 lansgibbing-map 1                       first non-blank line, exactly
 name arena                          1-32 of [A-Za-z0-9_-]
 bounds MIN_X MIN_Z MAX_X MAX_Z      play area; the floor is y = 0
-box MIN_X MIN_Y MIN_Z MAX_X MAX_Y MAX_Z [YAW PITCH ROLL]
+box MIN_X MIN_Y MIN_Z MAX_X MAX_Y MAX_Z [YAW PITCH ROLL] [colour RRGGBB]
                                     solid, up to 2048
 spawn X Y Z YAW                     up to 64; at least one
 weapon X Y Z [NAME]                 weapon spawner, up to 64; NAME is a
@@ -151,7 +151,9 @@ A box runs from MIN to MAX. With three more numbers (radians) it's rotated
 about its centre: its own X, Y and Z axes are the columns of
 `Ry(yaw) · Rx(pitch) · Rz(roll)`, which is Godot's default rotation order.
 Positive pitch raises the box's -Z end, so a tilted box makes a ramp. All
-three zero is the same as leaving them out.
+three zero is the same as leaving them out. `colour` and six hex digits
+give the box its colour (sRGB); clients draw a box without one in their
+default. The colour doesn't change how anything collides.
 
 The server rejects maps over 64 KiB, boxes with min not below max, spawns,
 weapon spawners or health packs outside the bounds or where a player
@@ -170,7 +172,8 @@ spawners, for the weapon picked in their inspector or a random one, and
 `VehicleSpawner` nodes (`client/tools/vehicle_spawner.gd`) become vehicle
 spawners facing along their Y rotation, and `HealthPack` nodes
 (`client/tools/health_pack.gd`) become health packs. Rotated nodes become rotated boxes,
-except that a box turned only by quarter turns is written axis-aligned.
+except that a box turned only by quarter turns is written axis-aligned. A
+box with a `StandardMaterial3D` gets its albedo colour.
 
 ## Collision
 

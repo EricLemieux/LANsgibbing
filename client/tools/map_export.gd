@@ -9,6 +9,9 @@ extends RefCounted
 ##   A box turned only by quarter turns is written as an axis-aligned one,
 ##   which collides faster. A rotated box under a parent with uneven scale
 ##   comes out sheared, which the format can't describe, so that's an error.
+##   A box whose material (CSGBox3D.material, or the mesh box's
+##   material_override or mesh material) is a StandardMaterial3D takes its
+##   albedo colour; the Map tab sets these. Other boxes get the game's default.
 ## - Every Marker3D whose name starts with "Spawn" is a spawn point. Its Y
 ##   rotation is the direction players face when they spawn there.
 ## - Every WeaponSpawner node (tools/weapon_spawner.gd; Add Node >
@@ -59,11 +62,28 @@ static func box_size(node: Node) -> Vector3:
 	return Vector3.ZERO
 
 
+## The colour a box is drawn in, from its material, or transparent black
+## if it has none and the game should use its default.
+static func box_colour(node: Node) -> Color:
+	var mat: Material = null
+	if node is CSGBox3D:
+		mat = node.material
+	elif node is MeshInstance3D:
+		mat = node.material_override
+		if mat == null and node.mesh is BoxMesh:
+			mat = node.mesh.material
+	if mat is BaseMaterial3D:
+		var c: Color = mat.albedo_color
+		c.a = 1.0
+		return c
+	return Color(0, 0, 0, 0)
+
+
 ## Writes the map for the scene under `root` to the file `out`, an absolute
 ## path. `source`, the scene's path, goes in a comment at the top. Returns
 ## {"ok": bool, "message": String}: what it wrote, or why it didn't.
 static func write(root: Node, out: String, source: String) -> Dictionary:
-	var boxes: Array[Dictionary] = []  # {aabb: AABB in the scene, size, centre, angles: (yaw, pitch, roll)}
+	var boxes: Array[Dictionary] = []  # {aabb: AABB in the scene, size, centre, angles: (yaw, pitch, roll), colour}
 	var spawns: Array[Transform3D] = []
 	var weapons: Array[Dictionary] = []  # {pos: Vector3, name: String}, name "" for random
 	var vehicles: Array[Dictionary] = []  # {transform: Transform3D, name: String}
@@ -79,6 +99,7 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 
 	var extent: AABB = boxes[0].aabb
 	var rotated := 0
+	var coloured := 0
 	for b in boxes:
 		extent = extent.merge(b.aabb)
 	var lines: Array[String] = [
@@ -95,6 +116,9 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 		if angles != "0.0 0.0 0.0":
 			line += " " + angles
 			rotated += 1
+		if b.colour.a > 0:
+			line += " colour " + b.colour.to_html(false)
+			coloured += 1
 		lines.append(line)
 	for t in spawns:
 		lines.append("spawn %s" % _nums([t.origin.x, t.origin.y, t.origin.z, t.basis.get_euler().y]))
@@ -112,8 +136,8 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 		return {"ok": false, "message": "can't write %s: %s" % [out, error_string(FileAccess.get_open_error())]}
 	f.store_string("\n".join(lines) + "\n")
 	f.close()
-	return {"ok": true, "message": "wrote %s: %d boxes (%d rotated), %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs" % [
-		out, boxes.size(), rotated, spawns.size(), weapons.size(), vehicles.size(), health_packs.size()]}
+	return {"ok": true, "message": "wrote %s: %d boxes (%d rotated, %d coloured), %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs" % [
+		out, boxes.size(), rotated, coloured, spawns.size(), weapons.size(), vehicles.size(), health_packs.size()]}
 
 
 static func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transform3D], weapons: Array[Dictionary], vehicles: Array[Dictionary], health_packs: Array[Vector3], errors: Array[String]) -> void:
@@ -134,10 +158,10 @@ static func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transfo
 			if turn.determinant() < 0:
 				turn.x = -turn.x
 			if _quarter_turns(turn):
-				boxes.append({"aabb": aabb, "size": aabb.size, "centre": aabb.get_center(), "angles": Vector3.ZERO})
+				boxes.append({"aabb": aabb, "size": aabb.size, "centre": aabb.get_center(), "angles": Vector3.ZERO, "colour": box_colour(node)})
 			else:
 				var e := turn.get_euler()
-				boxes.append({"aabb": aabb, "size": size * scale, "centre": t.origin, "angles": Vector3(e.y, e.x, e.z)})
+				boxes.append({"aabb": aabb, "size": size * scale, "centre": t.origin, "angles": Vector3(e.y, e.x, e.z), "colour": box_colour(node)})
 		Kind.WEAPON:
 			if node.weapon != P.WEAPON_NONE and not P.WEAPONS.has(node.weapon):
 				errors.append("%s: no weapon with ID %d" % [node.name, node.weapon])

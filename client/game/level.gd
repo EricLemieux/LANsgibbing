@@ -43,10 +43,14 @@ func build(map, mode: String) -> void:
 	floor_mesh.material_override = Models.checker(Color(0.35, 0.37, 0.4), Color(0.5, 0.52, 0.55))
 	add_child(floor_mesh)
 
-	var box_mat := Models.checker(Color(0.55, 0.45, 0.35), Color(0.65, 0.55, 0.42))
+	# One material per colour, so boxes of a colour share it.
+	var box_mats := {}
+	for c in Array(map.box_colour) + Array(map.obb_colour):
+		if not box_mats.has(c):
+			box_mats[c] = Models.box_material(c)
 	for i in map.box_min.size():
 		var size: Vector3 = map.box_max[i] - map.box_min[i]
-		add_child(Models.box(map.box_min[i] + size / 2, size, box_mat))
+		add_child(Models.box(map.box_min[i] + size / 2, size, box_mats[map.box_colour[i]]))
 	for i in map.obb_centre.size():
 		var mesh := BoxMesh.new()
 		mesh.size = map.obb_half[i] * 2
@@ -54,7 +58,7 @@ func build(map, mode: String) -> void:
 		box.mesh = mesh
 		var axes: PackedVector3Array = map.obb_axes.slice(3 * i, 3 * i + 3)
 		box.transform = Transform3D(Basis(axes[0], axes[1], axes[2]), map.obb_centre[i])
-		box.material_override = box_mat
+		box.material_override = box_mats[map.obb_colour[i]]
 		add_child(box)
 
 	# Weapon spawners: a pad on the ground, with the weapon turning above it
