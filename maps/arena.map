@@ -37,3 +37,11 @@ vehicle -15.0 0.0 6.0 0.0 car
 vehicle 15.0 0.0 -6.0 3.142 car
 health 7.0 0.0 8.5
 health -7.0 0.0 -8.5
+barrel 13.9 0.0 16.6
+barrel 13.9 0.0 15.9
+barrel -16.6 0.0 13.9
+barrel -15.9 0.0 13.9
+barrel -13.9 0.0 -16.6
+barrel -13.9 0.0 -15.9
+barrel 16.6 0.0 -13.9
+barrel 15.9 0.0 -13.9

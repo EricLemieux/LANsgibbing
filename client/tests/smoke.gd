@@ -7,8 +7,8 @@ extends Node
 ##
 ## Headless Godot draws nothing, but every script still runs. Once joined, the
 ## driver fakes one of each event the client draws (a shot into a wall and one
-## into a player, a rocket, a burning car, a kill, an intermission, a map
-## change) by emitting Net's own signals, so it uses no names inside the
+## into a player, a rocket, a burning car, a barrel going off, a kill, an
+## intermission, a map change) by emitting Net's own signals, so it uses no names inside the
 ## client. The bots supply real ones. AI bots never sprint or crouch, so it
 ## also marks some of them as doing so in each snapshot, before the game
 ## sees it (this node is ready, and connects, before the main scene). Then it drops the connection, joins
@@ -80,7 +80,9 @@ func _fake_events() -> void:
 		Net.rocket_fired.emit(0xfff0 + shooter, shooter, _tick, here, Vector3.FORWARD)
 		Net.rocket_exploded.emit(0xfff0 + shooter, here + Vector3.FORWARD * 3, false)
 	Net.vehicle_destroyed.emit(car.id, car.pos)
-	for cause in [P.KILL_SHOT, P.KILL_ROADKILL, P.KILL_EXPLOSION, P.KILL_ROCKET]:
+	# The map's first barrel, or one that isn't on the map.
+	Net.barrel_exploded.emit(0, here + Vector3.BACK * 3)
+	for cause in [P.KILL_SHOT, P.KILL_ROADKILL, P.KILL_EXPLOSION, P.KILL_ROCKET, P.KILL_BARREL]:
 		Net.killed.emit(me, other, cause)
 	Net.match_state.emit(P.PHASE_INTERMISSION, _tick + 30, 20, other)
 	Net.match_state.emit(P.PHASE_PLAYING, _tick + 3000, 20, -1)

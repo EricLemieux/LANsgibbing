@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use crate::map::{add, dot, len, player_height, ray_aabb, scale, sub, Aabb, Map, Spawn, Vec3};
 use crate::protocol::{
-    EntityState, Input, KillCause, VehicleState, Weapon, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_CROUCH,
+    EntityState, Input, KillCause, VehicleState, Weapon, BARREL_HEALTH, BARREL_HEIGHT, BARREL_RADIUS,
+    BARREL_RESPAWN_TICKS, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_CROUCH,
     BTN_FIRE, BTN_INTERACT, BTN_JUMP, BTN_SPRINT, BTN_SWAP, CROUCH_DROP, CROUCH_SPEED, DEFAULT_COLOURS, EYE_HEIGHT,
     GRAVITY, HEAD_RADIUS, HEALTH_PACK_HALF_WIDTH, HEALTH_PACK_HEIGHT, HEALTH_RESPAWN_TICKS, JUMP_SPEED, MAX_HEALTH,
     MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HALF_WIDTH, PLAYER_HEIGHT,
@@ -123,8 +124,9 @@ pub enum GameEvent {
     Killed { killer: u8, victim: u8, cause: KillCause },
     /// A player appeared at a spawn point, on joining or respawning.
     Spawned { player: u8, pos: Vec3, yaw: f32 },
-    /// Some weapon spawner was emptied or refilled, or a health pack taken
-    /// or put back; see `World::pickups` and `World::health_packs`.
+    /// Some weapon spawner was emptied or refilled, a health pack taken or
+    /// put back, or a barrel blown up or put back; see `World::pickups`,
+    /// `World::health_packs` and `World::barrels`.
     Pickups,
     /// A vehicle blew up at `pos`, killing everyone inside.
     VehicleDestroyed { vehicle: u8, pos: Vec3 },
@@ -133,6 +135,8 @@ pub enum GameEvent {
     /// A rocket blew up at `pos`. `hit` is true if its blast reached a player
     /// other than whoever fired it.
     RocketExploded { rocket: u16, pos: Vec3, hit: bool },
+    /// Map barrel `barrel` blew up, its blast at `pos`, the barrel's middle.
+    BarrelExploded { barrel: u8, pos: Vec3 },
 }
 
 /// What a player's input did besides moving them.
@@ -206,6 +210,8 @@ enum Target {
     /// A player, and whether in the head.
     Player(u8, bool),
     Vehicle(usize),
+    /// A map barrel, by index.
+    Barrel(usize),
 }
 
 /// A rocket in flight. On tick t it's at
@@ -229,6 +235,33 @@ struct Pickup {
     weapon: Option<Weapon>,
     /// Set while it's empty and waiting to fill again.
     refill_tick: Option<u32>,
+}
+
+/// One map barrel's state.
+#[derive(Debug, Clone, Copy)]
+struct Barrel {
+    /// Set from blowing up until it comes back on that tick.
+    respawn_tick: Option<u32>,
+    health: u16,
+    /// Who brought its health to 0, if anyone. Its blast is theirs.
+    lit_by: Option<u8>,
+}
+
+impl Barrel {
+    const FRESH: Barrel = Barrel { respawn_tick: None, health: BARREL_HEALTH, lit_by: None };
+
+    fn there(&self) -> bool {
+        self.respawn_tick.is_none()
+    }
+}
+
+/// What a blast does: the damage each player on foot, vehicle and barrel
+/// near it takes.
+#[derive(Debug, Default)]
+struct Blast {
+    players: Vec<(u8, u16)>,
+    vehicles: Vec<(usize, u16)>,
+    barrels: Vec<(usize, u16)>,
 }
 
 /// Where a player was at the end of a tick, for lag compensation.
@@ -264,6 +297,8 @@ pub struct World {
     /// One per map health pack, in map order: None while it's there, or the
     /// tick it comes back on.
     health_packs: Vec<Option<u32>>,
+    /// One per map barrel, in map order.
+    barrels: Vec<Barrel>,
     /// One per map vehicle spawner, in map order.
     vehicles: Vec<VehicleSlot>,
     rockets: Vec<Rocket>,
@@ -276,6 +311,7 @@ impl World {
     pub fn new(map: Arc<Map>, rules: WeaponRules) -> Self {
         let pickups = vec![Pickup { weapon: None, refill_tick: None }; map.weapons.len()];
         let health_packs = vec![None; map.health_packs.len()];
+        let barrels = vec![Barrel::FRESH; map.barrels.len()];
         let mut w = Self {
             tick: 0,
             map,
@@ -286,6 +322,7 @@ impl World {
             rules,
             pickups,
             health_packs,
+            barrels,
             vehicles: Vec::new(),
             rockets: Vec::new(),
             next_rocket: 0,
@@ -306,6 +343,11 @@ impl World {
         self.health_packs.iter().map(Option::is_none).collect()
     }
 
+    /// Whether each map barrel is there now, in map order.
+    pub fn barrels(&self) -> Vec<bool> {
+        self.barrels.iter().map(Barrel::there).collect()
+    }
+
     /// Swaps in another map and weapon rules for a round there. Its spawners
     /// start empty and everyone is left dead, so `respawn_all` places players
     /// without regard to where they stood on the old map, and `reset_pickups`
@@ -314,6 +356,7 @@ impl World {
     pub fn change_map(&mut self, map: Arc<Map>, rules: WeaponRules) {
         self.pickups = vec![Pickup { weapon: None, refill_tick: None }; map.weapons.len()];
         self.health_packs = vec![None; map.health_packs.len()];
+        self.barrels = vec![Barrel::FRESH; map.barrels.len()];
         self.vehicles = new_vehicles(&map);
         self.rockets.clear();
         self.map = map;
@@ -361,11 +404,12 @@ impl World {
         }
     }
 
-    /// Fills every weapon spawner and puts back every health pack, as at the
-    /// start of a round.
+    /// Fills every weapon spawner and puts back every health pack and
+    /// barrel, as at the start of a round.
     pub fn reset_pickups(&mut self) {
         (0..self.pickups.len()).for_each(|i| self.fill(i));
         self.health_packs.fill(None);
+        self.barrels.fill(Barrel::FRESH);
         self.events.push(GameEvent::Pickups);
     }
 
@@ -415,6 +459,9 @@ impl World {
         for r in self.rockets.iter_mut().filter(|r| r.owner == Some(id)) {
             r.owner = None;
         }
+        for b in self.barrels.iter_mut().filter(|b| b.lit_by == Some(id)) {
+            b.lit_by = None;
+        }
         self.players[id as usize].take()
     }
 
@@ -438,7 +485,7 @@ impl World {
 
     /// One tick: respawns and spawner refills, then every player's input,
     /// then vehicles and their guns, then every shot, then rockets, then
-    /// vehicles blowing up, then health packs and interactions. Each shot is
+    /// barrels and vehicles blowing up, then health packs and interactions. Each shot is
     /// traced against other players and vehicles as they were at the
     /// shooter's view time (see `pose_at`), and against the map as it is.
     /// Rockets meet everything as it is now.
@@ -464,6 +511,10 @@ impl World {
         let tick = self.tick;
         for pack in self.health_packs.iter_mut().filter(|p| p.is_some_and(|t| tick >= t)) {
             *pack = None;
+            refilled = true;
+        }
+        for barrel in self.barrels.iter_mut().filter(|b| b.respawn_tick.is_some_and(|t| tick >= t)) {
+            *barrel = Barrel::FRESH;
             refilled = true;
         }
         if refilled {
@@ -526,6 +577,7 @@ impl World {
                     self.damage(shooter, victim, if head { stats.headshot_damage } else { stats.damage }, KillCause::Shot);
                 }
                 Some(Target::Vehicle(v)) => self.damage_vehicle(v, Some(shooter), stats.damage),
+                Some(Target::Barrel(b)) => self.damage_barrel(b, Some(shooter), stats.damage),
                 _ => {}
             }
         }
@@ -534,6 +586,7 @@ impl World {
         for launch in launches {
             self.launch_rocket(launch);
         }
+        self.blow_up_barrels();
         self.blow_up_wrecks();
 
         // Lowest player ID first, if two reach for one health pack, weapon or
@@ -647,10 +700,11 @@ impl World {
     }
 
     /// How far a rocket flying from `from` along `dir` gets, up to `max_t`,
-    /// and the player or vehicle it hits there, if it does. Players and
-    /// vehicles move before rockets, so one can move over the point a rocket
-    /// has reached. The ray tests miss from inside a box, so that's checked
-    /// first: a rocket inside someone's body or a vehicle hits it there.
+    /// and the player, vehicle or barrel it hits there, if it does. Players
+    /// and vehicles move before rockets, so one can move over the point a
+    /// rocket has reached. The ray tests miss from inside a box, so that's
+    /// checked first: a rocket inside someone's body or a vehicle hits it
+    /// there. One inside a barrel hits it too.
     fn rocket_hit(&self, owner: Option<u8>, own: Option<usize>, from: Vec3, dir: Vec3, max_t: f32) -> (f32, Option<Target>) {
         let mut max_t = self.map.raycast(from, dir, max_t);
         // The bounds are walls to rockets, as to players.
@@ -682,17 +736,38 @@ impl World {
                 target = Some(Target::Vehicle(v));
             }
         }
+        if let Some((t, b)) = self.ray_barrels(from, dir).filter(|&(t, _)| t < max_t) {
+            max_t = t;
+            target = Some(Target::Barrel(b));
+        }
         (max_t, target)
     }
 
-    /// Blows up a rocket at `at`. What it hit directly takes the rocket's
-    /// full damage. Every other player on foot and vehicle within
-    /// SPLASH_RADIUS, whoever fired it included, takes less the further away
-    /// their nearest point is, unless the map shields all of them from it.
+    /// The nearest barrel standing in the way of a ray: its distance and
+    /// index. 0 if the ray starts inside one.
+    fn ray_barrels(&self, origin: Vec3, dir: Vec3) -> Option<(f32, usize)> {
+        let standing = self.barrels.iter().zip(&self.map.barrels).enumerate().filter(|(_, (b, _))| b.there());
+        standing
+            .filter_map(|(i, (_, &base))| Some((ray_cylinder(origin, dir, base, BARREL_RADIUS, BARREL_HEIGHT)?, i)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    /// Blows up a rocket at `at` (see `blast`), credited to whoever fired it.
     fn explode(&mut self, r: Rocket, at: Vec3, direct: Option<Target>) {
+        let blast = self.blast(at, direct);
+        let hit = blast.players.iter().any(|&(id, _)| Some(id) != r.owner);
+        self.events.push(GameEvent::RocketExploded { rocket: r.id, pos: at, hit });
+        self.apply_blast(blast, r.owner, KillCause::Rocket);
+    }
+
+    /// What a blast at `at` does. `direct`, what a rocket hit, takes the
+    /// rocket's full damage. Every other player on foot, vehicle and
+    /// standing barrel within SPLASH_RADIUS takes less the further away its
+    /// nearest point is, unless the map shields all of it from the blast.
+    fn blast(&self, at: Vec3, direct: Option<Target>) -> Blast {
         let full = Weapon::Rocket.stats().damage as f32;
-        let blast = |d: f32| (full * (1.0 - d / SPLASH_RADIUS)).round().max(0.0);
-        let mut hurt = Vec::new();
+        let falloff = |d: f32| (full * (1.0 - d / SPLASH_RADIUS)).round().max(0.0);
+        let mut blast = Blast::default();
         for (id, p) in self.players().filter(|(_, p)| p.alive && p.vehicle.is_none()) {
             let amount = if matches!(direct, Some(Target::Player(v, _)) if v == id) {
                 full
@@ -703,35 +778,83 @@ impl World {
                 let nearest = [0, 1, 2].map(|i| at[i].clamp(lo[i], hi[i]));
                 let middle = add(p.pos, [0.0, height / 2.0, 0.0]);
                 let shielded = !self.clear_between(at, nearest) && !self.clear_between(at, middle);
-                if shielded { 0.0 } else { blast(len(sub(nearest, at))) }
+                if shielded { 0.0 } else { falloff(len(sub(nearest, at))) }
             };
             if amount > 0.0 {
-                hurt.push((id, amount as u16));
+                blast.players.push((id, amount as u16));
             }
         }
-        let mut wrecking = Vec::new();
         for (v, car) in self.vehicles.iter().enumerate().filter(|(_, c)| c.alive) {
             let b = car.model.body();
             let amount = if direct == Some(Target::Vehicle(v)) {
                 full
             } else if self.clear_between(at, b.pos) {
-                blast(vehicle::distance(car.model.kind(), b.pos, b.rot, at))
+                falloff(vehicle::distance(car.model.kind(), b.pos, b.rot, at))
             } else {
                 0.0
             };
             if amount > 0.0 {
-                wrecking.push((v, amount as u16));
+                blast.vehicles.push((v, amount as u16));
             }
         }
-        let hit = hurt.iter().any(|&(id, _)| Some(id) != r.owner);
-        self.events.push(GameEvent::RocketExploded { rocket: r.id, pos: at, hit });
-        for (id, amount) in hurt {
+        for (i, &base) in self.map.barrels.iter().enumerate().filter(|&(i, _)| self.barrels[i].there()) {
+            let amount = if direct == Some(Target::Barrel(i)) {
+                full
+            } else if self.clear_between(at, barrel_centre(base)) {
+                falloff(barrel_distance(base, at))
+            } else {
+                0.0
+            };
+            if amount > 0.0 {
+                blast.barrels.push((i, amount as u16));
+            }
+        }
+        blast
+    }
+
+    /// Does a blast's damage, blamed on `owner`. With nobody to blame,
+    /// anyone it kills killed themselves.
+    fn apply_blast(&mut self, blast: Blast, owner: Option<u8>, cause: KillCause) {
+        for (id, amount) in blast.players {
             if self.damage_enabled {
-                self.damage(r.owner.unwrap_or(id), id, amount, KillCause::Rocket);
+                self.damage(owner.unwrap_or(id), id, amount, cause);
             }
         }
-        for (v, amount) in wrecking {
-            self.damage_vehicle(v, r.owner, amount);
+        for (v, amount) in blast.vehicles {
+            self.damage_vehicle(v, owner, amount);
+        }
+        for (b, amount) in blast.barrels {
+            self.damage_barrel(b, owner, amount);
+        }
+    }
+
+    /// Takes health off a barrel. One with none left blows up later in the
+    /// tick (see `blow_up_barrels`), set off by `attacker`.
+    fn damage_barrel(&mut self, b: usize, attacker: Option<u8>, amount: u16) {
+        let barrel = &mut self.barrels[b];
+        if !self.damage_enabled || !barrel.there() || barrel.health == 0 {
+            return;
+        }
+        barrel.health = barrel.health.saturating_sub(amount);
+        if barrel.health == 0 {
+            barrel.lit_by = attacker;
+        }
+    }
+
+    /// Every standing barrel with no health left blows up at its middle,
+    /// like a rocket that hit nothing, credited to whoever set it off.
+    /// Barrels that its blast sets off wait for the next tick, so a row of
+    /// them goes off one after another.
+    fn blow_up_barrels(&mut self) {
+        let lit = |b: &usize| self.barrels[*b].there() && self.barrels[*b].health == 0;
+        let lit: Vec<usize> = (0..self.barrels.len()).filter(lit).collect();
+        for b in lit {
+            self.barrels[b].respawn_tick = Some(self.tick + BARREL_RESPAWN_TICKS);
+            let at = barrel_centre(self.map.barrels[b]);
+            let blast = self.blast(at, None);
+            self.events.push(GameEvent::BarrelExploded { barrel: b as u8, pos: at });
+            self.events.push(GameEvent::Pickups);
+            self.apply_blast(blast, self.barrels[b].lit_by, KillCause::Barrel);
         }
     }
 
@@ -889,11 +1012,11 @@ impl World {
     }
 
     /// Returns where a shot ends and what it hit there. The ray stops at the
-    /// first hitbox, vehicle, map box, the floor, or WEAPON_RANGE. Hitboxes
-    /// and vehicles are where they were at the shot's view time (None means
-    /// now). A player must be on foot and alive both then and now, and a
-    /// vehicle not destroyed. It can't hit the shooter or the vehicle it was
-    /// fired from.
+    /// first hitbox, vehicle, barrel, map box, the floor, or WEAPON_RANGE.
+    /// Hitboxes and vehicles are where they were at the shot's view time
+    /// (None means now), and barrels as they are now. A player must be on
+    /// foot and alive both then and now, and a vehicle not destroyed. It
+    /// can't hit the shooter or the vehicle it was fired from.
     fn trace_shot(&self, shot: &Shot) -> (Vec3, Option<Target>) {
         let &Shot { shooter, origin, dir, view, vehicle: own, .. } = shot;
         let view = view.unwrap_or(self.tick as f64);
@@ -914,6 +1037,10 @@ impl World {
                 max_t = t;
                 target = Some(Target::Vehicle(v));
             }
+        }
+        if let Some((t, b)) = self.ray_barrels(origin, dir).filter(|&(t, _)| t < max_t) {
+            max_t = t;
+            target = Some(Target::Barrel(b));
         }
         (add(origin, scale(dir, max_t)), target)
     }
@@ -1406,6 +1533,52 @@ fn ray_sphere(origin: Vec3, dir: Vec3, centre: Vec3, r: f32) -> Option<f32> {
         return None;
     }
     Some((-b - disc.sqrt()).max(0.0))
+}
+
+/// The middle of a barrel standing at `base`, where its blast goes off.
+fn barrel_centre(base: Vec3) -> Vec3 {
+    add(base, [0.0, BARREL_HEIGHT / 2.0, 0.0])
+}
+
+/// How far `p` is from the nearest point of a barrel standing at `base`.
+fn barrel_distance(base: Vec3, p: Vec3) -> f32 {
+    let out = ((p[0] - base[0]).hypot(p[2] - base[2]) - BARREL_RADIUS).max(0.0);
+    let up = (base[1] - p[1]).max(p[1] - base[1] - BARREL_HEIGHT).max(0.0);
+    out.hypot(up)
+}
+
+/// Entry distance along a unit ray to an upright cylinder `r` wide and `h`
+/// tall standing on `base`, or None on a miss. 0 if the ray starts inside.
+fn ray_cylinder(origin: Vec3, dir: Vec3, base: Vec3, r: f32, h: f32) -> Option<f32> {
+    let (ox, oz) = (origin[0] - base[0], origin[2] - base[2]);
+    // Where the ray is within r of the axis...
+    let a = dir[0] * dir[0] + dir[2] * dir[2];
+    let c = ox * ox + oz * oz - r * r;
+    let (mut near, mut far) = if a < 1e-12 {
+        if c > 0.0 {
+            return None;
+        }
+        (f32::NEG_INFINITY, f32::INFINITY)
+    } else {
+        let b = ox * dir[0] + oz * dir[2];
+        let disc = b * b - a * c;
+        if disc < 0.0 {
+            return None;
+        }
+        ((-b - disc.sqrt()) / a, (-b + disc.sqrt()) / a)
+    };
+    // ...and between its bottom and top.
+    let (lo, hi) = (base[1], base[1] + h);
+    if dir[1].abs() < 1e-12 {
+        if origin[1] < lo || origin[1] > hi {
+            return None;
+        }
+    } else {
+        let (t0, t1) = ((lo - origin[1]) / dir[1], (hi - origin[1]) / dir[1]);
+        near = near.max(t0.min(t1));
+        far = far.min(t0.max(t1));
+    }
+    (near <= far && far >= 0.0).then(|| near.max(0.0))
 }
 
 #[cfg(test)]
@@ -3189,5 +3362,130 @@ vehicle 30 0 0 0 plane
         fire(&mut w, 1);
         w.change_map(Arc::new(Map::parse(OPEN_MAP).unwrap()), WeaponRules::default());
         assert!(w.rockets.is_empty());
+    }
+
+    /// A barrel 5 m in front of player 0, who faces it, and player 1 beside
+    /// it, 0.6 m from its middle.
+    fn barrel_range() -> World {
+        let mut w = map_world(&format!("{OPEN_MAP}barrel 0 0 -5\n"));
+        w.add_player(0, "a".into());
+        w.add_player(1, "b".into());
+        place(&mut w, 0, [0.0; 3]);
+        place(&mut w, 1, [1.0, 0.0, -5.0]);
+        w.drain_events();
+        w
+    }
+
+    /// Player 0's input aimed at the middle of the barrel on `barrel_range`.
+    fn at_barrel(seq: u32, buttons: u8) -> Input {
+        Input { seq, pitch: ((0.5 - EYE_HEIGHT) / 5.0f32).atan(), buttons, ..Default::default() }
+    }
+
+    #[test]
+    fn shot_barrels_blow_up_and_come_back() {
+        let mut w = barrel_range();
+        arm(&mut w, 0, Weapon::Rifle);
+        let mut events = Vec::new();
+        for seq in 1..30 {
+            w.push_input(0, at_barrel(seq, BTN_FIRE));
+            w.step();
+            events.extend(w.drain_events());
+            if events.iter().any(|e| matches!(e, GameEvent::BarrelExploded { .. })) {
+                break;
+            }
+        }
+        // Three 20-damage rifle shots, each stopped at the barrel's front.
+        let shots: Vec<_> = events.iter().filter_map(|e| if let GameEvent::Shot { end, .. } = e { Some(end) } else { None }).collect();
+        assert_eq!(shots.len(), 3, "{events:?}");
+        assert!(shots.iter().all(|end| (end[2] + 5.0 - BARREL_RADIUS).abs() < 1e-3), "{shots:?}");
+        // Its blast kills player 1 beside it and leaves player 0, 4.6 m off.
+        assert!(events.contains(&GameEvent::BarrelExploded { barrel: 0, pos: [0.0, 0.5, -5.0] }), "{events:?}");
+        assert!(events.contains(&GameEvent::Killed { killer: 0, victim: 1, cause: KillCause::Barrel }), "{events:?}");
+        assert!(events.contains(&GameEvent::Pickups));
+        assert_eq!((w.barrels(), w.player(0).unwrap().health), (vec![false], MAX_HEALTH));
+        let gone = w.tick;
+        // Shots go through where it was.
+        w.players[0].as_mut().unwrap().cooldowns = [0; 2];
+        w.push_input(0, at_barrel(40, BTN_FIRE));
+        w.step();
+        let shot = w.drain_events().into_iter().find_map(|e| if let GameEvent::Shot { end, .. } = e { Some(end) } else { None });
+        assert!(shot.is_some_and(|end| end[1] < 1e-3), "{shot:?}");
+        while w.tick < gone + BARREL_RESPAWN_TICKS - 1 {
+            w.step();
+        }
+        assert_eq!(w.barrels(), vec![false]);
+        w.drain_events();
+        w.step();
+        assert_eq!((w.barrels(), w.drain_events()), (vec![true], vec![GameEvent::Pickups]));
+        assert_eq!(w.barrels[0].health, BARREL_HEALTH);
+    }
+
+    #[test]
+    fn barrels_set_each_other_off_a_tick_apart() {
+        // Barrel 1 is 1.2 m from barrel 0's middle, and player 1 out of
+        // barrel 0's reach but 2.1 m from barrel 1's. Barrel 2 is far off.
+        let mut w = map_world(&format!("{OPEN_MAP}barrel 0 0 -5\nbarrel 1.5 0 -5\nbarrel 10 0 -5\n"));
+        w.add_player(0, "a".into());
+        w.add_player(1, "b".into());
+        place(&mut w, 0, [0.0; 3]);
+        place(&mut w, 1, [4.0, 0.0, -5.0]);
+        w.drain_events();
+        // Not during intermission.
+        w.damage_enabled = false;
+        w.damage_barrel(0, Some(0), BARREL_HEALTH);
+        assert_eq!(w.barrels[0].health, BARREL_HEALTH);
+        w.damage_enabled = true;
+        w.damage_barrel(0, Some(0), BARREL_HEALTH);
+        w.step();
+        let events = w.drain_events();
+        assert!(events.iter().any(|e| matches!(e, GameEvent::BarrelExploded { barrel: 0, .. })), "{events:?}");
+        assert!(!events.iter().any(|e| matches!(e, GameEvent::BarrelExploded { barrel: 1, .. })), "{events:?}");
+        assert_eq!((w.barrels(), w.player(1).unwrap().health), (vec![false, true, true], MAX_HEALTH));
+        w.step();
+        let events = w.drain_events();
+        assert!(events.iter().any(|e| matches!(e, GameEvent::BarrelExploded { barrel: 1, .. })), "{events:?}");
+        assert!(events.contains(&GameEvent::Killed { killer: 0, victim: 1, cause: KillCause::Barrel }), "{events:?}");
+        assert_eq!(w.barrels(), vec![false, false, true]);
+        w.reset_pickups();
+        assert_eq!(w.barrels(), vec![true; 3]);
+    }
+
+    #[test]
+    fn barrel_kills_after_whoever_set_it_off_leaves_are_suicides() {
+        let mut w = barrel_range();
+        w.damage_barrel(0, Some(0), BARREL_HEALTH);
+        w.remove_player(0);
+        w.step();
+        assert!(w.drain_events().contains(&GameEvent::Killed { killer: 1, victim: 1, cause: KillCause::Barrel }));
+    }
+
+    #[test]
+    fn rockets_blow_up_barrels_they_hit() {
+        let mut w = barrel_range();
+        arm(&mut w, 0, Weapon::Rocket);
+        w.push_input(0, at_barrel(1, BTN_FIRE));
+        w.step();
+        let (pos, hit, events) = fly(&mut w, 10);
+        // It stops BLAST_STANDOFF back along its path from the barrel's front.
+        assert!(hit && pos[2] > -5.0 + BARREL_RADIUS && pos[2] < -5.0 + BARREL_RADIUS + BLAST_STANDOFF, "{pos:?}");
+        // The rocket's blast gets player 1 first; the barrel goes off on the
+        // same tick.
+        assert!(events.contains(&GameEvent::Killed { killer: 0, victim: 1, cause: KillCause::Rocket }), "{events:?}");
+        assert!(events.iter().any(|e| matches!(e, GameEvent::BarrelExploded { barrel: 0, .. })), "{events:?}");
+        assert_eq!(w.player(0).unwrap().health, MAX_HEALTH);
+    }
+
+    #[test]
+    fn rays_meet_barrels_on_their_sides_and_top() {
+        let base = [0.0, 0.0, -5.0];
+        let hit = |o: Vec3, d: Vec3| ray_cylinder(o, d, base, BARREL_RADIUS, BARREL_HEIGHT);
+        assert_eq!(hit([0.0, 0.5, 0.0], [0.0, 0.0, -1.0]), Some(5.0 - BARREL_RADIUS));
+        assert_eq!(hit([0.0, 3.0, -5.0], [0.0, -1.0, 0.0]), Some(2.0));
+        assert_eq!(hit([0.0, 0.5, -5.1], [1.0, 0.0, 0.0]), Some(0.0));
+        assert_eq!(hit([0.0, 1.1, 0.0], [0.0, 0.0, -1.0]), None);
+        assert_eq!(hit([0.31, 0.5, 0.0], [0.0, 0.0, -1.0]), None);
+        assert_eq!(hit([0.0, 0.5, -6.0], [0.0, 0.0, -1.0]), None);
+        assert_eq!(barrel_distance(base, [1.0, 0.5, -5.0]), 0.7);
+        assert!((barrel_distance(base, [0.0, 4.0, -1.0]) - 3.7f32.hypot(3.0)).abs() < 1e-6);
     }
 }

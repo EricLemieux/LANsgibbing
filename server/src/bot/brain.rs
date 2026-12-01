@@ -332,7 +332,7 @@ impl Brain {
             ServerMsg::RocketFired { shooter, origin, .. } if *shooter != self.id && self.hears(*origin) => {
                 self.notice(*origin);
             }
-            ServerMsg::Pickups { weapons, health } => {
+            ServerMsg::Pickups { weapons, health, .. } => {
                 (self.pickups, self.health_packs) = (weapons.clone(), health.clone());
             }
             ServerMsg::PlayerLeft { player_id } => {

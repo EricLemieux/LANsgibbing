@@ -1,5 +1,5 @@
 //! Map data: boxes, play-area bounds, spawn points, weapon and vehicle
-//! spawners and health packs, parsed from the text format in PROTOCOL.md.
+//! spawners, health packs and barrels, parsed from the text format in PROTOCOL.md.
 //! The client parses the same text, so collision code here and in
 //! client/net/map.gd must agree.
 //!
@@ -29,6 +29,7 @@ pub const MAX_BOXES: usize = 2048;
 pub const MAX_SPAWNS: usize = 64;
 pub const MAX_WEAPON_SPAWNERS: usize = 64;
 pub const MAX_HEALTH_PACKS: usize = 64;
+pub const MAX_BARRELS: usize = 64;
 /// Few enough that every vehicle fits in a snapshot with every player.
 pub const MAX_VEHICLE_SPAWNERS: usize = 16;
 const MAGIC: &str = "lansgibbing-map 1";
@@ -107,6 +108,8 @@ pub struct Map {
     pub vehicles: Vec<VehicleSpawner>,
     /// Where each health pack sits: the bottom of its box.
     pub health_packs: Vec<Vec3>,
+    /// Where each barrel stands: the middle of its bottom.
+    pub barrels: Vec<Vec3>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +161,7 @@ impl Map {
         let mut weapons = Vec::new();
         let mut vehicles = Vec::new();
         let mut health_packs = Vec::new();
+        let mut barrels = Vec::new();
         for (n, line) in lines.filter(|(_, l)| !l.is_empty()) {
             let mut words = line.split_whitespace();
             let keyword = words.next().unwrap();
@@ -250,6 +254,13 @@ impl Map {
                     }
                     health_packs.push((n, [v[0], v[1], v[2]]));
                 }
+                "barrel" => {
+                    let v = expect(nums(&rest)?, 3)?;
+                    if barrels.len() == MAX_BARRELS {
+                        return Err(err(n, format!("more than {MAX_BARRELS} barrels")));
+                    }
+                    barrels.push((n, [v[0], v[1], v[2]]));
+                }
                 other => return Err(err(n, format!("unknown keyword {other:?}"))),
             }
         }
@@ -269,6 +280,7 @@ impl Map {
             weapons: Vec::new(),
             vehicles: Vec::new(),
             health_packs: Vec::new(),
+            barrels: Vec::new(),
         };
         // A player has to be able to stand at each of these.
         let points = spawns.iter().map(|(n, s)| (*n, s.pos, "spawn"));
@@ -279,6 +291,13 @@ impl Map {
             }
             if !map.player_fits(pos, false) {
                 return Err(err(n, format!("{what} overlaps a box")));
+            }
+        }
+        // Nobody stands at a barrel, so it only has to be in the play area.
+        let [x0, z0, x1, z1] = map.bounds;
+        for &(n, [x, y, z]) in &barrels {
+            if y < 0.0 || !(x0..=x1).contains(&x) || !(z0..=z1).contains(&z) {
+                return Err(err(n, "barrel is outside the bounds".into()));
             }
         }
         for (n, v) in &vehicles {
@@ -295,6 +314,7 @@ impl Map {
             weapons: weapons.into_iter().map(|(_, w)| w).collect(),
             vehicles: vehicles.into_iter().map(|(_, v)| v).collect(),
             health_packs: health_packs.into_iter().map(|(_, h)| h).collect(),
+            barrels: barrels.into_iter().map(|(_, b)| b).collect(),
             ..map
         })
     }
@@ -828,6 +848,7 @@ weapon 0 2 0 sniper # on the cube
 weapon 5 0 5
 vehicle -8 0 8 0.5   # a car, the default
 health -5 0 -5
+barrel 3 0 -4
 ";
 
     #[test]
@@ -851,6 +872,7 @@ health -5 0 -5
         );
         assert_eq!(m.vehicles, vec![VehicleSpawner { pos: [-8.0, 0.0, 8.0], yaw: 0.5, kind: VehicleKind::Car }]);
         assert_eq!(m.health_packs, vec![[-5.0, 0.0, -5.0]]);
+        assert_eq!(m.barrels, vec![[3.0, 0.0, -4.0]]);
     }
 
     #[test]
@@ -876,6 +898,8 @@ health -5 0 -5
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nhealth 1 0\n", "health takes 3 numbers"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nhealth 5 -1 5\n", "health pack is outside"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nbox 0 0 0 2 2 2\nhealth 1 1 1\n", "health pack overlaps"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nbarrel 1 0\n", "barrel takes 3 numbers"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nbarrel 11 0 5\n", "barrel is outside"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 2 0 2 0 boat\n", "unknown vehicle \"boat\""),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 2 0 2\n", "takes 4 numbers"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 5 0 1 0\n", "edge of the bounds"),

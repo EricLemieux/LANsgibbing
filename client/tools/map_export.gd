@@ -23,6 +23,8 @@ extends RefCounted
 ##   vehicle faces along its Y rotation.
 ## - Every HealthPack node (tools/health_pack.gd; Add Node > HealthPack) is a
 ##   health pack sitting at its origin.
+## - Every Barrel node (tools/barrel.gd; Add Node > Barrel) is an explosive
+##   barrel standing on its origin.
 ## - The play area is the X/Z extent of all boxes. The floor is y = 0.
 ## - The map name is the output file's name without the extension.
 
@@ -30,13 +32,14 @@ const P := preload("res://net/protocol.gd")
 const SpawnerScript := preload("res://tools/weapon_spawner.gd")
 const VehicleSpawnerScript := preload("res://tools/vehicle_spawner.gd")
 const HealthPackScript := preload("res://tools/health_pack.gd")
+const BarrelScript := preload("res://tools/barrel.gd")
 const DECIMALS := 0.001
 ## Rotations are written in radians to this step: 10 micrometres of error
 ## at 1 m from a box's centre.
 const ANGLE_DECIMALS := 0.00001
 
 ## What a node in a map scene becomes in the map file.
-enum Kind { NONE, BOX, SPAWN, WEAPON, VEHICLE, HEALTH }
+enum Kind { NONE, BOX, SPAWN, WEAPON, VEHICLE, HEALTH, BARREL }
 
 
 static func kind_of(node: Node) -> Kind:
@@ -48,6 +51,8 @@ static func kind_of(node: Node) -> Kind:
 		return Kind.VEHICLE
 	if node.get_script() == HealthPackScript:
 		return Kind.HEALTH
+	if node.get_script() == BarrelScript:
+		return Kind.BARREL
 	if node is Marker3D and node.name.begins_with("Spawn"):
 		return Kind.SPAWN
 	return Kind.NONE
@@ -88,8 +93,9 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 	var weapons: Array[Dictionary] = []  # {pos: Vector3, name: String}, name "" for random
 	var vehicles: Array[Dictionary] = []  # {transform: Transform3D, name: String}
 	var health_packs: Array[Vector3] = []
+	var barrels: Array[Vector3] = []
 	var errors: Array[String] = []
-	_collect(root, boxes, spawns, weapons, vehicles, health_packs, errors)
+	_collect(root, boxes, spawns, weapons, vehicles, health_packs, barrels, errors)
 	if boxes.is_empty():
 		errors.append("no boxes")
 	if spawns.is_empty():
@@ -130,17 +136,19 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 		lines.append("vehicle %s %s" % [_nums([t.origin.x, t.origin.y, t.origin.z, t.basis.get_euler().y]), v.name])
 	for pos in health_packs:
 		lines.append("health %s" % _nums([pos.x, pos.y, pos.z]))
+	for pos in barrels:
+		lines.append("barrel %s" % _nums([pos.x, pos.y, pos.z]))
 
 	var f := FileAccess.open(out, FileAccess.WRITE)
 	if f == null:
 		return {"ok": false, "message": "can't write %s: %s" % [out, error_string(FileAccess.get_open_error())]}
 	f.store_string("\n".join(lines) + "\n")
 	f.close()
-	return {"ok": true, "message": "wrote %s: %d boxes (%d rotated, %d coloured), %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs" % [
-		out, boxes.size(), rotated, coloured, spawns.size(), weapons.size(), vehicles.size(), health_packs.size()]}
+	return {"ok": true, "message": "wrote %s: %d boxes (%d rotated, %d coloured), %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels" % [
+		out, boxes.size(), rotated, coloured, spawns.size(), weapons.size(), vehicles.size(), health_packs.size(), barrels.size()]}
 
 
-static func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transform3D], weapons: Array[Dictionary], vehicles: Array[Dictionary], health_packs: Array[Vector3], errors: Array[String]) -> void:
+static func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transform3D], weapons: Array[Dictionary], vehicles: Array[Dictionary], health_packs: Array[Vector3], barrels: Array[Vector3], errors: Array[String]) -> void:
 	match kind_of(node):
 		Kind.BOX:
 			var size := box_size(node)
@@ -172,6 +180,8 @@ static func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transfo
 			vehicles.append({"transform": _scene_transform(node), "name": node.kind_name()})
 		Kind.HEALTH:
 			health_packs.append(_scene_transform(node).origin)
+		Kind.BARREL:
+			barrels.append(_scene_transform(node).origin)
 		Kind.SPAWN:
 			spawns.append(_scene_transform(node))
 		_:
@@ -179,7 +189,7 @@ static func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transfo
 				# Weapon spawners used to be markers named for their weapon.
 				errors.append("%s: a plain Marker3D isn't a weapon spawner; use a WeaponSpawner node" % node.name)
 	for child in node.get_children():
-		_collect(child, boxes, spawns, weapons, vehicles, health_packs, errors)
+		_collect(child, boxes, spawns, weapons, vehicles, health_packs, barrels, errors)
 
 
 ## The node's transform relative to the scene root. Works on a scene that

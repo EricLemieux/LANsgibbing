@@ -748,9 +748,10 @@ impl Server {
     }
 }
 
-/// What every weapon spawner holds and which health packs are there.
+/// What every weapon spawner holds and which health packs and barrels are
+/// there.
 pub(crate) fn pickups_msg(world: &World) -> ServerMsg {
-    ServerMsg::Pickups { weapons: world.pickups(), health: world.health_packs() }
+    ServerMsg::Pickups { weapons: world.pickups(), health: world.health_packs(), barrels: world.barrels() }
 }
 
 /// The message that tells clients about a world event. Pickups has none:
@@ -766,6 +767,7 @@ pub(crate) fn event_msg(event: GameEvent) -> Option<ServerMsg> {
             ServerMsg::RocketFired { rocket, shooter, tick, origin, dir }
         }
         GameEvent::RocketExploded { rocket, pos, hit } => ServerMsg::RocketExploded { rocket, pos, hit },
+        GameEvent::BarrelExploded { barrel, pos } => ServerMsg::BarrelExploded { barrel, pos },
         GameEvent::Spawned { player, pos, yaw } => ServerMsg::Spawned { player_id: player, pos, yaw },
         GameEvent::Pickups => return None,
     })

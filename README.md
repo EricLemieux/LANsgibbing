@@ -43,7 +43,7 @@ editor (`godot -e --path client`) and pick the Map tab at the top, beside 2D,
 3D and Script. With a map scene open, the tab has three parts:
 
 - On the left, a palette adds a block, a ramp, a spawn, a health pack, a
-  spawner for each weapon (or a random one) and a car spawner, on whatever surface is in the
+  barrel, a spawner for each weapon (or a random one) and a car spawner, on whatever surface is in the
   middle of the view. Spawns, cars and ramps face away from the camera.
 - In the middle, a 3D view. Click selects, Shift+click adds to the
   selection, and dragging a node slides it along the floor. Q, W, E and R
@@ -57,7 +57,8 @@ editor (`godot -e --path client`) and pick the Map tab at the top, beside 2D,
   spawner's weapon or vehicle.
 
 Spawns show as a player-sized box with an arrow the way players face,
-weapon spawners as their pad, and health packs as the red plus players see. The dark floor is the play area the map gets,
+weapon spawners as their pad, health packs as the red plus players see, and
+barrels as their red cylinder. The dark floor is the play area the map gets,
 which is the X and Z extent of all the blocks.
 
 Saving the scene writes `maps/NAME.map`, unless Export on save is unticked.
@@ -191,6 +192,21 @@ Maps place them with `health X Y Z` lines, where X Y Z is the floor under
 the plus. In a map scene, add one from the Map tab's palette or with Add
 Node > HealthPack, and put it where it should sit. Saving the scene, or
 `just export-map NAME`, writes the lines.
+
+## Barrels
+
+A red cylinder, a metre tall, is an explosive barrel. Shoot it for 50
+damage (one pistol shot, three from the rifle) and it blows up like a
+rocket: anyone within about 2.8 m dies, and its blast sets off other
+barrels nearby, a tick later each, so a row of them goes off in turn. The
+kills are yours, or a suicide if you were too close. You can walk through
+a barrel, and so can vehicles, but shots and rockets stop at it. A barrel
+comes back 30 s after it blows up, and every barrel is back at the start
+of a round. The arena has a pair beside each corner block.
+
+Maps place them with `barrel X Y Z` lines, where X Y Z is the floor under
+the barrel. In a map scene, add one from the Map tab's palette or with Add
+Node > Barrel.
 
 ## Vehicles
 

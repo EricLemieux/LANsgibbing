@@ -61,6 +61,10 @@ packet it can't decode.
 | `HEALTH_PACK_HALF_WIDTH` | 0.3 | Half the width of a health pack's box, on X and Z |
 | `HEALTH_PACK_HEIGHT` | 0.8 | Height of a health pack's box |
 | `HEALTH_RESPAWN_TICKS` | 600 | Server ticks from a health pack being taken to it coming back (20 s) |
+| `BARREL_RADIUS` | 0.3 | Radius of an explosive barrel's cylinder |
+| `BARREL_HEIGHT` | 1.0 | Height of a barrel's cylinder |
+| `BARREL_HEALTH` | 50 | Damage a barrel takes before it blows up |
+| `BARREL_RESPAWN_TICKS` | 900 | Server ticks from a barrel blowing up to it coming back (30 s) |
 | `RESPAWN_TICKS` | 90 | Server ticks from death to respawn (3 s) |
 | `MAX_REWIND_TICKS` | 10 | Lag compensation rewinds at most this far (~333 ms) |
 | `VEHICLE_REACH` | 1.5 | m from the middle of a player's collision box to the nearest point of a vehicle they can get into |
@@ -122,6 +126,27 @@ is there when the server starts and at the start of each round.
 Clients draw a pack as a red plus of two bars, as wide as its box and with
 its top at the box's top, turning about the pack's vertical axis.
 
+## Barrels
+
+An explosive barrel is an upright cylinder `BARREL_RADIUS` round and
+`BARREL_HEIGHT` tall, standing on its position. Players and vehicles pass
+through barrels. Shots and rockets don't: a shot stops at a barrel and does
+its weapon's body damage, and a rocket blows up on one (see Rockets).
+
+A barrel starts with `BARREL_HEALTH`. One with no health left blows up at
+its middle, `pos + (0, BARREL_HEIGHT / 2, 0)`, with a rocket's blast (see
+Rockets), which hurts players on foot, vehicles and other barrels. A kill is
+cause barrel, credited to whoever did the damage that finished the barrel,
+or to the victim if nobody did or that player has left. A barrel finished
+by another barrel's blast is credited to whoever set off that one, and blows
+up on the next tick, so a row of barrels goes off one after another.
+
+A barrel that's blown up comes back `BARREL_RESPAWN_TICKS` later, at full
+health. Every barrel is there when the server starts and at the start of
+each round. During intermission barrels take no damage.
+
+Clients draw a barrel as a red cylinder of its size.
+
 ## Coordinates
 
 Godot conventions: Y up, -Z forward, metres. `yaw` is radians around +Y, 0
@@ -149,6 +174,8 @@ vehicle X Y Z YAW [KIND]            vehicle spawner, up to 16; X Y Z is the
                                     Vehicles, `car` if left out
 health X Y Z                        health pack, up to 64; X Y Z is the
                                     middle of the bottom of its box
+barrel X Y Z                        explosive barrel, up to 64; X Y Z is
+                                    the middle of its bottom
 ```
 
 A box runs from MIN to MAX. With three more numbers (radians) it's rotated
@@ -161,7 +188,8 @@ default. The colour doesn't change how anything collides.
 
 The server rejects maps over 64 KiB, boxes with min not below max, spawns,
 weapon spawners or health packs outside the bounds or where a player
-standing there would overlap a box, and vehicle spawners below the floor or where the
+standing there would overlap a box, barrels outside the bounds or below the
+floor, and vehicle spawners below the floor or where the
 corners or centre of one of the vehicle's boxes, at rest there, would be
 outside the bounds or inside a box. It loads a map at
 startup (`--map`), the admin can switch to another (see Rounds), and it
@@ -174,8 +202,9 @@ named `Spawn*` become spawns that face along their Y rotation.
 `WeaponSpawner` nodes (`client/tools/weapon_spawner.gd`) become weapon
 spawners, for the weapon picked in their inspector or a random one, and
 `VehicleSpawner` nodes (`client/tools/vehicle_spawner.gd`) become vehicle
-spawners facing along their Y rotation, and `HealthPack` nodes
-(`client/tools/health_pack.gd`) become health packs. Rotated nodes become rotated boxes,
+spawners facing along their Y rotation, `HealthPack` nodes
+(`client/tools/health_pack.gd`) become health packs, and `Barrel` nodes
+(`client/tools/barrel.gd`) become barrels. Rotated nodes become rotated boxes,
 except that a box turned only by quarter turns is written axis-aligned. A
 box with a `StandardMaterial3D` gets its albedo colour.
 
@@ -318,8 +347,8 @@ getting out of a vehicle, so `resting` needs no extra state.
    spawn loadout, at the map spawn farthest from other living players,
    facing the spawn's yaw. Then fill weapon spawners whose
    `WEAPON_RESPAWN_TICKS` are up, put back health packs whose
-   `HEALTH_RESPAWN_TICKS` are up, and put back vehicles whose
-   `VEHICLE_RESPAWN_TICKS` are up.
+   `HEALTH_RESPAWN_TICKS` are up, barrels whose `BARREL_RESPAWN_TICKS` are
+   up, and vehicles whose `VEHICLE_RESPAWN_TICKS` are up.
 2. Each player with a queued input pops one and runs the per-input
    simulation. A player with no queued input isn't simulated at all that
    tick, so their state depends only on which inputs arrived. Prediction
@@ -335,19 +364,21 @@ getting out of a vehicle, so `resting` needs no extra state.
    gun's muzzle along the way it points. It stops at the
    nearest hitbox of a living player on foot other than the shooter, the
    nearest vehicle's box other than the one it was fired from, the nearest
-   map box (rotated ones too), the floor (y = 0), or `WEAPON_RANGE`. Where
+   barrel, the nearest map box (rotated ones too), the floor (y = 0), or
+   `WEAPON_RANGE`. Where
    it starts is where the shooter is now, but other players and vehicles
    are rewound to the shooter's view time: their input's, or for a vehicle's
    gun the driver's last (see Lag compensation). During intermission shots
    fire but do no damage.
 
    Each player has two hitboxes (see Hitboxes). A hit does the weapon's
-   head or body damage (see Weapons). A vehicle takes the weapon's body
-   damage.
+   head or body damage (see Weapons). A vehicle or barrel takes the
+   weapon's body damage.
 5. Move every rocket in flight, in the order they were fired, blowing up
    those that hit something (see Rockets). Then launch the rockets fired
    this tick, which first move on the next tick.
-6. Vehicles with no health left blow up (see Vehicles).
+6. Barrels with no health left blow up (see Barrels), in map order, then
+   vehicles with no health left (see Vehicles).
 7. Hurt players take the health packs they touch (see Health packs),
    lowest player ID first, so if two touch one pack the lower ID gets it.
    Every player is checked, whether or not they had an input to simulate,
@@ -358,10 +389,10 @@ getting out of a vehicle, so `resting` needs no extra state.
    empty vehicle the lower ID drives.
 8. Count kills and deaths, let the game mode score them, and check whether
    the round is over (see Rounds).
-9. Send `ShotFired`, `RocketFired`, `RocketExploded`, `VehicleDestroyed`,
-   `Killed`, `Spawned` and `MatchState` events, one `Scoreboard` if any
-   score changed, one `Pickups` if any weapon spawner or health pack
-   changed, then a `Snapshot` to each client.
+9. Send `ShotFired`, `RocketFired`, `RocketExploded`, `BarrelExploded`,
+   `VehicleDestroyed`, `Killed`, `Spawned` and `MatchState` events, one
+   `Scoreboard` if any score changed, one `Pickups` if any weapon spawner,
+   health pack or barrel changed, then a `Snapshot` to each client.
 
 ## Hitboxes
 
@@ -401,6 +432,7 @@ the first thing on the way:
 
 - the hitbox of a living player on foot, other than whoever fired it
 - a vehicle's box, other than the vehicle it was fired from
+- a barrel
 - a map box or the floor
 - the edge of the bounds, which are walls to rockets as to players
 
@@ -410,21 +442,23 @@ Rockets aren't lag compensated: they meet players and vehicles where they
 are on that tick. Players and vehicles move before rockets, so one coming
 the other way can move over the point a rocket has reached. A rocket that
 starts its move inside such a player's body box or a vehicle's box has hit
-it, and blows up where it is.
+it, and blows up where it is. So does one that starts inside a barrel.
 
-A rocket's blast hurts every living player on foot and every vehicle near
-it, the shooter included. What the rocket hit directly takes the weapon's
+A rocket's blast hurts every living player on foot, every vehicle and every
+barrel near it, the shooter included. What the rocket hit directly takes the weapon's
 full damage (500). Everything else takes
 `round(500 × (1 - d / SPLASH_RADIUS))`, nothing at `SPLASH_RADIUS` or
 beyond, where `d` is the distance from the blast to:
 
 - for a player, the nearest point of their collision box
 - for a vehicle, the nearest point of its boxes
+- for a barrel, the nearest point of its cylinder
 
 The map shields a player if a map box or the floor is in the way of both
 the line from the blast to that nearest point and the line to the middle
 of their collision box. It shields a vehicle if one is in the way of the
-line to its centre. So a blast kills a player at full health out to 2.8 m,
+line to its centre, and a barrel if one is in the way of the line to its
+middle. So a blast kills a player at full health out to 2.8 m,
 and destroys a whole car only with a direct hit. A kill is cause rocket, credited to the shooter, or to
 the victim if the shooter has left. During intermission blasts do no
 damage. Players inside vehicles are safe; their vehicle takes the damage.
@@ -589,8 +623,8 @@ uses the nearer tick instead. Sprinting and crouching come from the nearer tick 
 foot both at the view time and now; players in vehicles are recorded as if
 dead. Vehicles are recorded and rewound the same way, rotation interpolated
 by slerp, and one destroyed in either tick uses the nearer tick (so it
-can't be hit if that's when it was destroyed). Map boxes don't move and
-aren't rewound. Rockets aren't rewound either (see Rockets).
+can't be hit if that's when it was destroyed). Map boxes and barrels don't
+move and aren't rewound. Rockets aren't rewound either (see Rockets).
 
 ## Rounds
 
@@ -608,7 +642,8 @@ the first of `--weapons`, or `none`). There is one mode so far:
 After a round comes an intermission (`--intermission`, default 10 s).
 Players can move and shoot, but nothing does damage. Then scores reset to
 zero, everyone respawns with the spawn loadout, every weapon spawner fills,
-every health pack comes back, and the next round starts on the same map.
+every health pack and barrel comes back, and the next round starts on the
+same map.
 
 The web admin can also start a new round straight away, on any map in the
 server's maps folder (`--maps`, default `maps`) and with any set of the
@@ -686,17 +721,18 @@ after a frame hitch, stays well inside the allowance.
 | 0x04 | `PlayerJoined` | 1 | `u8 player_id`, `str name`, `u32 colour` |
 | 0x05 | `PlayerLeft` | 1 | `u8 player_id` |
 | 0x06 | `ShotFired` | 1 | `u8 shooter`, `f32×3 origin`, `f32×3 end`, `u8 hit` (0xff = no player), `u8 headshot` (1 if `hit` was in the head), `u8 weapon`, `u8 vehicle` (the vehicle it hit, 0xff = none) |
-| 0x07 | `Killed` | 1 | `u8 killer`, `u8 victim`, `u8 cause` (0 shot, 1 roadkill, 2 explosion, 3 rocket) |
+| 0x07 | `Killed` | 1 | `u8 killer`, `u8 victim`, `u8 cause` (0 shot, 1 roadkill, 2 explosion, 3 rocket, 4 barrel) |
 | 0x08 | `MapData` | 1 | `str map_name`, `str mode`, `u32 hash`, `u32 length`, then `length` bytes of map text |
 | 0x09 | `Spawned` | 1 | `u8 player_id`, `f32×3 pos`, `f32 yaw` |
 | 0x0A | `Scoreboard` | 1 | `u8 count`, then `count` × (`u8 player_id`, `i16 score`, `u16 kills`, `u16 deaths`, `u16 rating`) |
 | 0x0B | `MatchState` | 1 | `u8 phase` (1 playing, 2 intermission), `u32 ends_at_tick`, `i16 score_limit`, `u8 winner` (0xff = none or draw) |
 | 0x0C | `PlayerColour` | 1 | `u8 player_id`, `u32 colour` |
-| 0x0D | `Pickups` | 1 | `u8 count`, then `count` × `u8 weapon` (0 = empty), then `u8 health_count` and `health_count` × `u8` (1 = there, 0 = taken) |
+| 0x0D | `Pickups` | 1 | `u8 count`, then `count` × `u8 weapon` (0 = empty), then `u8 health_count` and `health_count` × `u8` (1 = there, 0 = taken), then `u8 barrel_count` and `barrel_count` × `u8` (1 = there, 0 = blown up) |
 | 0x0E | `VehicleDestroyed` | 1 | `u8 vehicle`, `f32×3 pos` |
 | 0x0F | `RocketFired` | 1 | `u16 rocket`, `u8 shooter`, `u32 tick`, `f32×3 origin`, `f32×3 dir` |
 | 0x11 | `RocketExploded` | 1 | `u16 rocket`, `f32×3 pos`, `u8 hit` (1 if the blast reached a player other than the shooter) |
 | 0x12 | `BotSkill` | 1 | `u8 skill` (only to bots; see Bots) |
+| 0x13 | `BarrelExploded` | 1 | `u8 barrel`, `f32×3 pos` (its middle, where the blast is) |
 | 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`, `f32×2 aim`) |
 
 Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand,
@@ -713,8 +749,9 @@ can draw the explosion where it was.
 
 `Killed.cause` 0 means the killer's last hit, which a `ShotFired` reported
 with its weapon and whether it was a headshot. 1 is a roadkill, 2 a
-vehicle blowing up with the victim inside (see Vehicles) and 3 a rocket
-(see Rockets). With nobody to blame, `killer` is the victim.
+vehicle blowing up with the victim inside (see Vehicles), 3 a rocket
+(see Rockets) and 4 a barrel's blast (see Barrels). With nobody to blame,
+`killer` is the victim.
 
 `RocketFired` goes to everyone when a rocket is launched, and
 `RocketExploded` when it blows up, before any `Killed` it causes. Every
@@ -723,10 +760,13 @@ the map changes. Rocket IDs count up from 0 and wrap at 65536. `tick` is
 the server tick the rocket was at `origin`, so clients can place it on any
 later tick (see Rockets) without it being in snapshots.
 
+`BarrelExploded` goes to everyone when a barrel blows up, before any
+`Killed` its blast causes. `barrel` is its index among the map's barrels.
+
 `Pickups` lists what each of the map's weapon spawners holds, in the order
 they appear in the map text, then whether each of its health packs is
-there, also in map order. A client drops one whose counts don't match its
-own parse of the map.
+there, then whether each of its barrels is, also in map order. A client
+drops one whose counts don't match its own parse of the map.
 
 `Reject` reasons: 1 version mismatch, 2 server full, 3 bad name (empty,
 over `MAX_NAME_BYTES`, a space at either end, control characters, or
@@ -748,7 +788,8 @@ player's `Spawned` and a `Scoreboard`.
 `PlayerLeft` goes to everyone when a player disconnects. `PlayerColour` goes
 to everyone when a player's colour changes after `PlayerJoined`. `Pickups`
 goes to everyone at the end of any tick in which a weapon was picked up, a
-spawner filled, or a health pack was taken or came back.
+spawner filled, a health pack was taken or came back, or a barrel blew up
+or came back.
 
 `MapData.hash` is 32-bit FNV-1a over the map text with `\r` bytes removed.
 The client checks it and its own parse of the text, and disconnects if

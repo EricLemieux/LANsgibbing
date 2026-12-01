@@ -1,8 +1,8 @@
 @tool
 extends VBoxContainer
 ## The Map tab: a simpler editor for the map scenes in res://maps_src/. The
-## palette on the left adds blocks, ramps, spawns, health packs and weapon
-## and vehicle spawners where the view is looking. The view (map_view.gd) selects,
+## palette on the left adds blocks, ramps, spawns, health packs, barrels and
+## weapon and vehicle spawners where the view is looking. The view (map_view.gd) selects,
 ## moves, turns and resizes them. The panel on the right edits the numbers a
 ## map file keeps, and blocks' colours, picked freely or from the map's
 ## palette (kept on the scene root, see PALETTE). Changing a palette colour
@@ -16,6 +16,7 @@ const P := preload("res://net/protocol.gd")
 const WeaponSpawner := preload("res://tools/weapon_spawner.gd")
 const VehicleSpawner := preload("res://tools/vehicle_spawner.gd")
 const HealthPack := preload("res://tools/health_pack.gd")
+const Barrel := preload("res://tools/barrel.gd")
 const Models := preload("res://game/models.gd")
 const MAPS_SRC := "res://maps_src/"
 ## What the server accepts in a map's `name` line.
@@ -219,6 +220,7 @@ func _make_palette() -> Control:
 	list.add_child(_palette_button("Ramp", "CSGBox3D", "A ramp rising 2 m over 6 m, away from the camera", _add_ramp))
 	list.add_child(_palette_button("Spawn", "Marker3D", "A spawn point, facing away from the camera", _add_spawn))
 	list.add_child(_palette_button("Health pack", "Add", "A health pack: a hurt player who touches it is healed to full", _add_health_pack))
+	list.add_child(_palette_button("Barrel", "CylinderMesh", "An explosive barrel: it blows up like a rocket once it's taken %d damage" % P.BARREL_HEALTH, _add_barrel))
 	list.add_child(_heading("Weapons"))
 	list.add_child(_palette_button("Random", "Marker3D", "A spawner that picks a weapon each time it fills", _add_weapon.bind(P.WEAPON_NONE)))
 	for id in P.WEAPONS:
@@ -635,6 +637,8 @@ func _kind_name(node: Node, kind: int) -> String:
 			return "Vehicle spawner"
 		MapExport.Kind.HEALTH:
 			return "Health pack"
+		MapExport.Kind.BARREL:
+			return "Barrel"
 	return "Group" if node.get_child_count() > 0 else node.get_class()
 
 
@@ -647,10 +651,10 @@ func _summary() -> String:
 		var kind := MapExport.kind_of(node)
 		counts[kind] = counts.get(kind, 0) + 1
 		stack.append_array(node.get_children())
-	var text := "%d blocks, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs." % [
+	var text := "%d blocks, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels." % [
 		counts.get(MapExport.Kind.BOX, 0), counts.get(MapExport.Kind.SPAWN, 0),
 		counts.get(MapExport.Kind.WEAPON, 0), counts.get(MapExport.Kind.VEHICLE, 0),
-		counts.get(MapExport.Kind.HEALTH, 0)]
+		counts.get(MapExport.Kind.HEALTH, 0), counts.get(MapExport.Kind.BARREL, 0)]
 	if counts.get(MapExport.Kind.BOX, 0) == 0 or counts.get(MapExport.Kind.SPAWN, 0) == 0:
 		text += "\n\nA map needs at least one block and one spawn."
 	return text + "\n\nAdd something from the left, or click a block in the view."
@@ -717,6 +721,12 @@ func _add_health_pack() -> void:
 	var pack := HealthPack.new()
 	pack.name = "HealthPack"
 	_add(pack, "HealthPacks", false, Transform3D(Basis(), _view.drop_point()))
+
+
+func _add_barrel() -> void:
+	var barrel := Barrel.new()
+	barrel.name = "Barrel"
+	_add(barrel, "Barrels", false, Transform3D(Basis(), _view.drop_point()))
 
 
 func _add_weapon(id: int) -> void:

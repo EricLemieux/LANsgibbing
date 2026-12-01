@@ -1,6 +1,6 @@
 extends RefCounted
 ## Builds what the game draws out of boxes and balls: players, guns,
-## vehicles, health packs and the map's checker materials. Each function
+## vehicles, health packs, barrels and the map's checker materials. Each function
 ## returns new nodes for the caller to place; nothing here keeps state.
 
 const P := preload("res://net/protocol.gd")
@@ -22,6 +22,7 @@ const TYRE_GAP := 0.03
 const HEALTH_PACK_RED := Color(0.9, 0.05, 0.05)
 ## A health pack's plus is this deep. Its arms are as wide as the pack's box.
 const HEALTH_PACK_DEPTH := 0.12
+const BARREL_RED := Color(0.7, 0.08, 0.06)
 ## A player's legs: boxes this long, wide and deep, hanging from hips this
 ## far either side of the middle. They fill the bottom of the body hitbox,
 ## the part crouching takes off.
@@ -415,6 +416,25 @@ static func health_pack() -> Node3D:
 		bar.material_override = mat
 		bar.position.y = P.HEALTH_PACK_HEIGHT - arm / 2
 		node.add_child(bar)
+	return node
+
+
+## An explosive barrel: a red cylinder as wide and tall as the one shots
+## hit, standing on the node's origin. tools/barrel.gd shows the same in the
+## editor; change both.
+static func barrel() -> Node3D:
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = P.BARREL_RADIUS
+	mesh.bottom_radius = P.BARREL_RADIUS
+	mesh.height = P.BARREL_HEIGHT
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = BARREL_RED
+	mesh.material = mat
+	var body := MeshInstance3D.new()
+	body.mesh = mesh
+	body.position.y = P.BARREL_HEIGHT / 2
+	var node := Node3D.new()
+	node.add_child(body)
 	return node
 
 

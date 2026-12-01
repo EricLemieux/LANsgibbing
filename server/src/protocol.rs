@@ -49,6 +49,14 @@ pub const HEALTH_PACK_HALF_WIDTH: f32 = 0.3;
 pub const HEALTH_PACK_HEIGHT: f32 = 0.8;
 /// Server ticks from a health pack being taken to it coming back (20 s).
 pub const HEALTH_RESPAWN_TICKS: u32 = 600;
+/// An explosive barrel: an upright cylinder this wide and tall, standing on
+/// its position. It blows up like a rocket once it's taken BARREL_HEALTH
+/// damage. Players walk through barrels; shots and rockets don't.
+pub const BARREL_RADIUS: f32 = 0.3;
+pub const BARREL_HEIGHT: f32 = 1.0;
+pub const BARREL_HEALTH: u16 = 50;
+/// Server ticks from a barrel blowing up to it coming back (30 s).
+pub const BARREL_RESPAWN_TICKS: u32 = 900;
 /// Lag compensation rewinds other players at most this far (~333 ms).
 pub const MAX_REWIND_TICKS: u32 = 10;
 pub const RESPAWN_TICKS: u32 = 90;
@@ -298,6 +306,8 @@ pub enum KillCause {
     Explosion = 2,
     /// Hit by the killer's rocket, or caught in its blast.
     Rocket = 3,
+    /// Caught in the blast of a barrel the killer set off.
+    Barrel = 4,
 }
 
 impl KillCause {
@@ -307,6 +317,7 @@ impl KillCause {
             1 => Self::Roadkill,
             2 => Self::Explosion,
             3 => Self::Rocket,
+            4 => Self::Barrel,
             _ => return None,
         })
     }
@@ -350,6 +361,7 @@ const ID_ROCKET_FIRED: u8 = 0x0f;
 const ID_INPUT: u8 = 0x10;
 const ID_ROCKET_EXPLODED: u8 = 0x11;
 const ID_BOT_SKILL: u8 = 0x12;
+const ID_BARREL_EXPLODED: u8 = 0x13;
 const ID_SNAPSHOT: u8 = 0x20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -484,8 +496,9 @@ pub enum ServerMsg {
     MatchState { phase: u8, ends_at_tick: u32, score_limit: i16, winner: Option<u8> },
     /// What each of the map's weapon spawners holds now, in map order. None
     /// while it waits to refill, or if this game doesn't use its weapon. Then
-    /// whether each of its health packs is there, also in map order.
-    Pickups { weapons: Vec<Option<Weapon>>, health: Vec<bool> },
+    /// whether each of its health packs is there, and each of its barrels,
+    /// also in map order.
+    Pickups { weapons: Vec<Option<Weapon>>, health: Vec<bool>, barrels: Vec<bool> },
     /// A vehicle blew up at `pos`. It's gone from snapshots until it respawns.
     VehicleDestroyed { vehicle: u8, pos: [f32; 3] },
     /// A rocket left `origin` on server tick `tick`, flying along the unit
@@ -495,6 +508,9 @@ pub enum ServerMsg {
     /// A rocket blew up at `pos`. `hit` is true if the blast reached a
     /// player other than whoever fired it. Every rocket ends with one.
     RocketExploded { rocket: u16, pos: [f32; 3], hit: bool },
+    /// The map's barrel `barrel` blew up, its blast at `pos`, the middle of
+    /// the barrel. It's gone until it comes back in `Pickups`.
+    BarrelExploded { barrel: u8, pos: [f32; 3] },
     Snapshot { tick: u32, last_input_seq: u32, entities: Vec<EntityState>, vehicles: Vec<VehicleState> },
     /// Only to bots: how well to play, 0..=MAX_BOT_SKILL. Comes after
     /// `Welcome` and again at the start of every round.
@@ -726,6 +742,7 @@ impl ServerMsg {
                 dir: r.vec3()?,
             },
             ID_ROCKET_EXPLODED => ServerMsg::RocketExploded { rocket: r.u16()?, pos: r.vec3()?, hit: r.u8()? != 0 },
+            ID_BARREL_EXPLODED => ServerMsg::BarrelExploded { barrel: r.u8()?, pos: r.vec3()? },
             ID_BOT_SKILL => ServerMsg::BotSkill { skill: r.u8()? },
             ID_MAP_DATA => ServerMsg::MapData { name: r.str()?, mode: r.str()?, hash: r.u32()?, source: r.long_str()? },
             ID_SPAWNED => ServerMsg::Spawned { player_id: r.u8()?, pos: r.vec3()?, yaw: r.f32()? },
@@ -754,7 +771,9 @@ impl ServerMsg {
                 let weapons = (0..count).map(|_| r.weapon()).collect::<Result<_, _>>()?;
                 let count = r.u8()?;
                 let health = (0..count).map(|_| r.flag()).collect::<Result<_, _>>()?;
-                ServerMsg::Pickups { weapons, health }
+                let count = r.u8()?;
+                let barrels = (0..count).map(|_| r.flag()).collect::<Result<_, _>>()?;
+                ServerMsg::Pickups { weapons, health, barrels }
             }
             ID_SNAPSHOT => {
                 let tick = r.u32()?;
@@ -865,6 +884,11 @@ impl ServerMsg {
                 w.vec3(*pos);
                 w.u8(*hit as u8);
             }
+            ServerMsg::BarrelExploded { barrel, pos } => {
+                w.u8(ID_BARREL_EXPLODED);
+                w.u8(*barrel);
+                w.vec3(*pos);
+            }
             ServerMsg::BotSkill { skill } => {
                 w.u8(ID_BOT_SKILL);
                 w.u8(*skill);
@@ -900,12 +924,14 @@ impl ServerMsg {
                 w.i16(*score_limit);
                 w.u8(winner.unwrap_or(NO_PLAYER));
             }
-            ServerMsg::Pickups { weapons, health } => {
+            ServerMsg::Pickups { weapons, health, barrels } => {
                 w.u8(ID_PICKUPS);
                 w.u8(u8::try_from(weapons.len()).expect("over 255 pickups"));
                 weapons.iter().for_each(|&v| w.weapon(v));
                 w.u8(u8::try_from(health.len()).expect("over 255 health packs"));
                 health.iter().for_each(|&there| w.u8(there.into()));
+                w.u8(u8::try_from(barrels.len()).expect("over 255 barrels"));
+                barrels.iter().for_each(|&there| w.u8(there.into()));
             }
             ServerMsg::Snapshot { tick, last_input_seq, entities, vehicles } => {
                 w.u8(ID_SNAPSHOT);
@@ -1018,9 +1044,11 @@ mod tests {
             ServerMsg::Killed { killer: 1, victim: 2, cause: KillCause::Shot },
             ServerMsg::Killed { killer: 1, victim: 1, cause: KillCause::Explosion },
             ServerMsg::Killed { killer: 2, victim: 1, cause: KillCause::Rocket },
+            ServerMsg::Killed { killer: 3, victim: 3, cause: KillCause::Barrel },
             ServerMsg::VehicleDestroyed { vehicle: 3, pos: [1.0, 2.0, 3.0] },
             ServerMsg::RocketFired { rocket: 65535, shooter: 2, tick: 1234, origin: [1.0, 1.6, -2.0], dir: [0.0, 0.6, -0.8] },
             ServerMsg::RocketExploded { rocket: 65535, pos: [1.0, 7.6, -10.0], hit: true },
+            ServerMsg::BarrelExploded { barrel: 63, pos: [4.0, 0.5, -2.0] },
             ServerMsg::MapData { name: "arena".into(), mode: "deathmatch".into(), hash: 7, source: "x\n".repeat(40_000) },
             ServerMsg::Spawned { player_id: 3, pos: [1.0, 0.0, 2.0], yaw: 1.5 },
             ServerMsg::Scoreboard(vec![
@@ -1032,8 +1060,9 @@ mod tests {
             ServerMsg::Pickups {
                 weapons: vec![Some(Weapon::Rifle), None, Some(Weapon::Sniper)],
                 health: vec![true, false],
+                barrels: vec![false, true, true],
             },
-            ServerMsg::Pickups { weapons: vec![], health: vec![] },
+            ServerMsg::Pickups { weapons: vec![], health: vec![], barrels: vec![] },
             ServerMsg::Snapshot {
                 tick: 5,
                 last_input_seq: 4,
@@ -1111,7 +1140,9 @@ mod tests {
         assert!(ServerMsg::decode(&[ID_PICKUPS, 1, 5, 0]).is_err(), "unknown weapon");
         assert!(ServerMsg::decode(&[ID_PICKUPS, 0, 1, 2]).is_err(), "health pack neither there nor gone");
         assert!(ServerMsg::decode(&[ID_PICKUPS, 1, 0]).is_err(), "no health pack count");
-        assert!(ServerMsg::decode(&[ID_KILLED, 1, 2, 4]).is_err(), "unknown kill cause");
+        assert!(ServerMsg::decode(&[ID_PICKUPS, 0, 0]).is_err(), "no barrel count");
+        assert!(ServerMsg::decode(&[ID_PICKUPS, 0, 0, 1, 2]).is_err(), "barrel neither there nor gone");
+        assert!(ServerMsg::decode(&[ID_KILLED, 1, 2, 5]).is_err(), "unknown kill cause");
     }
 
     #[test]

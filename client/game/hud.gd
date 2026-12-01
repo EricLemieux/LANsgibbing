@@ -170,6 +170,8 @@ func _on_killed(killer: int, victim: int, cause: int) -> void:
 			line.text = "%s blew up" % victim_name if killer == victim else line.text + " (explosion)"
 		P.KILL_ROCKET:
 			line.text = "%s blew themselves up" % victim_name if killer == victim else line.text + " (rocket)"
+		P.KILL_BARREL:
+			line.text = "%s stood too close to a barrel" % victim_name if killer == victim else line.text + " (barrel)"
 		_:
 			if not last.is_empty():
 				line.text += " (%s%s)" % [P.WEAPONS[last.weapon].name, ", headshot" if last.headshot else ""]
@@ -189,6 +191,8 @@ func _on_killed(killer: int, victim: int, cause: int) -> void:
 		how = "you blew up" if killer == victim else "blown up by %s" % killer_name
 	elif cause == P.KILL_ROCKET:
 		how = "your own rocket" if killer == victim else "killed by %s's rocket" % killer_name
+	elif cause == P.KILL_BARREL:
+		how = "a barrel" if killer == victim else "%s blew up a barrel next to you" % killer_name
 	_death_label.text = "%s\nrespawning..." % how
 	_death_label.show()
 

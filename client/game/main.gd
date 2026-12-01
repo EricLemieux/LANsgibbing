@@ -10,10 +10,10 @@ extends Node3D
 ##   menu.gd        the connect screen
 ##   hud.gd         health, weapons, prompts, kill feed, scoreboard
 ##   camera_rig.gd  the camera, zoom, recoil, shake and the gun in hand
-##   level.gd       the drawn map, weapon pads and health packs
+##   level.gd       the drawn map, weapon pads, health packs and barrels
 ##   rockets.gd     rockets in flight
 ##   effects.gd     tracers, explosions, blood, gibs and sparks
-##   models.gd      builders for players, guns, vehicles and health packs
+##   models.gd      builders for players, guns, vehicles, health packs and barrels
 ##   net_stats.gd   frame and network timing for the debug text
 ##   controls.gd    input bindings
 ##
@@ -95,6 +95,7 @@ func _ready() -> void:
     Net.map_loaded.connect(_on_map_loaded)
     Net.spawned.connect(_on_spawned)
     Net.vehicle_destroyed.connect(_on_vehicle_destroyed)
+    Net.barrel_exploded.connect(_on_barrel_exploded)
     Net.rocket_fired.connect(_on_rocket_fired)
     Net.disconnected.connect(_on_disconnected)
     _menu.apply_cmdline()
@@ -535,6 +536,11 @@ func _on_vehicle_destroyed(id: int, pos: Vector3) -> void:
     if _vehicle_models.has(id):
         _vehicle_models[id].hide()
     _effects.explode(pos, Effects.VEHICLE_BLAST_SIZE)
+
+
+func _on_barrel_exploded(i: int, pos: Vector3) -> void:
+    _level.hide_barrel(i)
+    _effects.explode(pos, Effects.ROCKET_BLAST_SIZE)
 
 
 ## Flashes the screen red and shakes the view, harder for a bigger hit.

@@ -1,7 +1,7 @@
 extends Node3D
 ## The map as drawn: floor, boxes, weapon spawner pads with the weapon each
-## holds turning above it, and health packs. build() replaces it all for a
-## new map. main.gd puts vehicle models here too, so they go with the map.
+## holds turning above it, health packs and barrels. build() replaces it all
+## for a new map. main.gd puts vehicle models here too, so they go with the map.
 
 const P := preload("res://net/protocol.gd")
 const Models := preload("res://game/models.gd")
@@ -14,6 +14,8 @@ var pickups: Array = []
 var _pickup_nodes: Array[Node3D] = []
 ## Each health pack's plus, shown while the server says it's there.
 var _health_nodes: Array[Node3D] = []
+## Each barrel, shown while the server says it's there.
+var _barrel_nodes: Array[Node3D] = []
 
 
 func _ready() -> void:
@@ -101,9 +103,15 @@ func build(map, mode: String) -> void:
 		node.visible = false
 		add_child(node)
 		_health_nodes.append(node)
-	print("map %s (%s): %d boxes, %d of them rotated, %d weapon spawners, %d health packs, %d vehicles" % [
+	for pos in map.barrels:
+		var node := Models.barrel()
+		node.position = pos
+		node.visible = false
+		add_child(node)
+		_barrel_nodes.append(node)
+	print("map %s (%s): %d boxes, %d of them rotated, %d weapon spawners, %d health packs, %d barrels, %d vehicles" % [
 		map.name, mode, map.box_count(), map.obb_centre.size(), map.weapons.size(), map.health_packs.size(),
-		map.vehicles.size()])
+		map.barrels.size(), map.vehicles.size()])
 
 
 ## Drops the map and everything on it.
@@ -113,11 +121,18 @@ func clear() -> void:
 	pickups = []
 	_pickup_nodes.clear()
 	_health_nodes.clear()
+	_barrel_nodes.clear()
 	for child in get_children():
 		child.queue_free()
 
 
-func _on_pickups(weapons: Array, health: Array) -> void:
+## Hides a barrel that blew up, until `pickups` says it's back.
+func hide_barrel(i: int) -> void:
+	if i < _barrel_nodes.size():
+		_barrel_nodes[i].hide()
+
+
+func _on_pickups(weapons: Array, health: Array, barrels: Array) -> void:
 	pickups = weapons
 	for i in mini(weapons.size(), _pickup_nodes.size()):
 		var w: int = weapons[i]
@@ -129,3 +144,5 @@ func _on_pickups(weapons: Array, health: Array) -> void:
 			label.text = P.WEAPONS[w].name
 	for i in mini(health.size(), _health_nodes.size()):
 		_health_nodes[i].visible = health[i]
+	for i in mini(barrels.size(), _barrel_nodes.size()):
+		_barrel_nodes[i].visible = barrels[i]

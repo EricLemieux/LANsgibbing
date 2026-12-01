@@ -18,7 +18,8 @@ signal snapshot_received(tick: int, last_input_seq: int, entities: Array, vehicl
 ## `hit` is the victim's player ID, or -1 for a miss. `vehicle` is the
 ## vehicle it hit instead, or -1.
 signal shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int, vehicle: int)
-## `cause` is P.KILL_SHOT, P.KILL_ROADKILL, P.KILL_EXPLOSION or P.KILL_ROCKET.
+## `cause` is P.KILL_SHOT, P.KILL_ROADKILL, P.KILL_EXPLOSION, P.KILL_ROCKET or
+## P.KILL_BARREL.
 signal killed(killer: int, victim: int, cause: int)
 ## A vehicle blew up at `pos`. It's gone from snapshots until it respawns.
 signal vehicle_destroyed(vehicle: int, pos: Vector3)
@@ -27,6 +28,9 @@ signal vehicle_destroyed(vehicle: int, pos: Vector3)
 signal rocket_fired(rocket: int, shooter: int, tick: int, origin: Vector3, dir: Vector3)
 ## `hit` is true if the blast reached a player other than the shooter.
 signal rocket_exploded(rocket: int, pos: Vector3, hit: bool)
+## The map's barrel `barrel` blew up, its blast at `pos`, the barrel's middle.
+## It's gone until `pickups` says it's back.
+signal barrel_exploded(barrel: int, pos: Vector3)
 ## `map` is a net/map.gd instance, already parsed and hash-checked. Comes
 ## again when an admin starts a round on another map.
 signal map_loaded(map, mode: String)
@@ -36,9 +40,9 @@ signal scoreboard(rows: Array)
 ## `winner` is -1 for none or a draw.
 signal match_state(phase: int, ends_at_tick: int, score_limit: int, winner: int)
 ## What each of the map's weapon spawners holds, in map order (P.WEAPON_NONE
-## when empty), and whether each health pack is there. Comes after
-## `map_loaded`.
-signal pickups(weapons: Array, health: Array)
+## when empty), and whether each health pack and barrel is there. Comes
+## after `map_loaded`.
+signal pickups(weapons: Array, health: Array, barrels: Array)
 signal disconnected
 
 enum State { DISCONNECTED, CONNECTING, JOINED }
@@ -160,6 +164,8 @@ func _on_packet(data: PackedByteArray) -> void:
 			rocket_fired.emit(msg.rocket, msg.shooter, msg.tick, msg.origin, msg.dir)
 		P.ID_ROCKET_EXPLODED:
 			rocket_exploded.emit(msg.rocket, msg.pos, msg.hit)
+		P.ID_BARREL_EXPLODED:
+			barrel_exploded.emit(msg.barrel, msg.pos)
 		P.ID_MAP_DATA:
 			_on_map_data(msg)
 		P.ID_SPAWNED:
@@ -169,10 +175,12 @@ func _on_packet(data: PackedByteArray) -> void:
 		P.ID_MATCH_STATE:
 			match_state.emit(msg.phase, msg.ends_at_tick, msg.score_limit, msg.winner)
 		P.ID_PICKUPS:
-			if map == null or msg.weapons.size() != map.weapons.size() or msg.health.size() != map.health_packs.size():
-				push_warning("dropping Pickups for %d spawners and %d health packs" % [msg.weapons.size(), msg.health.size()])
+			if map == null or msg.weapons.size() != map.weapons.size() or msg.health.size() != map.health_packs.size() \
+					or msg.barrels.size() != map.barrels.size():
+				push_warning("dropping Pickups for %d spawners, %d health packs and %d barrels" % [
+					msg.weapons.size(), msg.health.size(), msg.barrels.size()])
 				return
-			pickups.emit(msg.weapons, msg.health)
+			pickups.emit(msg.weapons, msg.health, msg.barrels)
 		P.ID_SNAPSHOT:
 			if map != null:
 				snapshot_received.emit(msg.tick, msg.last_input_seq, msg.entities, msg.vehicles)

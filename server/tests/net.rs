@@ -576,7 +576,8 @@ fn admin_starts_a_new_round_on_another_map() {
         ServerMsg::MapData { name: "duel".into(), mode: "deathmatch".into(), hash: fnv1a(&duel), source: duel.clone() }
     );
     assert!(round.iter().any(|m| matches!(m, ServerMsg::MatchState { phase: 1, .. })), "{round:?}");
-    let pickups = ServerMsg::Pickups { weapons: vec![Some(Weapon::Rifle), None, None], health: vec![] };
+    let pickups =
+        ServerMsg::Pickups { weapons: vec![Some(Weapon::Rifle), None, None], health: vec![], barrels: vec![] };
     assert!(round.contains(&pickups), "{round:?}");
     let spawn = round.iter().find_map(|m| match m {
         ServerMsg::Spawned { player_id, pos, .. } if *player_id == id => Some(*pos),
@@ -758,6 +759,30 @@ fn health_packs_heal_whoever_stands_on_them_when_hurt() {
     let (_, _, entities) = a.latest_snapshot().unwrap();
     let b_now = entities.iter().find(|e| e.player_id == b_id).unwrap();
     assert!(b_now.alive && b_now.health == MAX_HEALTH, "{b_now:?}");
+}
+
+fn barrels(c: &Client) -> Option<Vec<bool>> {
+    c.inbox.iter().rev().find_map(|m| match m {
+        ServerMsg::Pickups { barrels, .. } => Some(barrels.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_pistol_shot_blows_up_a_barrel() {
+    // The lone player spawns at (12, 0, 0) facing -X, 6 m from the barrel
+    // and out of its blast.
+    let addr = start_server_with(&format!("{OPEN_MAP}barrel 6 0 0\n"));
+    let mut c = Client::connect(addr);
+    c.hello("ada");
+    c.wait_until(|c| barrels(c).is_some());
+    assert_eq!(barrels(&c), Some(vec![true]));
+    let pitch = ((0.5 - lansgibbing_server::protocol::EYE_HEIGHT) / 6.0f32).atan();
+    let yaw = std::f32::consts::FRAC_PI_2;
+    let input = |seq| Input { yaw, pitch, buttons: if seq == 1 { BTN_FIRE } else { 0 }, ..Default::default() };
+    c.play(0, input, |c| barrels(c) == Some(vec![false]));
+    assert!(c.inbox.contains(&ServerMsg::BarrelExploded { barrel: 0, pos: [6.0, 0.5, 0.0] }), "{:?}", c.inbox);
+    assert!(!c.inbox.iter().any(|m| matches!(m, ServerMsg::Killed { .. })), "{:?}", c.inbox);
 }
 
 fn vehicles(c: &Client) -> Option<Vec<lansgibbing_server::protocol::VehicleState>> {

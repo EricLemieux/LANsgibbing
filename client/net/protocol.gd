@@ -39,6 +39,13 @@ const WEAPON_RESPAWN_TICKS := 300
 const HEALTH_PACK_HALF_WIDTH := 0.3
 const HEALTH_PACK_HEIGHT := 0.8
 const HEALTH_RESPAWN_TICKS := 600
+## Explosive barrels; see protocol.rs. An upright cylinder BARREL_RADIUS
+## wide and BARREL_HEIGHT tall standing on its position, which blows up like
+## a rocket once it's taken BARREL_HEALTH damage.
+const BARREL_RADIUS := 0.3
+const BARREL_HEIGHT := 1.0
+const BARREL_HEALTH := 50
+const BARREL_RESPAWN_TICKS := 900
 const RESPAWN_TICKS := 90
 ## Vehicles; see protocol.rs. Players get in from VEHICLE_REACH of one, and
 ## one going ROADKILL_SPEED (m/s) kills anyone on foot it touches.
@@ -97,6 +104,7 @@ const ID_INPUT := 0x10
 const ID_ROCKET_EXPLODED := 0x11
 ## Only bots get it; see protocol.rs.
 const ID_BOT_SKILL := 0x12
+const ID_BARREL_EXPLODED := 0x13
 const ID_SNAPSHOT := 0x20
 
 ## Weapon IDs as on the wire. WEAPON_NONE is an empty slot or spawner.
@@ -169,6 +177,7 @@ const KILL_SHOT := 0
 const KILL_ROADKILL := 1
 const KILL_EXPLOSION := 2
 const KILL_ROCKET := 3
+const KILL_BARREL := 4
 
 ## Colours are 0xRRGGBB ints. NO_COLOUR in Hello means "no choice": the
 ## server uses the colour saved for the name, or a default.
@@ -317,7 +326,7 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			msg.killer = b.get_u8()
 			msg.victim = b.get_u8()
 			msg.cause = b.get_u8()
-			if msg.cause > KILL_ROCKET:
+			if msg.cause > KILL_BARREL:
 				return {}
 		ID_VEHICLE_DESTROYED:
 			if n != 14:
@@ -338,6 +347,11 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			msg.rocket = b.get_u16()
 			msg.pos = _get_vec3(b)
 			msg.hit = b.get_u8() != 0
+		ID_BARREL_EXPLODED:
+			if n != 14:
+				return {}
+			msg.barrel = b.get_u8()
+			msg.pos = _get_vec3(b)
 		ID_BOT_SKILL:
 			if n != 2:
 				return {}
@@ -384,10 +398,10 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			var winner := b.get_u8()
 			msg.winner = -1 if winner == NO_PLAYER else winner
 		ID_PICKUPS:
-			if n < 3:
+			if n < 4:
 				return {}
 			var count := b.get_u8()
-			if n < 3 + count:
+			if n < 4 + count:
 				return {}
 			msg.weapons = []
 			for i in count:
@@ -396,7 +410,7 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 					return {}
 				msg.weapons.append(w)
 			var packs := b.get_u8()
-			if n != 3 + count + packs:
+			if n < 4 + count + packs:
 				return {}
 			msg.health = []
 			for i in packs:
@@ -404,6 +418,15 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				if there > 1:
 					return {}
 				msg.health.append(there == 1)
+			var barrels := b.get_u8()
+			if n != 4 + count + packs + barrels:
+				return {}
+			msg.barrels = []
+			for i in barrels:
+				var there := b.get_u8()
+				if there > 1:
+					return {}
+				msg.barrels.append(there == 1)
 		ID_SNAPSHOT:
 			if n < SNAPSHOT_HEADER_BYTES:
 				return {}
