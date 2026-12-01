@@ -86,6 +86,8 @@ static func _from_snapshot(e: Dictionary) -> Movement.State:
 	s.pos = e.pos
 	s.vel_y = e.vel_y
 	s.alive = e.alive
+	s.sprinting = e.sprinting
+	s.crouched = e.crouched
 	s.weapons.assign(e.weapons)
 	s.active_slot = e.active_slot
 	s.cooldowns.assign(e.cooldowns)

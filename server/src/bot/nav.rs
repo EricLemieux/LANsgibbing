@@ -9,7 +9,7 @@ use std::collections::{BinaryHeap, VecDeque};
 use std::f32::consts::TAU;
 
 use crate::map::{len, sub, Map, Vec3};
-use crate::protocol::{MOVE_SPEED, STEP_HEIGHT, TICK_RATE};
+use crate::protocol::{BTN_JUMP, MOVE_SPEED, STEP_HEIGHT, TICK_RATE};
 use crate::sim::move_on_foot;
 
 /// Grid spacing (m), so spots reach into any gap a player fits through.
@@ -290,7 +290,8 @@ fn reach(map: &Map, from: Vec3, to: Vec3, jump: bool) -> bool {
             }
         }
         let yaw = if d > 1e-4 { (-dx).atan2(-dz).rem_euclid(TAU) } else { 0.0 };
-        (pos, vel_y) = move_on_foot(map, pos, vel_y, yaw, 0.0, (d / STEP).min(1.0), jump && tick == 0);
+        let buttons = if jump && tick == 0 { BTN_JUMP } else { 0 };
+        (pos, vel_y) = move_on_foot(map, pos, vel_y, yaw, 0.0, (d / STEP).min(1.0), buttons);
     }
     false
 }

@@ -1,8 +1,9 @@
 # Headless end-to-end check of the client net code against a running server.
 #   godot --headless --path client --script res://tests/bot.gd -- [options]
 # Every bot first walks from its spawn toward where it faces for three
-# seconds, jumping twice, and checks that client prediction matched the
-# server for every input, collisions included.
+# seconds, jumping twice, then sprinting and crouching for a while each,
+# and checks that client prediction matched the server for every input,
+# collisions included, and that snapshots showed it sprinting and crouched.
 # Options:
 #   --server HOST:PORT   default 127.0.0.1:7777
 #   --name NAME          default "bot"
@@ -56,6 +57,11 @@ const Prediction := preload("res://game/prediction.gd")
 const Interpolation := preload("res://game/interpolation.gd")
 const WALK_INPUTS := P.TICK_RATE * 3
 const JUMP_AT_SEQS := [40, 60]
+## Walk inputs from SPRINT_FROM sprint, then from CROUCH_FROM crouch, then
+## from STAND_FROM walk standing up again, as later checks expect.
+const SPRINT_FROM := 62
+const CROUCH_FROM := 72
+const STAND_FROM := 84
 ## With walls in the way the walk can stop early; it must cover at least this.
 const MIN_WALK_METRES := 2.0
 
@@ -81,6 +87,9 @@ var walk_from := 0
 var start_pos = null
 ## The highest the walk stood on the floor or a box, as predicted.
 var highest_ground := 0.0
+## Whether our snapshots during the walk showed us sprinting and crouched.
+var saw_sprint := false
+var saw_crouch := false
 var latest := {}  # player_id -> entity from the newest snapshot
 var vehicles := {}  # vehicle id -> vehicle from the newest snapshot
 var latest_ack := 0
@@ -197,7 +206,12 @@ func _process(delta: float) -> bool:
 				next_send = clock
 		"walking":
 			if _tick_due():
-				var buttons := P.BTN_JUMP if JUMP_AT_SEQS.has(sent - walk_from + 1) else 0
+				var n := sent - walk_from + 1
+				var buttons := P.BTN_JUMP if JUMP_AT_SEQS.has(n) else 0
+				if n >= SPRINT_FROM and n < CROUCH_FROM:
+					buttons |= P.BTN_SPRINT
+				elif n >= CROUCH_FROM and n < STAND_FROM:
+					buttons |= P.BTN_CROUCH
 				sent = net.send_input(Vector2(0, 1), spawn_yaw, 0.0, buttons)
 				prediction.apply(sent, Vector2(0, 1), spawn_yaw, buttons)
 				if prediction.map.on_ground(prediction.state.pos):
@@ -305,6 +319,9 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicle_list:
 	var me: Dictionary = latest.get(net.player_id, {})
 	if me.is_empty():
 		return
+	if phase in ["walking", "acking"]:
+		saw_sprint = saw_sprint or me.sprinting
+		saw_crouch = saw_crouch or me.crouched
 	if start_pos == null:
 		start_pos = me.pos
 		prediction.reset(me)
@@ -377,6 +394,9 @@ func _check_walk() -> void:
 		return
 	if highest_ground < opts.climb:
 		_finish("stood at most %.2f m up, expected %.2f m" % [highest_ground, opts.climb])
+		return
+	if not saw_sprint or not saw_crouch:
+		_finish("snapshots never showed us %s" % ("sprinting" if not saw_sprint else "crouched"))
 		return
 	print("walked %.2f m to %s, standing up to %.2f m high; prediction max error %.5f m" % [walked, end, highest_ground, prediction.max_error])
 	if not opts.new_map.is_empty() and walk_from == 0:

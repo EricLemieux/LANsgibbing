@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use crate::map::{add, dot, len, ray_aabb, scale, sub, Aabb, Map, Spawn, Vec3};
 use crate::protocol::{
-    EntityState, Input, KillCause, VehicleState, Weapon, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_FIRE,
-    BTN_INTERACT, BTN_JUMP, BTN_SWAP, DEFAULT_COLOURS, EYE_HEIGHT, GRAVITY, HEAD_RADIUS, HEALTH_PACK_HALF_WIDTH,
-    HEALTH_PACK_HEIGHT, HEALTH_RESPAWN_TICKS, JUMP_SPEED, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS,
-    MOVE_SPEED, PICKUP_RADIUS, PLAYER_HALF_WIDTH, PLAYER_HEIGHT, RESPAWN_TICKS, ROADKILL_SPEED, ROCKET_LIFETIME_TICKS,
-    ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_COLOUR, VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RANGE,
-    WEAPON_RESPAWN_TICKS,
+    EntityState, Input, KillCause, VehicleState, Weapon, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_CROUCH,
+    BTN_FIRE, BTN_INTERACT, BTN_JUMP, BTN_SPRINT, BTN_SWAP, CROUCH_DROP, CROUCH_SPEED, DEFAULT_COLOURS, EYE_HEIGHT,
+    GRAVITY, HEAD_RADIUS, HEALTH_PACK_HALF_WIDTH, HEALTH_PACK_HEIGHT, HEALTH_RESPAWN_TICKS, JUMP_SPEED, MAX_HEALTH,
+    MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HALF_WIDTH, PLAYER_HEIGHT,
+    RESPAWN_TICKS, ROADKILL_SPEED, ROCKET_LIFETIME_TICKS, ROCKET_SPEED, SPLASH_RADIUS, SPRINT_LEAN, SPRINT_SPEED,
+    TICK_RATE, VEHICLE_COLOUR, VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RANGE, WEAPON_RESPAWN_TICKS,
 };
 use crate::rng::Rng;
 use crate::vehicle::{self, rotate, slerp, Controls, Quat, Vehicle};
@@ -64,6 +64,9 @@ pub struct Player {
     cooldowns: [u8; 2],
     /// Buttons held on the last simulated input, to tell presses from holds.
     prev_buttons: u8,
+    /// As the last simulated input left them (see `stance`).
+    pub sprinting: bool,
+    pub crouched: bool,
     queue: VecDeque<Input>,
     last_queued_seq: u32,
     /// Newest input seq that has been simulated; 0 before the first.
@@ -90,6 +93,8 @@ impl Player {
             active_slot: 0,
             cooldowns: [0; 2],
             prev_buttons: 0,
+            sprinting: false,
+            crouched: false,
             queue: VecDeque::new(),
             last_queued_seq: 0,
             last_input_seq: 0,
@@ -99,7 +104,14 @@ impl Player {
     }
 
     fn eye(&self) -> Vec3 {
-        add(self.pos, [0.0, EYE_HEIGHT, 0.0])
+        add(self.pos, [0.0, eye_height(self.crouched), 0.0])
+    }
+
+    /// Where they are now, for lag compensation. Players inside vehicles
+    /// can't be hit, as if dead.
+    fn pose(&self) -> Pose {
+        let alive = self.alive && self.vehicle.is_none();
+        Pose { pos: self.pos, yaw: self.yaw, sprinting: self.sprinting, crouched: self.crouched, alive }
     }
 }
 
@@ -195,6 +207,8 @@ struct Pickup {
 struct Pose {
     pos: Vec3,
     yaw: f32,
+    sprinting: bool,
+    crouched: bool,
     alive: bool,
 }
 
@@ -587,7 +601,8 @@ impl World {
         }
         let mut target = None;
         for (id, p) in self.players().filter(|&(id, p)| Some(id) != owner && p.alive && p.vehicle.is_none()) {
-            let hit = if in_body(from, p.pos, p.yaw) { Some((0.0, false)) } else { ray_hitboxes(from, dir, p.pos, p.yaw) };
+            let pose = p.pose();
+            let hit = if in_body(from, &pose) { Some((0.0, false)) } else { ray_hitboxes(from, dir, &pose) };
             if let Some((t, head)) = hit.filter(|&(t, _)| t < max_t) {
                 max_t = t;
                 target = Some(Target::Player(id, head));
@@ -715,8 +730,7 @@ impl World {
     fn record_frame(&mut self) {
         let mut poses = [None; MAX_PLAYERS];
         for (id, p) in self.players() {
-            // Players inside vehicles can't be hit, as if dead.
-            poses[id as usize] = Some(Pose { pos: p.pos, yaw: p.yaw, alive: p.alive && p.vehicle.is_none() });
+            poses[id as usize] = Some(p.pose());
         }
         let vehicles = self.vehicles.iter().map(|c| c.alive.then(|| (c.model.body().pos, c.model.body().rot))).collect();
         self.history.push_back(Frame { tick: self.tick, poses, vehicles });
@@ -738,7 +752,7 @@ impl World {
     /// None if the player didn't exist then.
     fn pose_at(&self, id: u8, t: f64) -> Option<Pose> {
         let p = self.player(id)?;
-        let now = Pose { pos: p.pos, yaw: p.yaw, alive: p.alive && p.vehicle.is_none() };
+        let now = p.pose();
         let t = t.clamp(self.tick.saturating_sub(MAX_REWIND_TICKS) as f64, self.tick as f64);
         let lo_tick = t.floor() as u32;
         if lo_tick >= self.tick {
@@ -755,14 +769,17 @@ impl World {
             (Some(lo), Some(hi)) => (lo, hi),
             (lo, hi) => return lo.or(hi),
         };
+        let nearer = if frac < 0.5 { lo } else { hi };
         if lo.alive != hi.alive || len(sub(hi.pos, lo.pos)) > TELEPORT_DISTANCE {
-            return Some(if frac < 0.5 { lo } else { hi });
+            return Some(nearer);
         }
         // Turn the short way round, as the client's lerp_angle does.
         let turn = (hi.yaw - lo.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         Some(Pose {
             pos: add(lo.pos, scale(sub(hi.pos, lo.pos), frac)),
             yaw: lo.yaw + turn * frac,
+            sprinting: nearer.sprinting,
+            crouched: nearer.crouched,
             alive: lo.alive,
         })
     }
@@ -795,6 +812,8 @@ impl World {
                 pitch: p.pitch,
                 health: p.health,
                 alive: p.alive,
+                sprinting: p.sprinting,
+                crouched: p.crouched,
                 weapons: p.weapons,
                 active_slot: p.active_slot as u8,
                 cooldowns: p.cooldowns,
@@ -820,7 +839,7 @@ impl World {
             let Some(pose) = self.pose_at(id, view).filter(|p| p.alive) else {
                 continue;
             };
-            if let Some((t, head)) = ray_hitboxes(origin, dir, pose.pos, pose.yaw).filter(|&(t, _)| t < max_t) {
+            if let Some((t, head)) = ray_hitboxes(origin, dir, &pose).filter(|&(t, _)| t < max_t) {
                 max_t = t;
                 target = Some(Target::Player(id, head));
             }
@@ -1068,6 +1087,8 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
     p.cooldowns = p.cooldowns.map(|c| c.saturating_sub(1));
     let pressed = input.buttons & !p.prev_buttons;
     p.prev_buttons = input.buttons;
+    let on_foot = p.alive && p.vehicle.is_none();
+    (p.sprinting, p.crouched) = if on_foot { stance(input.buttons, input.move_y) } else { (false, false) };
     if !p.alive {
         return Action::default();
     }
@@ -1076,15 +1097,15 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
         return Action { fired: None, interact: pressed & BTN_INTERACT != 0 };
     }
 
-    (p.pos, p.vel_y) =
-        move_on_foot(map, p.pos, p.vel_y, p.yaw, input.move_x, input.move_y, input.buttons & BTN_JUMP != 0);
+    (p.pos, p.vel_y) = move_on_foot(map, p.pos, p.vel_y, p.yaw, input.move_x, input.move_y, input.buttons);
 
     let other = 1 - p.active_slot;
     if pressed & BTN_SWAP != 0 && p.weapons[other].is_some() {
         p.active_slot = other;
     }
     let mut fired = None;
-    if let Some(weapon) = p.weapons[p.active_slot] {
+    // Sprinting, the gun is put away.
+    if let Some(weapon) = p.weapons[p.active_slot].filter(|_| !p.sprinting) {
         let stats = weapon.stats();
         let trigger = if stats.automatic { input.buttons } else { pressed };
         if trigger & BTN_FIRE != 0 && p.cooldowns[p.active_slot] == 0 {
@@ -1095,11 +1116,25 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
     Action { fired, interact: pressed & BTN_INTERACT != 0 }
 }
 
+/// Whether an input with `buttons` held and moving `move_y` forward has a
+/// player on foot sprinting, and whether it has them crouched. Crouching
+/// wins over sprinting, and only running forward is sprinting.
+pub fn stance(buttons: u8, move_y: f32) -> (bool, bool) {
+    let crouched = buttons & BTN_CROUCH != 0;
+    (buttons & BTN_SPRINT != 0 && !crouched && move_y > 0.0, crouched)
+}
+
+/// How far above their feet a player's eye is.
+pub fn eye_height(crouched: bool) -> f32 {
+    if crouched { EYE_HEIGHT - CROUCH_DROP } else { EYE_HEIGHT }
+}
+
 /// The walking, jumping and falling part of `step_player`: where one input
 /// takes a player on foot at `pos`, moving up at `vel_y`, and their new
-/// `vel_y`. `yaw` must already be in 0..TAU, as `step_player` leaves it.
-/// Bots use this to tell where an input will take them.
-pub fn move_on_foot(map: &Map, pos: Vec3, vel_y: f32, yaw: f32, move_x: f32, move_y: f32, jump: bool) -> (Vec3, f32) {
+/// `vel_y`. Of `buttons`, only jump, sprint and crouch matter. `yaw` must
+/// already be in 0..TAU, as `step_player` leaves it. Bots use this to tell
+/// where an input will take them.
+pub fn move_on_foot(map: &Map, pos: Vec3, vel_y: f32, yaw: f32, move_x: f32, move_y: f32, buttons: u8) -> (Vec3, f32) {
     // Standing on something, or just bumped a ceiling, after the last input.
     let resting = vel_y == 0.0;
     let (mut mx, mut my) = (move_x, move_y);
@@ -1109,7 +1144,12 @@ pub fn move_on_foot(map: &Map, pos: Vec3, vel_y: f32, yaw: f32, move_x: f32, mov
         my /= l;
     }
     let (sin, cos) = yaw.sin_cos();
-    let step = MOVE_SPEED * DT;
+    let speed = match stance(buttons, move_y) {
+        (true, _) => SPRINT_SPEED,
+        (_, true) => CROUCH_SPEED,
+        _ => MOVE_SPEED,
+    };
+    let step = speed * DT;
     // right = (cos, 0, -sin), forward = (-sin, 0, -cos)
     let dx = (cos * mx - sin * my) * step;
     let dz = (-sin * mx - cos * my) * step;
@@ -1118,7 +1158,7 @@ pub fn move_on_foot(map: &Map, pos: Vec3, vel_y: f32, yaw: f32, move_x: f32, mov
     pos = map.clamp_to_bounds(pos);
 
     let mut vel_y = vel_y;
-    let jumped = jump && map.on_ground(pos);
+    let jumped = buttons & BTN_JUMP != 0 && map.on_ground(pos);
     if jumped {
         vel_y = JUMP_SPEED;
     }
@@ -1170,11 +1210,11 @@ pub fn aim_dir(yaw: f32, pitch: f32) -> Vec3 {
     [-sy * cp, sp, -cy * cp]
 }
 
-/// Distance along a unit ray to a player's hitboxes standing at `pos`
-/// facing `yaw`, and whether the nearer one hit is the head. None on a miss.
-fn ray_hitboxes(origin: Vec3, dir: Vec3, pos: Vec3, yaw: f32) -> Option<(f32, bool)> {
-    let head = ray_sphere(origin, dir, add(pos, [0.0, PLAYER_HEIGHT - HEAD_RADIUS, 0.0]), HEAD_RADIUS);
-    let body = ray_body(origin, dir, pos, yaw);
+/// Distance along a unit ray to the hitboxes of a player in `pose`, and
+/// whether the nearer one hit is the head. None on a miss.
+fn ray_hitboxes(origin: Vec3, dir: Vec3, pose: &Pose) -> Option<(f32, bool)> {
+    let head = ray_sphere(origin, dir, head_centre(pose.pos, pose.yaw, pose.sprinting, pose.crouched), HEAD_RADIUS);
+    let body = ray_body(origin, dir, pose);
     match (head, body) {
         (Some(h), Some(b)) => Some(if h <= b { (h, true) } else { (b, false) }),
         (Some(h), None) => Some((h, true)),
@@ -1183,28 +1223,66 @@ fn ray_hitboxes(origin: Vec3, dir: Vec3, pos: Vec3, yaw: f32) -> Option<(f32, bo
     }
 }
 
-/// The body box in the player's own frame: x along their right, z along
-/// their forward, feet at the origin.
-const BODY: Aabb =
-    Aabb { min: [-BODY_HALF_WIDTH, 0.0, -BODY_HALF_DEPTH], max: [BODY_HALF_WIDTH, BODY_HEIGHT, BODY_HALF_DEPTH] };
+/// The hips are as high as crouching drops a player: the legs are what it
+/// takes off. Sprinting, everything above them leans forward.
+const HIPS: f32 = CROUCH_DROP;
 
-/// `v` in the frame of a player facing `yaw`, as for BODY.
+/// The centre of the head hitbox of a player at `pos` facing `yaw`.
+pub fn head_centre(pos: Vec3, yaw: f32, sprinting: bool, crouched: bool) -> Vec3 {
+    if !sprinting {
+        return add(pos, [0.0, eye_height(crouched), 0.0]);
+    }
+    let (above, (sin, cos)) = (EYE_HEIGHT - HIPS, SPRINT_LEAN.sin_cos());
+    let ahead = above * sin;
+    add(pos, [-yaw.sin() * ahead, HIPS + above * cos, -yaw.cos() * ahead])
+}
+
+/// A box in the player's own frame (see `body_frame`) from their feet up
+/// to `top`.
+fn upright(top: f32) -> Aabb {
+    Aabb { min: [-BODY_HALF_WIDTH, 0.0, -BODY_HALF_DEPTH], max: [BODY_HALF_WIDTH, top, BODY_HALF_DEPTH] }
+}
+
+/// `v` in the frame of a player facing `yaw`: x along their right, z along
+/// their forward, feet at the origin.
 fn body_frame(v: Vec3, yaw: f32) -> Vec3 {
     let (sin, cos) = yaw.sin_cos();
     [dot(v, [cos, 0.0, -sin]), v[1], dot(v, [-sin, 0.0, -cos])]
 }
 
-/// The body box, turned with the player: the ray is moved into the box's
-/// frame and slab-tested.
-fn ray_body(origin: Vec3, dir: Vec3, pos: Vec3, yaw: f32) -> Option<f32> {
-    ray_aabb(body_frame(sub(origin, pos), yaw), body_frame(dir, yaw), &BODY)
+/// `v`, in a player's frame and relative to their hips, in the frame of
+/// their upper body leaning forward SPRINT_LEAN.
+fn unlean(v: Vec3) -> Vec3 {
+    let (sin, cos) = SPRINT_LEAN.sin_cos();
+    [v[0], v[1] * cos + v[2] * sin, v[2] * cos - v[1] * sin]
 }
 
-/// Whether `p` is inside the body box of a player standing at `pos` facing
-/// `yaw`.
-fn in_body(p: Vec3, pos: Vec3, yaw: f32) -> bool {
-    let local = body_frame(sub(p, pos), yaw);
-    (0..3).all(|i| local[i] >= BODY.min[i] && local[i] <= BODY.max[i])
+/// The body box, turned with the player: the ray is moved into the box's
+/// frame and slab-tested. Sprinting, it's two boxes: the legs as they are,
+/// and the rest leaning forward about the hips.
+fn ray_body(origin: Vec3, dir: Vec3, pose: &Pose) -> Option<f32> {
+    let (o, d) = (body_frame(sub(origin, pose.pos), pose.yaw), body_frame(dir, pose.yaw));
+    if !pose.sprinting {
+        return ray_aabb(o, d, &body(pose.crouched));
+    }
+    let legs = ray_aabb(o, d, &upright(HIPS));
+    let chest = ray_aabb(unlean(sub(o, [0.0, HIPS, 0.0])), unlean(d), &upright(BODY_HEIGHT - HIPS));
+    legs.into_iter().chain(chest).min_by(f32::total_cmp)
+}
+
+/// The body box of someone standing or crouched, as for `upright`.
+fn body(crouched: bool) -> Aabb {
+    upright(if crouched { BODY_HEIGHT - CROUCH_DROP } else { BODY_HEIGHT })
+}
+
+/// Whether `p` is inside the body box of a player in `pose`.
+fn in_body(p: Vec3, pose: &Pose) -> bool {
+    let inside = |v: Vec3, b: Aabb| (0..3).all(|i| v[i] >= b.min[i] && v[i] <= b.max[i]);
+    let local = body_frame(sub(p, pose.pos), pose.yaw);
+    if !pose.sprinting {
+        return inside(local, body(pose.crouched));
+    }
+    inside(local, upright(HIPS)) || inside(unlean(sub(local, [0.0, HIPS, 0.0])), upright(BODY_HEIGHT - HIPS))
 }
 
 /// Entry distance along a unit ray to a sphere, or None on a miss. 0 if the
@@ -1567,6 +1645,123 @@ spawn 0 0 -12 3.1416
         assert_eq!(hit, None);
     }
 
+    /// Metres player 0 covers in one second holding `buttons` and moving
+    /// `(move_x, move_y)` facing -Z, and whether they were sprinting and
+    /// crouched after it.
+    fn second_of(move_x: f32, move_y: f32, buttons: u8) -> (f32, bool, bool) {
+        let mut w = open_world();
+        w.add_player(0, "a".into());
+        let start = pos(&w);
+        for seq in 1..=TICK_RATE as u32 {
+            w.push_input(0, Input { seq, move_x, move_y, buttons, ..Default::default() });
+            w.step();
+        }
+        let e = w.snapshot()[0];
+        (len(sub(pos(&w), start)), e.sprinting, e.crouched)
+    }
+
+    #[test]
+    fn sprinting_is_faster_forward_and_crouching_slower() {
+        let cases = [
+            (0.0, 1.0, 0, MOVE_SPEED, false, false),
+            (0.0, 1.0, BTN_SPRINT, SPRINT_SPEED, true, false),
+            // Only running forward is sprinting, a diagonal included.
+            (0.0, -1.0, BTN_SPRINT, MOVE_SPEED, false, false),
+            (1.0, 0.0, BTN_SPRINT, MOVE_SPEED, false, false),
+            (1.0, 1.0, BTN_SPRINT, SPRINT_SPEED, true, false),
+            (0.0, 1.0, BTN_CROUCH, CROUCH_SPEED, false, true),
+            (0.0, 0.0, BTN_CROUCH, 0.0, false, true),
+            // Crouching wins.
+            (0.0, 1.0, BTN_SPRINT | BTN_CROUCH, CROUCH_SPEED, false, true),
+        ];
+        for (x, y, buttons, speed, sprinting, crouched) in cases {
+            let (moved, s, c) = second_of(x, y, buttons);
+            assert!((moved - speed).abs() < 1e-3, "{x} {y} {buttons:#b}: moved {moved} m");
+            assert_eq!((s, c), (sprinting, crouched), "{x} {y} {buttons:#b}");
+        }
+    }
+
+    #[test]
+    fn sprinting_holds_fire_until_it_stops() {
+        let mut w = duel(10.0);
+        arm(&mut w, 0, Weapon::Rifle);
+        for seq in 1..=10 {
+            w.push_input(0, Input { seq, move_y: 1.0, buttons: BTN_SPRINT | BTN_FIRE, ..Default::default() });
+            w.step();
+        }
+        assert!(w.drain_events().is_empty());
+        // Still holding fire: the rifle goes off as soon as the sprint ends.
+        w.push_input(0, Input { seq: 11, move_y: 1.0, buttons: BTN_FIRE, ..Default::default() });
+        w.step();
+        assert!(matches!(w.drain_events()[..], [GameEvent::Shot { hit: Some(1), .. }]));
+    }
+
+    #[test]
+    fn crouching_lowers_the_eye_head_and_body() {
+        let crouched = |w: &mut World, id: u8| {
+            let yaw = w.player(id).unwrap().yaw;
+            w.push_input(id, Input { seq: 1, yaw, buttons: BTN_CROUCH, ..Default::default() });
+        };
+        // A level shot from standing eye height goes over a crouched head.
+        let mut w = duel(10.0);
+        crouched(&mut w, 1);
+        w.step();
+        let GameEvent::Shot { hit, .. } = fire_at_height(&mut w, 1, 10.0, EYE_HEIGHT) else { unreachable!() };
+        assert_eq!(hit, None);
+        // The head is at the crouched eye, on top of a body box half as tall.
+        for (y, head) in [(EYE_HEIGHT - CROUCH_DROP, true), (BODY_HEIGHT - CROUCH_DROP - 0.1, false)] {
+            let mut w = duel(10.0);
+            crouched(&mut w, 1);
+            w.step();
+            let GameEvent::Shot { hit, headshot, .. } = fire_at_height(&mut w, 1, 10.0, y) else { unreachable!() };
+            assert_eq!((hit, headshot), (Some(1), head), "at {y} m");
+        }
+        // Crouched shooters shoot from lower down.
+        let mut w = duel(10.0);
+        crouched(&mut w, 0);
+        w.push_input(0, Input { seq: 2, buttons: BTN_CROUCH | BTN_FIRE, ..Default::default() });
+        w.step();
+        w.step();
+        let events = w.drain_events();
+        let Some(GameEvent::Shot { origin, hit, .. }) = events.first() else { panic!("{events:?}") };
+        assert_eq!((origin[1], *hit), (EYE_HEIGHT - CROUCH_DROP, Some(1)));
+    }
+
+    #[test]
+    fn sprinting_leans_the_head_and_chest_forward() {
+        // Player 1, 10 m ahead, sprints side-on toward -X, so their head is
+        // ahead of where it would be standing.
+        let sprinter = || {
+            let mut w = duel(10.0);
+            arm(&mut w, 0, Weapon::Rifle);
+            let yaw = std::f32::consts::FRAC_PI_2;
+            w.push_input(1, Input { seq: 1, yaw, move_y: 1.0, buttons: BTN_SPRINT, ..Default::default() });
+            w.step();
+            w.drain_events();
+            w
+        };
+        let head = head_centre(sprinter().player(1).unwrap().pos, std::f32::consts::FRAC_PI_2, true, false);
+        let shoot = |at: Vec3| {
+            let mut w = sprinter();
+            let d = sub(at, [0.0, EYE_HEIGHT, 0.0]);
+            let (yaw, pitch) = ((-d[0]).atan2(-d[2]), d[1].atan2(d[0].hypot(d[2])));
+            w.push_input(0, Input { seq: 1, yaw, pitch, buttons: BTN_FIRE, ..Default::default() });
+            w.step();
+            w.drain_events().into_iter().find_map(|e| match e {
+                GameEvent::Shot { hit, headshot, .. } => Some((hit, headshot)),
+                _ => None,
+            })
+        };
+        let standing_head = add(sprinter().player(1).unwrap().pos, [0.0, EYE_HEIGHT, 0.0]);
+        assert!(head[0] < standing_head[0] - 0.3 && head[1] < standing_head[1], "{head:?}");
+        assert_eq!(shoot(head), Some((Some(1), true)));
+        assert_eq!(shoot(standing_head), Some((None, false)));
+        // The top of the chest leans out over the front of the legs.
+        let p = sprinter().player(1).unwrap().pos;
+        assert_eq!(shoot(add(p, [-BODY_HALF_DEPTH - 0.1, BODY_HEIGHT - 0.1, 0.0])), Some((Some(1), false)));
+        assert_eq!(shoot(add(p, [-BODY_HALF_DEPTH - 0.1, 0.3, 0.0])), Some((None, false)));
+    }
+
     #[test]
     fn hitscan_misses_to_the_side_and_stops_at_floor() {
         let mut w = duel(10.0);
@@ -1722,11 +1917,11 @@ spawn 0 0 4 0
         w.add_player(0, "a".into());
         let mut seq = 0;
         // 12 m: up the ramp and onto the platform.
-        walk_grounded(&mut w, &mut seq, 72, 0.0);
+        walk_grounded(&mut w, &mut seq, 60, 0.0);
         assert_eq!(pos(&w)[1], 2.0);
         assert!((pos(&w)[2] + 8.0).abs() < 1e-3, "{:?}", pos(&w));
         // And back down to the floor.
-        walk_grounded(&mut w, &mut seq, 72, std::f32::consts::PI);
+        walk_grounded(&mut w, &mut seq, 60, std::f32::consts::PI);
         assert_eq!(pos(&w)[1], 0.0);
     }
 
@@ -1735,7 +1930,7 @@ spawn 0 0 4 0
         let mut w = map_world(SLOPES_MAP);
         w.add_player(0, "a".into());
         let mut seq = 0;
-        walk_grounded(&mut w, &mut seq, 36, 0.0);
+        walk_grounded(&mut w, &mut seq, 30, 0.0);
         let on_ramp = pos(&w);
         assert!(on_ramp[1] > 0.5 && on_ramp[1] < 1.5, "{on_ramp:?}");
         for _ in 0..30 {
@@ -1765,9 +1960,9 @@ spawn 0 0 4 0
         w.add_player(0, "a".into());
         place(&mut w, 0, [-10.0, 0.0, 4.0]);
         let mut seq = 0;
-        walk_grounded(&mut w, &mut seq, 42, 0.0);
+        walk_grounded(&mut w, &mut seq, 35, 0.0);
         assert_eq!(pos(&w)[1], 0.75);
-        walk_grounded(&mut w, &mut seq, 42, std::f32::consts::PI);
+        walk_grounded(&mut w, &mut seq, 35, std::f32::consts::PI);
         assert_eq!(pos(&w)[1], 0.0);
     }
 
@@ -1788,10 +1983,10 @@ spawn 0 0 0 0
         let mut seq = 0;
         walk(&mut w, &mut seq, 60, 0);
         // Walking straight at it, the player meets the wall after 4.08 m
-        // (24.5 ticks), then slides off to the right along it at half speed:
-        // 35.5 ticks * 1/12 m * cos 30 degrees = 2.56 m on X.
+        // (20.4 ticks), then slides off to the right along it at half speed:
+        // 39.6 ticks * 1/10 m * cos 30 degrees = 3.43 m on X.
         let p = pos(&w);
-        assert!((p[0] - 2.56).abs() < 0.01, "{p:?}");
+        assert!((p[0] - 3.43).abs() < 0.01, "{p:?}");
         // The wall's face is 0.25 m out from its centre along (0.5, 0, 0.866)
         // and the player reaches 0.4 * (0.5 + 0.866) toward it.
         let gap = 0.5 * p[0] + 0.866 * (p[2] + 5.0) - 0.25 - 0.4 * (0.5 + 0.866);
@@ -2036,7 +2231,7 @@ spawn 0 0 0 0
 ";
 
     /// Steps once with the target still (tick 1), then strafes the target
-    /// along +X for `ticks` ticks, 1/6 m per tick. Returns the next input seq
+    /// along +X for `ticks` ticks, 1/5 m per tick. Returns the next input seq
     /// for the shooter.
     fn strafe(w: &mut World, ticks: u32) -> u32 {
         w.add_player(0, "shooter".into());
@@ -2063,7 +2258,7 @@ spawn 0 0 0 0
     fn lag_compensation_hits_where_the_target_was_seen() {
         let mut w = map_world(LANE_MAP);
         let seq = strafe(&mut w, 6);
-        assert!((w.player(1).unwrap().pos[0] - 1.0).abs() < 1e-4);
+        assert!((w.player(1).unwrap().pos[0] - 1.2).abs() < 1e-4);
         // At tick 1 the target was still on the shooter's line.
         assert_eq!(fire_seen(&mut w, seq, 1, 0), Some(1));
         assert_eq!(w.player(1).unwrap().health, MAX_HEALTH.saturating_sub(Weapon::Pistol.stats().headshot_damage as u8));
@@ -2081,8 +2276,8 @@ spawn 0 0 0 0
         let mut w = map_world(LANE_MAP);
         let seq = strafe(&mut w, 6);
         // A level shot from eye height goes at the head, HEAD_RADIUS (0.2 m)
-        // wide. At tick 2.5 the target was 0.25 m along the strafe, so the
-        // shot misses; at tick 1.5 (0.083 m) it hits.
+        // wide. At tick 2.5 the target was 0.3 m along the strafe, so the
+        // shot misses; at tick 1.5 (0.1 m) it hits.
         assert_eq!(fire_seen(&mut w, seq, 2, 128), None);
         let mut w = map_world(LANE_MAP);
         let seq = strafe(&mut w, 6);

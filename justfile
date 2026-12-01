@@ -99,7 +99,7 @@ e2e:
 
     {{bot}} --server 127.0.0.1:7798 --name target --victim &
     victim=$!
-    sleep 1.5
+    sleep 1
     {{bot}} --server 127.0.0.1:7798 --name shooter --shoot --round-end
     wait $victim
 
@@ -121,14 +121,14 @@ e2e:
     # Without rewinding, most miss. The rifle takes five hits to kill.
     {{bot}} --server 127.0.0.1:7795 --name strafer --victim --strafe &
     victim=$!
-    sleep 1.5
+    sleep 1
     {{bot}} --server 127.0.0.1:7795 --name tracker --pickup rifle --shoot --trail 0.2 --accuracy 100
     wait $victim
 
     # Headshots: a pistol one kills, and every hit reports as one.
     {{bot}} --server 127.0.0.1:7795 --name target2 --victim &
     victim=$!
-    sleep 1.5
+    sleep 1
     {{bot}} --server 127.0.0.1:7795 --name headhunter --shoot --headshots
     wait $victim
 
@@ -136,7 +136,7 @@ e2e:
     # five 20-damage body hits, two a second.
     {{bot}} --server 127.0.0.1:7795 --name target3 --victim &
     victim=$!
-    sleep 1.5
+    sleep 1
     {{bot}} --server 127.0.0.1:7795 --name rifleman --pickup rifle --shoot
     wait $victim
 
@@ -144,7 +144,7 @@ e2e:
     # player standing still. A direct hit kills.
     {{bot}} --server 127.0.0.1:7795 --name target4 --victim &
     victim=$!
-    sleep 1.5
+    sleep 1
     {{bot}} --server 127.0.0.1:7795 --name rocketeer --pickup rocket --shoot
     wait $victim
 
@@ -153,14 +153,14 @@ e2e:
     # prediction exact on foot.
     {{bot}} --server 127.0.0.1:7793 --name pedestrian --victim &
     victim=$!
-    sleep 1.5
+    sleep 1
     {{bot}} --server 127.0.0.1:7793 --name driver --drive
     wait $victim
 
     # Shots from outside wreck a car, and it blows up with its rider inside.
     {{bot}} --server 127.0.0.1:7792 --name gunner --shoot-vehicle &
     gunner=$!
-    sleep 1.5
+    sleep 1
     {{bot}} --server 127.0.0.1:7792 --name rider --ride
     wait $gunner
 

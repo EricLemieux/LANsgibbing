@@ -20,6 +20,9 @@ class State:
 	var cooldowns: Array[int] = [0, 0]
 	## Buttons held on the previous input, to tell presses from holds.
 	var prev_buttons := 0
+	## As the last input left them (see stance()).
+	var sprinting := false
+	var crouched := false
 	## The vehicle they're in, or -1 on foot.
 	var vehicle := -1
 
@@ -32,6 +35,8 @@ class State:
 		s.active_slot = active_slot
 		s.cooldowns = cooldowns.duplicate()
 		s.prev_buttons = prev_buttons
+		s.sprinting = sprinting
+		s.crouched = crouched
 		s.vehicle = vehicle
 		return s
 
@@ -46,8 +51,12 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 		s.cooldowns[i] = maxi(s.cooldowns[i] - 1, 0)
 	var pressed := buttons & ~s.prev_buttons
 	s.prev_buttons = buttons
+	var on_foot := s.alive and s.vehicle < 0
+	var now := stance(buttons, move.y) if on_foot else [false, false]
+	s.sprinting = now[0]
+	s.crouched = now[1]
 	# Inside a vehicle nobody walks or shoots.
-	if not s.alive or s.vehicle >= 0:
+	if not on_foot:
 		return P.WEAPON_NONE
 	# Standing on something, or just bumped a ceiling, after the last input.
 	var resting := s.vel_y == 0.0
@@ -55,7 +64,12 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 		move = move.normalized()
 	var sn := sin(yaw)
 	var cs := cos(yaw)
-	var stride := P.MOVE_SPEED * DT
+	var speed := P.MOVE_SPEED
+	if s.sprinting:
+		speed = P.SPRINT_SPEED
+	elif s.crouched:
+		speed = P.CROUCH_SPEED
+	var stride := speed * DT
 	# right = (cos, 0, -sin), forward = (-sin, 0, -cos)
 	s.pos = map.walk_axis(s.pos, 0, (cs * move.x - sn * move.y) * stride, resting)
 	s.pos = map.walk_axis(s.pos, 2, (-sn * move.x - cs * move.y) * stride, resting)
@@ -84,7 +98,8 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 	if pressed & P.BTN_SWAP and s.weapons[other] != P.WEAPON_NONE:
 		s.active_slot = other
 	var weapon := s.weapon()
-	if weapon == P.WEAPON_NONE:
+	# Sprinting, the gun is put away.
+	if weapon == P.WEAPON_NONE or s.sprinting:
 		return P.WEAPON_NONE
 	var stats: Dictionary = P.WEAPONS[weapon]
 	var trigger := buttons if stats.automatic else pressed
@@ -92,6 +107,19 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 		s.cooldowns[s.active_slot] = stats.fire_interval
 		return weapon
 	return P.WEAPON_NONE
+
+
+## [sprinting, crouched] for an input with `buttons` held, moving `move_y`
+## forward, on foot. Crouching wins over sprinting, and only running
+## forward is sprinting.
+static func stance(buttons: int, move_y: float) -> Array:
+	var crouched := buttons & P.BTN_CROUCH != 0
+	return [buttons & P.BTN_SPRINT != 0 and not crouched and move_y > 0.0, crouched]
+
+
+## How far above their feet a player's eye is.
+static func eye_height(crouched: bool) -> float:
+	return P.EYE_HEIGHT - P.CROUCH_DROP if crouched else P.EYE_HEIGHT
 
 
 ## Unit view vector. yaw 0 / pitch 0 looks down -Z; positive pitch looks up.

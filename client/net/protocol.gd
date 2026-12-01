@@ -5,7 +5,10 @@ const PROTOCOL_VERSION := 0
 const TICK_RATE := 30
 const MAX_PLAYERS := 16
 const MAX_NAME_BYTES := 16
-const MOVE_SPEED := 5.0
+const MOVE_SPEED := 6.0
+## Sprinting (held, moving forward, not crouched) and crouched speeds.
+const SPRINT_SPEED := 9.0
+const CROUCH_SPEED := 3.0
 const MAX_PITCH := 1.55
 const GRAVITY := 20.0
 const JUMP_SPEED := 7.0
@@ -20,6 +23,12 @@ const BODY_HEIGHT := 1.4
 const BODY_HALF_WIDTH := 0.3
 const BODY_HALF_DEPTH := 0.2
 const HEAD_RADIUS := 0.2
+## Crouched, the eye, the head and the top of the body box are this much
+## lower. The movement collision box doesn't change.
+const CROUCH_DROP := 0.7
+## Sprinting, the head and the body box above CROUCH_DROP lean forward this
+## far (radians) about a level line through the body at that height.
+const SPRINT_LEAN := 0.35
 const MAX_HEALTH := 100
 const WEAPON_RANGE := 100.0
 const PICKUP_RADIUS := 1.5
@@ -52,9 +61,13 @@ const BTN_FIRE := 1 << 1
 ## Picks up a weapon, or gets into or out of a vehicle.
 const BTN_INTERACT := 1 << 2
 const BTN_SWAP := 1 << 3
+const BTN_SPRINT := 1 << 4
+const BTN_CROUCH := 1 << 5
 const FLAG_ALIVE := 1 << 0
 ## The player has their second weapon slot in hand.
 const FLAG_SECOND_SLOT := 1 << 1
+const FLAG_SPRINTING := 1 << 2
+const FLAG_CROUCHED := 1 << 3
 const NO_PLAYER := 0xff
 const NO_VEHICLE := 0xff
 const PHASE_PLAYING := 1
@@ -378,6 +391,8 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				var flags := b.get_u8()
 				e.alive = flags & FLAG_ALIVE != 0
 				e.active_slot = 1 if flags & FLAG_SECOND_SLOT else 0
+				e.sprinting = flags & FLAG_SPRINTING != 0
+				e.crouched = flags & FLAG_CROUCHED != 0
 				e.weapons = [b.get_u8(), b.get_u8()]
 				e.cooldowns = [b.get_u8(), b.get_u8()]
 				for w in e.weapons:

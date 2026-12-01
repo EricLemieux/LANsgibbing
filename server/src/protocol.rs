@@ -4,7 +4,10 @@ pub const PROTOCOL_VERSION: u16 = 0;
 pub const TICK_RATE: u16 = 30;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_BYTES: usize = 16;
-pub const MOVE_SPEED: f32 = 5.0;
+pub const MOVE_SPEED: f32 = 6.0;
+/// Sprinting (held, moving forward, not crouched) and crouched speeds.
+pub const SPRINT_SPEED: f32 = 9.0;
+pub const CROUCH_SPEED: f32 = 3.0;
 pub const HELLO_TIMEOUT_MS: u64 = 5000;
 pub const MAX_PITCH: f32 = 1.55;
 pub const GRAVITY: f32 = 20.0;
@@ -26,6 +29,12 @@ pub const BODY_HEIGHT: f32 = 1.4;
 pub const BODY_HALF_WIDTH: f32 = 0.3;
 pub const BODY_HALF_DEPTH: f32 = 0.2;
 pub const HEAD_RADIUS: f32 = 0.2;
+/// Crouched, the eye, the head and the top of the body box are this much
+/// lower. The movement collision box doesn't change.
+pub const CROUCH_DROP: f32 = 0.7;
+/// Sprinting, the head and the body box above CROUCH_DROP lean forward this
+/// far (radians) about a level line through the body at that height.
+pub const SPRINT_LEAN: f32 = 0.35;
 pub const MAX_HEALTH: u8 = 100;
 /// Every weapon's shots stop here.
 pub const WEAPON_RANGE: f32 = 100.0;
@@ -68,10 +77,14 @@ pub const BTN_FIRE: u8 = 1 << 1;
 /// Picks up a weapon, or gets into or out of a vehicle.
 pub const BTN_INTERACT: u8 = 1 << 2;
 pub const BTN_SWAP: u8 = 1 << 3;
+pub const BTN_SPRINT: u8 = 1 << 4;
+pub const BTN_CROUCH: u8 = 1 << 5;
 
 pub const FLAG_ALIVE: u8 = 1 << 0;
 /// The player has their second weapon slot in hand.
 pub const FLAG_SECOND_SLOT: u8 = 1 << 1;
+pub const FLAG_SPRINTING: u8 = 1 << 2;
+pub const FLAG_CROUCHED: u8 = 1 << 3;
 const NO_PLAYER: u8 = 0xff;
 const NO_WEAPON: u8 = 0;
 const NO_VEHICLE: u8 = 0xff;
@@ -325,6 +338,9 @@ pub struct EntityState {
     pub pitch: f32,
     pub health: u8,
     pub alive: bool,
+    /// As their last simulated input left them.
+    pub sprinting: bool,
+    pub crouched: bool,
     /// What's in the player's two weapon slots, and which one is in hand.
     pub weapons: [Option<Weapon>; 2],
     pub active_slot: u8,
@@ -674,6 +690,8 @@ impl ServerMsg {
                         pitch,
                         health,
                         alive: flags & FLAG_ALIVE != 0,
+                        sprinting: flags & FLAG_SPRINTING != 0,
+                        crouched: flags & FLAG_CROUCHED != 0,
                         weapons: [r.weapon()?, r.weapon()?],
                         active_slot: (flags & FLAG_SECOND_SLOT != 0) as u8,
                         cooldowns: [r.u8()?, r.u8()?],
@@ -818,8 +836,11 @@ impl ServerMsg {
                     w.f32(e.yaw);
                     w.f32(e.pitch);
                     w.u8(e.health);
-                    let second = if e.active_slot == 1 { FLAG_SECOND_SLOT } else { 0 };
-                    w.u8(if e.alive { FLAG_ALIVE } else { 0 } | second);
+                    let flag = |on: bool, f: u8| if on { f } else { 0 };
+                    w.u8(flag(e.alive, FLAG_ALIVE)
+                        | flag(e.active_slot == 1, FLAG_SECOND_SLOT)
+                        | flag(e.sprinting, FLAG_SPRINTING)
+                        | flag(e.crouched, FLAG_CROUCHED));
                     e.weapons.iter().for_each(|&v| w.weapon(v));
                     e.cooldowns.iter().for_each(|&c| w.u8(c));
                     w.u8(e.vehicle.unwrap_or(NO_VEHICLE));
@@ -941,6 +962,8 @@ mod tests {
                         pitch: 0.2,
                         health: 75,
                         alive: true,
+                        sprinting: true,
+                        crouched: false,
                         weapons: [Some(Weapon::Pistol), Some(Weapon::Sniper)],
                         active_slot: 1,
                         cooldowns: [0, 42],
@@ -955,6 +978,8 @@ mod tests {
                         pitch: 0.0,
                         health: 0,
                         alive: false,
+                        sprinting: false,
+                        crouched: true,
                         weapons: [None; 2],
                         active_slot: 0,
                         cooldowns: [0; 2],

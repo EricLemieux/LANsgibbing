@@ -9,7 +9,9 @@ extends Node
 ## driver fakes one of each event the client draws (a shot into a wall and one
 ## into a player, a rocket, a burning car, a kill, an intermission, a map
 ## change) by emitting Net's own signals, so it uses no names inside the
-## client. The bots supply real ones. Then it drops the connection, joins
+## client. The bots supply real ones. AI bots never sprint or crouch, so it
+## also marks some of them as doing so in each snapshot, before the game
+## sees it (this node is ready, and connects, before the main scene). Then it drops the connection, joins
 ## again, and plays on. It prints PASS and exits 0, or FAIL and exits 1 if
 ## a step never happens. Godot only logs script errors and carries on, so
 ## `just e2e` also fails if the output has any.
@@ -36,6 +38,8 @@ func _on_snapshot(tick: int, _seq: int, entities: Array, vehicles: Array) -> voi
 	for e in entities:
 		if e.player_id != Net.player_id:
 			_others.append(e.player_id)
+			e.sprinting = e.player_id % 3 == 1
+			e.crouched = e.player_id % 3 == 2
 	_vehicles = vehicles
 
 

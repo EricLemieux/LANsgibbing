@@ -47,9 +47,9 @@ func advance(delta: float) -> void:
 	render_tick = minf(render_tick + delta * P.TICK_RATE, _snaps[-1].tick)
 
 
-## Returns {pos, yaw, pitch, alive, health, weapon, vehicle} for a player
-## at `render_tick`, or an empty Dictionary if no buffered snapshot has them.
-## `weapon` is the one in hand.
+## Returns {pos, yaw, pitch, alive, health, weapon, vehicle, sprinting,
+## crouched} for a player at `render_tick`, or an empty Dictionary if no
+## buffered snapshot has them. `weapon` is the one in hand.
 func sample(player_id: int) -> Dictionary:
 	var around := _around("players", player_id)
 	if around.size() < 4:
@@ -65,6 +65,8 @@ func sample(player_id: int) -> Dictionary:
 		"health": before.health if t < 0.5 else after.health,
 		"weapon": before.weapon if t < 0.5 else after.weapon,
 		"vehicle": before.vehicle if t < 0.5 else after.vehicle,
+		"sprinting": before.sprinting if t < 0.5 else after.sprinting,
+		"crouched": before.crouched if t < 0.5 else after.crouched,
 	}
 
 

@@ -17,11 +17,11 @@ use super::nav::{flat_dist, Nav};
 use crate::map::{add, dot, len, scale, sub, Map, Vec3};
 use crate::protocol::{
     EntityState, Input, ServerMsg, VehicleState, Weapon, BODY_HALF_WIDTH, BTN_FIRE, BTN_INTERACT, BTN_JUMP, BTN_SWAP,
-    EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, PICKUP_RADIUS,
-    PLAYER_HEIGHT, ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH, WEAPON_RANGE,
+    CROUCH_DROP, EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED,
+    PICKUP_RADIUS, PLAYER_HEIGHT, ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH, WEAPON_RANGE,
 };
 use crate::rng::Rng;
-use crate::sim::{aim_dir, move_on_foot, touches_health_pack};
+use crate::sim::{aim_dir, head_centre, move_on_foot, touches_health_pack};
 use crate::vehicle;
 
 const DT: f32 = 1.0 / TICK_RATE as f32;
@@ -340,7 +340,7 @@ impl Brain {
         let mut buttons = if jump { BTN_JUMP } else { 0 };
         buttons |= self.handle_weapons(&me, &map, fighting.map(|pos| flat_dist(pos, me.pos)));
         // Shots leave from where this input puts our eye.
-        let next = move_on_foot(&map, me.pos, me.vel_y, 0.0, walk[0], -walk[1], jump).0;
+        let next = move_on_foot(&map, me.pos, me.vel_y, 0.0, walk[0], -walk[1], buttons).0;
         let eye = add(next, [0.0, EYE_HEIGHT, 0.0]);
         match target {
             Some(t) => {
@@ -435,7 +435,7 @@ impl Brain {
         let (tick, fov, me_id) = (self.tick, self.skill.fov, self.id as usize);
         for (id, slot) in self.players.iter_mut().enumerate() {
             let Some(s) = slot.as_mut().filter(|_| id != me_id) else { continue };
-            let seen = s.now.alive && s.now.vehicle.is_none() && sees(map, eye, view, fov, s.now.pos);
+            let seen = s.now.alive && s.now.vehicle.is_none() && sees(map, eye, view, fov, marks(&s.now, s.now.pos));
             if seen {
                 s.in_view_since.get_or_insert(tick);
                 s.last_seen = Some((tick, s.now.pos));
@@ -491,6 +491,7 @@ impl Brain {
         let in_view = s.in_view_since.is_some();
         let pos = if in_view { s.now.pos } else { s.last_seen.map_or(s.now.pos, |(_, p)| p) };
         let (vel, grounded) = (s.vel, s.now.vel_y == 0.0);
+        let [head, chest] = marks(&s.now, pos);
         let weapon = me.weapons[me.active_slot as usize];
         let rocket = weapon.is_some_and(|w| w.stats().rocket);
         let dist = len(sub(add(pos, [0.0, 1.0, 0.0]), eye)).max(0.5);
@@ -501,10 +502,9 @@ impl Brain {
             let lead = self.skill.lead * (dist / ROCKET_SPEED + DT);
             let ahead = add(pos, scale(vel, lead));
             let feet = if self.skill.canny && grounded { 0.15 } else { 1.0 };
-            [([ahead[0], ahead[1].max(0.0) + feet, ahead[2]], 1.0), (add(ahead, [0.0, 1.0, 0.0]), 1.0)]
+            [([ahead[0], ahead[1].max(0.0) + feet, ahead[2]], 1.0), (add(chest, sub(ahead, pos)), 1.0)]
         } else {
-            let head = (add(pos, [0.0, PLAYER_HEIGHT - HEAD_RADIUS, 0.0]), HEAD_RADIUS);
-            let chest = (add(pos, [0.0, 1.0, 0.0]), BODY_HALF_WIDTH);
+            let (head, chest) = ((head, HEAD_RADIUS), (chest, BODY_HALF_WIDTH));
             if self.head { [head, chest] } else { [chest, head] }
         };
         // Whichever of the two isn't behind cover.
@@ -953,11 +953,19 @@ impl Brain {
     }
 }
 
-/// True if someone standing at `pos` is in view from `eye`: within `fov`
-/// of `view` or very close, with nothing in the way of their head or chest.
-fn sees(map: &Map, eye: Vec3, view: Vec3, fov: f32, pos: Vec3) -> bool {
-    [PLAYER_HEIGHT - HEAD_RADIUS, 1.0].into_iter().any(|h| {
-        let d = sub(add(pos, [0.0, h, 0.0]), eye);
+/// The middle of the head and of the chest of player `e` if they were at
+/// `pos`, standing, sprinting or crouched.
+fn marks(e: &EntityState, pos: Vec3) -> [Vec3; 2] {
+    let low = if e.crouched { CROUCH_DROP } else { 0.0 };
+    [head_centre(pos, e.yaw, e.sprinting, e.crouched), add(pos, [0.0, 1.0 - low, 0.0])]
+}
+
+/// True if someone whose head and chest are at `marks` is in view from
+/// `eye`: within `fov` of `view` or very close, with nothing in the way of
+/// either.
+fn sees(map: &Map, eye: Vec3, view: Vec3, fov: f32, marks: [Vec3; 2]) -> bool {
+    marks.into_iter().any(|m| {
+        let d = sub(m, eye);
         let dist = len(d);
         if dist < 1e-3 {
             return true;
@@ -977,7 +985,7 @@ fn clear_ahead(map: &Map, me: &EntityState, dir: [f32; 2]) -> bool {
     }
     let (mut pos, mut vel_y) = (me.pos, 0.0);
     for _ in 0..5 {
-        (pos, vel_y) = move_on_foot(map, pos, vel_y, 0.0, dir[0], -dir[1], false);
+        (pos, vel_y) = move_on_foot(map, pos, vel_y, 0.0, dir[0], -dir[1], 0);
     }
     vel_y == 0.0 && flat_dist(pos, me.pos) > 0.5
 }

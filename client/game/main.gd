@@ -37,6 +37,9 @@ const CameraRig := preload("res://game/camera_rig.gd")
 const MOUSE_SENSITIVITY := 0.0025
 ## Radians per second with the right stick all the way over.
 const STICK_LOOK_SPEED := 3.0
+## Crouching or standing, the camera moves to the new eye height at this
+## many metres per second. Shots leave from there at once.
+const CROUCH_EYE_SPEED := 5.0
 
 ## Where we aim. The camera adds recoil and shake on top only as drawn.
 var _yaw := 0.0
@@ -56,6 +59,14 @@ var _latest_entities: Array = []
 var _riding := -1
 ## Whether the last input came from a gamepad, for the interact prompt.
 var _using_pad := false
+## Holding a stick in is awkward, so on a gamepad clicking the left stick
+## sprints until we stop going forward, and clicking the right one crouches
+## until it's clicked again.
+var _pad_sprint := false
+var _pad_crouch := false
+## How high above our feet the camera is, easing between standing and
+## crouched.
+var _eye_height := P.EYE_HEIGHT
 var _last_tick := 0
 var _last_ack := 0
 var _has_snapshot := false
@@ -101,6 +112,11 @@ func _unhandled_input(event: InputEvent) -> void:
         var turn: Vector2 = event.relative * MOUSE_SENSITIVITY * _camera.look_scale()
         _yaw = wrapf(_yaw - turn.x, -PI, PI)
         _pitch = clampf(_pitch - turn.y, -P.MAX_PITCH, P.MAX_PITCH)
+    elif event is InputEventJoypadButton and event.is_action_pressed("sprint"):
+        _pad_sprint = true
+        _pad_crouch = false
+    elif event is InputEventJoypadButton and event.is_action_pressed("crouch"):
+        _pad_crouch = not _pad_crouch
     elif event.is_action_pressed("ui_cancel"):
         Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
     elif event is InputEventMouseButton and event.pressed and not captured:
@@ -124,6 +140,11 @@ func _physics_process(_delta: float) -> void:
             # and mouse wheel steps, which never stay pressed.
             if Input.is_action_pressed(action) or Input.is_action_just_pressed(action):
                 buttons |= Controls.BUTTONS[action]
+        _pad_sprint = _pad_sprint and move.y > 0.0
+        if _pad_sprint:
+            buttons |= P.BTN_SPRINT
+        if _pad_crouch:
+            buttons |= P.BTN_CROUCH
     # The server rewinds other players to the tick we're drawing them at, so
     # shots land where they looked like they did.
     var seq := Net.send_input(move, _yaw, _pitch, buttons, _interp.render_tick)
@@ -144,11 +165,13 @@ func _process(delta: float) -> void:
     _interp.advance(delta)
     var mine := _prediction.state
     var riding := _interp.sample_vehicle(mine.vehicle) if mine.vehicle >= 0 else {}
+    _eye_height = move_toward(_eye_height, Movement.eye_height(mine.crouched), CROUCH_EYE_SPEED * delta)
     if riding.is_empty():
-        _camera.first_person(_prediction.render_pos() + Vector3.UP * P.EYE_HEIGHT, _yaw, _pitch)
+        _camera.first_person(_prediction.render_pos() + Vector3.UP * _eye_height, _yaw, _pitch)
     else:
         _camera.chase(riding, _yaw, _pitch)
-    var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty()
+    # Sprinting puts the gun away.
+    var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty() and not mine.sprinting
     var zoomed := armed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("zoom")
     _camera.update(delta, mine.weapon() if armed else P.WEAPON_NONE, zoomed)
     _hud.show_crosshair(riding.is_empty())
@@ -163,9 +186,10 @@ func _process(delta: float) -> void:
         if not c.visible:
             continue
         Models.swing_legs(c, s.pos - c.position, delta)
+        Models.pose(c, s.sprinting, s.crouched, delta)
         c.position = s.pos
         c.rotation = Vector3(0.0, s.yaw, 0.0)
-        Models.show_gun(c.get_node("Gun"), s.weapon)
+        Models.show_gun(c.get_node("Upper/Gun"), P.WEAPON_NONE if s.sprinting else s.weapon)
     _update_vehicles()
     _rockets.update(_interp.render_tick)
 
@@ -289,6 +313,8 @@ func _on_disconnected() -> void:
     _vehicle_models.clear()
     _latest_entities.clear()
     _riding = -1
+    _pad_sprint = false
+    _pad_crouch = false
     _camera.reset()
     Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -307,7 +333,7 @@ func _on_spawned(id: int, _pos: Vector3, yaw: float) -> void:
 
 func _local_tracer(weapon: int) -> void:
     # The newest predicted position is where the server will fire from.
-    var eye := _prediction.state.pos + Vector3.UP * P.EYE_HEIGHT
+    var eye := _prediction.state.pos + Vector3.UP * Movement.eye_height(_prediction.state.crouched)
     var dir := Movement.aim_dir(_yaw, _pitch)
     var dist: float = Net.map.raycast(eye, dir, P.WEAPON_RANGE)
     var aim := Basis.from_euler(Vector3(_pitch, _yaw, 0.0))

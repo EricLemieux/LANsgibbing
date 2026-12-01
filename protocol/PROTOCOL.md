@@ -38,10 +38,14 @@ packet it can't decode.
 | `TICK_RATE` | 30 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
 | `MAX_NAME_BYTES` | 16 | |
-| `MOVE_SPEED` | 5.0 | m/s on the ground plane |
+| `MOVE_SPEED` | 6.0 | m/s on the ground plane |
+| `SPRINT_SPEED` | 9.0 | m/s sprinting |
+| `CROUCH_SPEED` | 3.0 | m/s crouched |
+| `CROUCH_DROP` | 0.7 | Crouched, the eye, the head and the top of the body hitbox are this much lower |
+| `SPRINT_LEAN` | 0.35 | Radians the head and upper body hitbox lean forward sprinting |
 | `GRAVITY` | 20.0 | m/s² |
 | `JUMP_SPEED` | 7.0 | m/s, about 1.2 m high |
-| `EYE_HEIGHT` | 1.6 | Shots start here above the player's position |
+| `EYE_HEIGHT` | 1.6 | Shots start here above the player's position (`CROUCH_DROP` lower crouched) |
 | `PLAYER_HALF_WIDTH` | 0.4 | Half the width of the movement collision box |
 | `PLAYER_HEIGHT` | 1.8 | Collision box height, and the top of the head |
 | `STEP_HEIGHT` | 0.3 | Players walk up steps and slopes this high per input, and down them without falling |
@@ -249,10 +253,14 @@ has X right and Y forward, normalized if its length is over 1.
 yaw, pitch = input (pitch clamped to ±MAX_PITCH)
 cooldown[slot] = max(cooldown[slot] - 1, 0), for both slots
 pressed = buttons held now that weren't on the previous simulated input
+on_foot = alive and not in a vehicle
+crouched = on_foot and crouch held
+sprinting = on_foot and sprint held and not crouched and move_y > 0
 if dead: stop
 if in a vehicle: interact = interact pressed; stop (see Vehicles)
+speed = SPRINT_SPEED if sprinting, CROUCH_SPEED if crouched, else MOVE_SPEED
 resting = (vel_y == 0)
-step = (right * move_x + forward * move_y) * MOVE_SPEED * dt
+step = (right * move_x + forward * move_y) * speed * dt
 walk(X, step.x), then walk(Z, step.z)
 clamp pos.x, pos.z so the collision box stays inside bounds
 jumped = jump held and on_ground
@@ -263,14 +271,18 @@ if pos.y <= 0: pos.y = 0, vel_y = 0
 else if resting, not jumped, and no box stopped it:
     if snap_down lands: pos = there, vel_y = 0
 if swap pressed and the other slot has a weapon: switch to it
-weapon = the one in hand; if there's none: stop
+weapon = the one in hand; if there's none or sprinting: stop
 if (automatic ? fire held : fire pressed) and cooldown[in hand] == 0:
     fire weapon, cooldown[in hand] = fire_interval
 interact = interact pressed (the server resolves it last; see Server tick)
 ```
 
 The previous input's buttons are remembered even while dead, so fire held
-through a respawn isn't a press. `vel_y` is exactly 0 only after an input that ended with the player
+through a respawn isn't a press. `crouched` and `sprinting` stay as an
+input leaves them until the next one. Crouching only lowers the eye and
+hitboxes: the movement collision box stays `PLAYER_HEIGHT` tall. Sprinting
+holds fire (clients put the gun away), and the gun is back on the first
+input that isn't sprinting. `vel_y` is exactly 0 only after an input that ended with the player
 standing on something or bumping a ceiling, after spawning, or after
 getting out of a vehicle, so `resting` needs no extra state.
 
@@ -291,7 +303,7 @@ getting out of a vehicle, so `resting` needs no extra state.
    damage and roadkills (see Vehicles).
 4. Trace every shot fired this tick, then apply damage. Two players who
    fire on the same tick can kill each other. A shot is a ray from
-   `pos + (0, EYE_HEIGHT, 0)` along
+   the eye, `pos + (0, EYE_HEIGHT, 0)` (`CROUCH_DROP` lower if crouched), along
    `(-sin yaw cos pitch, sin pitch, -cos yaw cos pitch)`. It stops at the
    nearest hitbox of a living player on foot other than the shooter, the
    nearest vehicle's box, the nearest map box (rotated ones too), the floor
@@ -330,6 +342,19 @@ A player is a box body with a ball head, both relative to `pos`:
   deep along their forward (`(-sin yaw, 0, -cos yaw)`). It turns with yaw.
 - Head: a sphere of `HEAD_RADIUS` centred at y = `PLAYER_HEIGHT - HEAD_RADIUS`,
   which is eye height, so a level shot at someone's eyes is a headshot.
+
+Crouched, the top of the body box and the head are `CROUCH_DROP` lower: the
+body runs from y = 0 to `BODY_HEIGHT - CROUCH_DROP`, and the head (still at
+eye height) sits on it. Clients draw that as the player without legs.
+
+Sprinting, the hips are at y = `CROUCH_DROP`, and the body splits there. The
+part below stays put. The part above, from the hips to `BODY_HEIGHT`, and
+the head lean forward `SPRINT_LEAN` about the line through the hips along
+the player's right: a point `u` above the hips moves to `u × cos` up and
+`u × sin` forward. The head's centre ends up
+`(EYE_HEIGHT - CROUCH_DROP) × sin SPRINT_LEAN` (about 0.31 m) ahead of
+where it would be standing. Nobody fires while sprinting, so the eye
+doesn't move.
 
 A ray hits whichever it enters first. Clients draw players with the same
 shapes, so what you see is what you can hit.
@@ -468,13 +493,13 @@ carries that time as `view_tick` plus `view_frac`/256: the interpolation
 render tick when the input was made. `view_tick` 0 means "now", with no
 rewind.
 
-The server records every player's position, yaw and alive flag at the end of
+The server records every player's position, yaw, sprint and crouch flags and alive flag at the end of
 each tick, for the last `MAX_REWIND_TICKS` ticks. Tracing a shot, it
 clamps the view time to `[tick - MAX_REWIND_TICKS, tick]` and places each
 other player there, interpolating linearly between the two recorded ticks
 around it (yaw the short way round), the same way the client does. If the player was alive in one of
 those ticks and dead in the other, or moved more than 3 m between them, it
-uses the nearer tick instead. A player hit this way must be alive and on
+uses the nearer tick instead. Sprinting and crouching come from the nearer tick too. A player hit this way must be alive and on
 foot both at the view time and now; players in vehicles are recorded as if
 dead. Vehicles are recorded and rewound the same way, rotation interpolated
 by slerp, and one destroyed in either tick uses the nearer tick (so it
@@ -553,7 +578,7 @@ going up by 1 each time. The server queues them per player and simulates one
 per server tick, so every input is simulated once. It keeps at most 4 queued
 and drops the oldest past that. Inputs with `seq` at or below the last one
 queued are dropped. `buttons`: bit 0 jump, bit 1 fire, bit 2 interact,
-bit 3 swap, all meaning "held this tick". While a player drives,
+bit 3 swap, bit 4 sprint, bit 5 crouch, all meaning "held this tick". While a player drives,
 `move_x` and `move_y` steer and accelerate (see Vehicles). A press is a bit that's set and wasn't
 on the previous input the server simulated, so a tap shorter than a tick
 must still be sent as one input with the bit set. `view_tick` and
@@ -587,7 +612,8 @@ after a frame hitch, stays well inside the allowance.
 | 0x12 | `BotSkill` | 1 | `u8 skill` (only to bots; see Bots) |
 | 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`) |
 
-Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand.
+Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand,
+bit 2 sprinting, bit 3 crouched (both as the last simulated input left them).
 `weapons` are the two slots' weapon IDs (0 = empty) and `cooldowns` each
 slot's inputs left before it can fire. A player's `vehicle` is the one
 they're in and `seat` their place in it (0 drives).

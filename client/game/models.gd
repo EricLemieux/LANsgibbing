@@ -23,14 +23,23 @@ const HEALTH_PACK_RED := Color(0.9, 0.05, 0.05)
 ## A health pack's plus is this deep. Its arms are as wide as the pack's box.
 const HEALTH_PACK_DEPTH := 0.12
 ## A player's legs: boxes this long, wide and deep, hanging from hips this
-## far either side of the middle. They fill the bottom of the body hitbox.
-const LEG_LENGTH := 0.7
+## far either side of the middle. They fill the bottom of the body hitbox,
+## the part crouching takes off.
+const LEG_LENGTH := P.CROUCH_DROP
 const LEG_SIZE := Vector3(0.2, LEG_LENGTH, 0.2)
 const HIP_OFFSET := 0.15
 ## Legs swing through one full step cycle (left then right) every STRIDE
-## metres walked, up to LEG_SWING radians either way at MOVE_SPEED.
+## metres walked, up to LEG_SWING radians either way at MOVE_SPEED and
+## further sprinting.
 const STRIDE := 1.8
 const LEG_SWING := 0.6
+## Sprinting, everything above the hips leans P.SPRINT_LEAN forward, as the
+## hitboxes do, and two stick arms, ARM_SIZE, trail SPRINT_ARMS radians back
+## from hanging straight down. The lean eases in and out at LEAN_EASE per
+## second; the hitboxes lean at once.
+const SPRINT_ARMS := 1.4
+const ARM_SIZE := Vector3(0.06, 0.6, 0.06)
+const LEAN_EASE := 8.0
 ## How fast the swing grows or settles, per second.
 const LEG_EASE := 10.0
 ## A map box with no colour of its own is a checker of this and a lighter
@@ -77,31 +86,56 @@ static func show_gun(grip: Node3D, weapon: int, centred := false) -> void:
 	mesh.material_override.albedo_color = look.colour
 
 
-## Colours a player(): the body in the player's colour, the head a bit
-## lighter and the legs a bit darker.
+## Colours a player(): the body and arms in the player's colour, the head a
+## bit lighter and the legs a bit darker.
 static func paint(model: Node3D, colour: Color) -> void:
-	model.get_node("Body").material_override.albedo_color = colour
-	model.get_node("Head").material_override.albedo_color = colour.lightened(0.35)
+	model.get_node("Upper/Body").material_override.albedo_color = colour
+	model.get_node("Upper/Head").material_override.albedo_color = colour.lightened(0.35)
+	for arm in ["LeftArm", "RightArm"]:
+		model.get_node("Upper/%s/Mesh" % arm).material_override.albedo_color = colour
 	for leg in ["LeftLeg", "RightLeg"]:
 		model.get_node(leg + "/Mesh").material_override.albedo_color = colour.darkened(0.35)
 
 
-## A player: a ball head ("Head") and a box body ("Body") on two legs
-## ("LeftLeg", "RightLeg"), together filling the server's hitboxes, with
-## eyes, a name tag ("Label") and a gun ("Gun") that are only drawn. The
-## legs are only drawn too: shots still hit the whole body box, and the legs
-## swing out of it as swing_legs() walks them. Unpainted until paint().
+## A player: a ball head ("Upper/Head") and a box body ("Upper/Body") on two
+## legs ("LeftLeg", "RightLeg"), together filling the server's hitboxes,
+## with eyes, a name tag ("Label"), a gun ("Upper/Gun") and arms for
+## sprinting that are only drawn. Everything above the hips hangs off
+## "Upper", which pose() leans and lowers. The legs are only drawn too:
+## shots still hit the whole body box, and the legs swing out of it as
+## swing_legs() walks them. Unpainted until paint().
 static func player() -> Node3D:
 	var root := Node3D.new()
+	var upper := Node3D.new()
+	upper.name = "Upper"
+	upper.position.y = LEG_LENGTH
+	root.add_child(upper)
 
 	var body := MeshInstance3D.new()
 	body.name = "Body"
 	var body_box := BoxMesh.new()
 	body_box.size = Vector3(P.BODY_HALF_WIDTH * 2, P.BODY_HEIGHT - LEG_LENGTH, P.BODY_HALF_DEPTH * 2)
 	body.mesh = body_box
-	body.position.y = (P.BODY_HEIGHT + LEG_LENGTH) / 2
+	body.position.y = (P.BODY_HEIGHT - LEG_LENGTH) / 2
 	body.material_override = StandardMaterial3D.new()
-	root.add_child(body)
+	upper.add_child(body)
+
+	# Each arm turns about its shoulder, at the top. Hidden until sprinting.
+	var arm_box := BoxMesh.new()
+	arm_box.size = ARM_SIZE
+	var sleeves := StandardMaterial3D.new()
+	for side in [["LeftArm", -1.0], ["RightArm", 1.0]]:
+		var shoulder := Node3D.new()
+		shoulder.name = side[0]
+		shoulder.position = Vector3(side[1] * (P.BODY_HALF_WIDTH + ARM_SIZE.x / 2), P.BODY_HEIGHT - LEG_LENGTH - 0.05, 0.0)
+		shoulder.visible = false
+		var arm := MeshInstance3D.new()
+		arm.name = "Mesh"
+		arm.mesh = arm_box
+		arm.material_override = sleeves
+		arm.position.y = -ARM_SIZE.y / 2
+		shoulder.add_child(arm)
+		upper.add_child(shoulder)
 
 	# Each leg turns about its hip, at the top.
 	var leg_box := BoxMesh.new()
@@ -127,9 +161,9 @@ static func player() -> Node3D:
 	ball.radius = P.HEAD_RADIUS
 	ball.height = P.HEAD_RADIUS * 2
 	head.mesh = ball
-	head.position.y = P.PLAYER_HEIGHT - P.HEAD_RADIUS
+	head.position.y = P.PLAYER_HEIGHT - P.HEAD_RADIUS - LEG_LENGTH
 	head.material_override = StandardMaterial3D.new()
-	root.add_child(head)
+	upper.add_child(head)
 
 	# White eyes so you can see which way remote players face (-Z). Drawn
 	# only, never hit.
@@ -143,7 +177,7 @@ static func player() -> Node3D:
 		eye.mesh = eye_ball
 		eye.material_override = eye_white
 		eye.position = head.position + Vector3(x, 0.08, -0.155)
-		root.add_child(eye)
+		upper.add_child(eye)
 
 	var label := Label3D.new()
 	label.name = "Label"
@@ -154,8 +188,8 @@ static func player() -> Node3D:
 	# In the right hand, pointing where they face.
 	var held := gun()
 	held.name = "Gun"
-	held.position = Vector3(P.BODY_HALF_WIDTH + 0.05, 1.15, -P.BODY_HALF_DEPTH)
-	root.add_child(held)
+	held.position = Vector3(P.BODY_HALF_WIDTH + 0.05, 1.15 - LEG_LENGTH, -P.BODY_HALF_DEPTH)
+	upper.add_child(held)
 	return root
 
 
@@ -168,12 +202,30 @@ static func swing_legs(model: Node3D, moved: Vector3, delta: float) -> void:
 		walked = 0.0
 	var stride: float = fmod(model.get_meta("stride") + walked / STRIDE * TAU, TAU)
 	var speed := walked / delta if delta > 0.0 else 0.0
-	var target := minf(speed / P.MOVE_SPEED, 1.0) * LEG_SWING
+	var target := minf(speed / P.MOVE_SPEED, P.SPRINT_SPEED / P.MOVE_SPEED) * LEG_SWING
 	var swing: float = lerpf(model.get_meta("swing"), target, minf(LEG_EASE * delta, 1.0))
 	model.set_meta("stride", stride)
 	model.set_meta("swing", swing)
 	model.get_node("LeftLeg").rotation.x = sin(stride) * swing
 	model.get_node("RightLeg").rotation.x = -sin(stride) * swing
+
+
+## Stands a player() as the server has them: crouched, the legs go and the
+## rest drops to the floor, the way the hitboxes do; sprinting, it leans
+## forward with its arms trailing behind, easing in over `delta` seconds.
+static func pose(model: Node3D, sprinting: bool, crouched: bool, delta: float) -> void:
+	var lean: float = move_toward(model.get_meta("lean", 0.0), 1.0 if sprinting else 0.0, LEAN_EASE * delta)
+	model.set_meta("lean", lean)
+	var upper: Node3D = model.get_node("Upper")
+	upper.position.y = LEG_LENGTH - (P.CROUCH_DROP if crouched else 0.0)
+	upper.rotation.x = -P.SPRINT_LEAN * lean
+	for leg in ["LeftLeg", "RightLeg"]:
+		model.get_node(leg).visible = not crouched
+	for arm in ["LeftArm", "RightArm"]:
+		var shoulder: Node3D = upper.get_node(arm)
+		shoulder.visible = lean > 0.0
+		shoulder.rotation.x = -SPRINT_ARMS * lean
+	model.get_node("Label").position.y = P.PLAYER_HEIGHT + 0.3 - (P.CROUCH_DROP if crouched else 0.0)
 
 
 ## A vehicle of `kind`: its boxes from P.VEHICLES, matching what shots
