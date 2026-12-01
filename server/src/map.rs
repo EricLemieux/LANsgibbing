@@ -876,7 +876,7 @@ health -5 0 -5
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nhealth 1 0\n", "health takes 3 numbers"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nhealth 5 -1 5\n", "health pack is outside"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nbox 0 0 0 2 2 2\nhealth 1 1 1\n", "health pack overlaps"),
-            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 2 0 2 0 tank\n", "unknown vehicle \"tank\""),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 2 0 2 0 boat\n", "unknown vehicle \"boat\""),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 2 0 2\n", "takes 4 numbers"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 5 0 1 0\n", "edge of the bounds"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 1 0 1 0\nbox 3 0 3 7 2 7\nvehicle 5 0 7.5 0 car\n", "vehicle spawner overlaps"),

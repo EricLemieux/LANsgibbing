@@ -12,7 +12,8 @@ signal player_joined(player_id: int, player_name: String, colour: int)
 ## saved for their name.
 signal player_colour(player_id: int, colour: int)
 signal player_left(player_id: int)
-## `vehicles` are the ones not destroyed: [{id, kind, pos, rot, health, colour}].
+## `vehicles` are the ones not destroyed: [{id, kind, pos, rot, health,
+## colour, aim}]. `aim` is the turret's yaw and pitch, Vector2.ZERO without one.
 signal snapshot_received(tick: int, last_input_seq: int, entities: Array, vehicles: Array)
 ## `hit` is the victim's player ID, or -1 for a miss. `vehicle` is the
 ## vehicle it hit instead, or -1.

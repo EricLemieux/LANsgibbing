@@ -326,16 +326,20 @@ getting out of a vehicle, so `resting` needs no extra state.
    can then match it exactly. A driver's input also sets their vehicle's
    controls.
 3. Step every vehicle, move everyone inside to its centre, and apply crash
-   damage and roadkills (see Vehicles).
+   damage and roadkills (see Vehicles). Then each vehicle with a gun whose
+   driver holds fire fires it, if it's ready (see Vehicles).
 4. Trace every shot fired this tick, then apply damage. Two players who
    fire on the same tick can kill each other. A shot is a ray from
    the eye, `pos + (0, EYE_HEIGHT, 0)` (`CROUCH_DROP` lower if crouched), along
-   `(-sin yaw cos pitch, sin pitch, -cos yaw cos pitch)`. It stops at the
+   `(-sin yaw cos pitch, sin pitch, -cos yaw cos pitch)`, or from a vehicle
+   gun's muzzle along the way it points. It stops at the
    nearest hitbox of a living player on foot other than the shooter, the
-   nearest vehicle's box, the nearest map box (rotated ones too), the floor
-   (y = 0), or `WEAPON_RANGE`. The shooter's eye is where they are now, but
-   other players and vehicles are rewound to the input's view time (see Lag
-   compensation). During intermission shots fire but do no damage.
+   nearest vehicle's box other than the one it was fired from, the nearest
+   map box (rotated ones too), the floor (y = 0), or `WEAPON_RANGE`. Where
+   it starts is where the shooter is now, but other players and vehicles
+   are rewound to the shooter's view time: their input's, or for a vehicle's
+   gun the driver's last (see Lag compensation). During intermission shots
+   fire but do no damage.
 
    Each player has two hitboxes (see Hitboxes). A hit does the weapon's
    head or body damage (see Weapons). A vehicle takes the weapon's body
@@ -388,14 +392,15 @@ shapes, so what you see is what you can hit.
 ## Rockets
 
 A rocket leaves the shooter's eye on the tick they fire, along their aim
-`dir` (as for a shot), and flies straight at `ROCKET_SPEED` with no
+`dir` (as for a shot), or a tank's muzzle along its barrel (see Vehicles),
+and flies straight at `ROCKET_SPEED` with no
 gravity. On tick `t` it's at
 `origin + dir × ROCKET_SPEED × (t - fired) / TICK_RATE`. Each tick after
 the one it was fired on, it moves on from where it was, and it blows up at
 the first thing on the way:
 
 - the hitbox of a living player on foot, other than whoever fired it
-- a vehicle's box
+- a vehicle's box, other than the vehicle it was fired from
 - a map box or the floor
 - the edge of the bounds, which are walls to rockets as to players
 
@@ -429,6 +434,13 @@ damage. Players inside vehicles are safe; their vehicle takes the damage.
 | ID | Name | Health | Boxes (centre; half size) | Wheels (centre at rest; radius) | Ride height |
 |---|---|---|---|---|---|
 | 1 | `car` | 500 | body (0, 0, 0; 1.0, 0.45, 2.1), cabin (0, 0.725, 0.2; 0.85, 0.275, 1.1) | (±0.85, -0.4, ±1.35); 0.35 | 0.75 |
+| 2 | `tank` | 1500 | hull (0, 0, 0; 1.6, 0.5, 3.0), turret (0, 0.8, 0.3; 1.0, 0.3, 1.0) | (±1.3, -0.55, z) for z in -2.2, -1.1, 0, 1.1, 2.2; 0.35 | 0.9 |
+| 3 | `plane` | 300 | fuselage (0, 0, 0; 0.6, 0.6, 3.5), wings (0, 0, -0.3; 5.0, 0.08, 0.9), tailplane (0, 0.2, 3.0; 1.8, 0.06, 0.45), fin (0, 1.0, 3.0; 0.06, 0.45, 0.45) | nose (0, -0.9, -2.5), main (±1.2, -0.9, 0.5); 0.3 | 1.2 |
+
+| Vehicle | Gun | Fires | Every | Muzzles | Turret |
+|---|---|---|---|---|---|
+| `tank` | `rocket` | rockets | 90 ticks (3 s) | (0, 0.2, -3.6) in the turret's frame | pivot (0, 0.8, 0.3), pitch -0.1 to 0.5 |
+| `plane` | `rifle` | hitscan shots | 6 ticks (5 a second) | (±2.5, 0, -1.3), one on each wing | none |
 
 A vehicle's boxes and wheels are in its own frame: origin at its centre of
 mass, X to its right, Y up, -Z forward. Its position on the wire is the
@@ -444,30 +456,66 @@ server starts and at the start of each round, whole, empty and in
 **Only the server simulates vehicles.** Clients don't predict them; they
 interpolate them from snapshots like other players (see Client prediction
 and interpolation). So none of this section is mirrored in GDScript except
-the shapes and `vehicle_distance`. Each tick the server steps each vehicle
-in 8 substeps:
+the shapes, the guns and `vehicle_distance`. Each tick the server steps
+each vehicle in 8 substeps. Every kind is a rigid body on wheels:
 
-- A car is a 1200 kg rigid body. Each wheel's suspension is a ray down the
-  car's -Y from a mount point (±0.85, -0.2, ±1.35), 0.7 m long (0.35 m of
-  spring plus the wheel's radius), against the map's boxes and the floor.
-  A spring (40000 N/m) and damper (3500 N·s/m) push along the car's up.
+- Each wheel's suspension is a ray down the vehicle's -Y from a mount
+  point, the spring's length plus the wheel's radius long, against the
+  map's boxes and the floor. A spring and damper push along the vehicle's
+  up.
 - A tyre on the ground holds against sliding: half its sideways slip each
   substep, and all of gravity's pull along the ground. Its pull is at most
-  0.9 times the weight on it.
-- All four wheels drive, 3000 N each at full throttle, fading to nothing at
-  25 m/s forward or 10 m/s in reverse. Throttle against the way the car is
-  rolling (faster than 0.5 m/s) brakes at up to 6000 N a wheel. With no
-  throttle it coasts to a stop (500 N a wheel). With nobody driving it
-  coasts too, until it's slower than 1 m/s, and then holds still.
-- The front wheels turn toward the steering at 3 rad/s, at most 0.6 rad,
-  halved at 12 m/s, so a fast car doesn't spin out on a tap.
-- Points spread over the surfaces of the car's boxes, at most 0.75 m apart,
+  its grip times the weight on it.
+- Throttle against the way it's rolling (faster than 0.5 m/s) brakes. With
+  no throttle it coasts to a stop. With nobody driving it coasts too, until
+  it's slower than 1 m/s, and then holds still.
+- Points spread over the surfaces of its boxes, at most 0.75 m apart,
   collide with the map's boxes, the floor and the bounds (as walls). An
   impulse stops each point going in, bouncing back 20% of hits faster than
-  2 m/s, with friction 0.5, and the car is pushed back out.
+  2 m/s, with friction 0.5, and the vehicle is pushed back out.
 
-So cars take jumps, land on their wheels or roll over, and stay on their
-roof or side until they're destroyed.
+So vehicles take jumps, land on their wheels or roll over, and stay on their
+roof or side until they're destroyed. The kinds differ like this:
+
+- A car is 1200 kg. Its mounts are at (±0.85, -0.2, ±1.35), with 0.35 m
+  springs (40000 N/m, 3500 N·s/m) and grip 0.9. All four wheels drive,
+  3000 N each at full throttle, fading to nothing at 25 m/s forward or
+  10 m/s in reverse; they brake at up to 6000 N a wheel and coast at 500 N.
+  The front wheels turn toward the steering at 3 rad/s, at most 0.6 rad,
+  halved at 12 m/s, so a fast car doesn't spin out on a tap.
+- A tank is 8000 kg on ten wheels, mounted 0.2 m above where they're drawn,
+  with 0.3 m springs (160000 N/m, 11000 N·s/m) and grip 1.0. Each drives at
+  3600 N, fading to nothing at 12 m/s forward or 6 m/s in reverse; they
+  brake at 8000 N and coast at 1600 N. Its tracks hold it against sliding
+  sideways by its centre's speed rather than each wheel's, and no wheel
+  steers: on the ground, steering turns it about its up at up to 1 rad/s
+  (positive steer clockwise from above), getting there at 4 rad/s² times
+  the fraction of its wheels on the ground. It turns on the spot. Its
+  turret points along the driver's aim (`aim_dir` of their yaw and pitch)
+  at once: yaw any way round, pitch clamped to the turret's.
+- A plane is 1500 kg on three wheels, mounted 0.3 m above where they're
+  drawn, with 0.4 m springs (100000 N/m, 8000 N·s/m) and grip 0.8. The
+  wheels only roll (150 N) and throttle back brakes them (5000 N a wheel);
+  with nobody flying it they brake. The nose wheel steers like a car's
+  front wheels, at most 0.5 rad, halved at 8 m/s. A propeller pulls along
+  its nose at 18000 N times the throttle, fading to nothing at 55 m/s, and
+  with no throttle in the air it pulls at half. Above 120 m the pull fades
+  to nothing at 140 m. Air drag is 0.00125 × speed² m/s² against its
+  velocity, four times that with throttle back in the air. Going forward
+  at 22 m/s or faster, the wings (in the air) hold it up against gravity
+  along its up, and take out 3 times per second the part of its velocity
+  across its nose, at most 80 m/s². Slower, both fade with the square of
+  the speed, so it stalls and sinks.
+- A plane turns its nose toward the pilot's aim: its heading about the
+  world's up and its climb about the level line through its wings, each at
+  3 rad/s per radian off, at most 1.2 rad/s. Steering rolls it at up to
+  2.5 rad/s; otherwise it banks into the turn, 0.8 rad per rad/s of
+  turning, at most 0.8 rad. Its spin closes 6 times per second of the gap
+  to all that at 22 m/s, less when slower. On the ground it can only lift
+  its nose, which is how it takes off. With nobody flying it, it holds its
+  heading, levels its wings and points 0.2 rad below level (0.05 within
+  6 m of the ground). While the point 60 m ahead of its nose is outside the
+  bounds, it turns for the middle of the map instead.
 
 Vehicles don't collide with players or with each other. A vehicle going at
 least `ROADKILL_SPEED` kills (cause roadkill) every living player on foot
@@ -479,7 +527,16 @@ victim. Slower vehicles pass through people.
 
 A vehicle that hits the map faster than 10 m/s, along the contact normal,
 takes 25 damage for every m/s over, blamed on the driver or the last
-driver. Shots do their weapon's body damage. A vehicle with no health left
+driver. Shots do their weapon's body damage.
+
+A tank's or plane's driver holding fire fires its gun (see the table)
+whenever it's ready: a shot or rocket from each muzzle, credited to the
+driver, and then not again for its interval in server ticks. A muzzle is
+in the turret's frame (turned by its yaw about the vehicle's Y through
+its pivot, then tipped by its pitch) if it has one, and fires along that
+frame's -Z, else in the vehicle's frame along its -Z. A plane's shots are
+the rifle's, and a tank's rockets the rocket launcher's. Neither can hit
+the vehicle that fired it, though a rocket's blast can. A vehicle with no health left
 blows up: everyone inside dies (cause explosion), credited to whoever did
 the damage that finished it, or with nobody to blame, to themselves. It's
 gone until `VEHICLE_RESPAWN_TICKS` later, when it's back at its spawner.
@@ -490,10 +547,12 @@ Interact (button bit 2) is how players get in and out:
 - A living player in a vehicle gets out. They land on the first spot that's
   inside the bounds and clear of map boxes: beside the vehicle's left
   (driver's) side, its right, behind it, in front, or on top. Its sides are
-  `half width + PLAYER_HALF_WIDTH + 0.3` from its centre along its level
-  right, its ends `half length + PLAYER_HALF_WIDTH + 0.3` along its level
-  forward, and their feet `ride height` below its centre (not below the
-  floor), or on top, `vel_y` 0. With nowhere clear they stay in.
+  `reach + PLAYER_HALF_WIDTH + 0.3` from its centre along its level right,
+  where `reach` is how far its boxes go to the side, so out past a plane's
+  wings; its ends likewise along its level forward. Their feet go
+  `ride height` below its centre (not below the floor), or on top,
+  `vel_y` 0. With nowhere clear they stay in. Out of a plane in the air,
+  they fall. Nobody takes damage from falling.
 - A player on foot picks up the nearest weapon in reach (see Weapons) or
   gets into the nearest vehicle within `VEHICLE_REACH`, whichever is
   nearer, the weapon on a tie. A weapon's distance is from the player's
@@ -505,11 +564,12 @@ There's no limit on how many fit. The first in drives; the rest are
 passengers, in seat order. When the driver gets out or dies, the next in
 takes the wheel. Whenever someone takes the wheel the vehicle turns their
 colour, and keeps it after they leave. Inside, a player's position is the
-vehicle's centre, `vel_y` 0; they can't walk, shoot, swap weapons or be shot,
-and their model isn't drawn. The driver's `move_x` steers (positive right)
-and `move_y` is the throttle (positive forward), each clamped to -1..1.
-The vehicle keeps the driver's last controls on ticks with no input from
-them.
+vehicle's centre, `vel_y` 0; they can't walk, swap weapons or be shot, nor
+shoot their own weapons, and their model isn't drawn. The driver's
+`move_x` steers (positive right) and `move_y` is the throttle (positive
+forward), each clamped to -1..1; where they look (`yaw`, `pitch`) aims a
+tank's turret and a plane's nose; and fire held fires its gun. The vehicle
+keeps the driver's last controls on ticks with no input from them.
 
 ## Lag compensation
 
@@ -605,7 +665,8 @@ per server tick, so every input is simulated once. It keeps at most 4 queued
 and drops the oldest past that. Inputs with `seq` at or below the last one
 queued are dropped. `buttons`: bit 0 jump, bit 1 fire, bit 2 interact,
 bit 3 swap, bit 4 sprint, bit 5 crouch, all meaning "held this tick". While a player drives,
-`move_x` and `move_y` steer and accelerate (see Vehicles). A press is a bit that's set and wasn't
+`move_x` and `move_y` steer and accelerate, `yaw` and `pitch` aim, and fire
+fires the vehicle's gun (see Vehicles). A press is a bit that's set and wasn't
 on the previous input the server simulated, so a tap shorter than a tick
 must still be sent as one input with the bit set. `view_tick` and
 `view_frac` are for lag compensation.
@@ -636,7 +697,7 @@ after a frame hitch, stays well inside the allowance.
 | 0x0F | `RocketFired` | 1 | `u16 rocket`, `u8 shooter`, `u32 tick`, `f32×3 origin`, `f32×3 dir` |
 | 0x11 | `RocketExploded` | 1 | `u16 rocket`, `f32×3 pos`, `u8 hit` (1 if the blast reached a player other than the shooter) |
 | 0x12 | `BotSkill` | 1 | `u8 skill` (only to bots; see Bots) |
-| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`) |
+| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`, `f32×2 aim`) |
 
 Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand,
 bit 2 sprinting, bit 3 crouched (both as the last simulated input left them).
@@ -645,7 +706,8 @@ slot's inputs left before it can fire. A player's `vehicle` is the one
 they're in and `seat` their place in it (0 drives).
 
 A snapshot lists every vehicle that isn't destroyed. A vehicle's `id` is its
-spawner's index in the map text. `VehicleDestroyed` goes to everyone on the
+spawner's index in the map text. `aim` is its turret's yaw (positive left)
+and pitch (positive up) in its own frame, both 0 for vehicles without one. `VehicleDestroyed` goes to everyone on the
 tick a vehicle blows up, before the `Killed` for anyone inside, so clients
 can draw the explosion where it was.
 

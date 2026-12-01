@@ -229,25 +229,46 @@ static func pose(model: Node3D, sprinting: bool, crouched: bool, delta: float) -
 
 
 ## A vehicle of `kind`: its boxes from P.VEHICLES, matching what shots
-## hit, with the body painted, the cabin glazed, and wheels and lights for
-## show. Its "paint" meta is the body's material, and "Label" is a tag for
-## who's inside.
+## hit, painted, with wheels, tracks, lights and glass for show. Its "paint"
+## meta is the paint's material, and "Label" is a tag for who's inside. A
+## tank's "Turret" turns about Y with its aim, and "Turret/Barrel" tips
+## with it. A plane's "Prop" spins about Z.
 static func vehicle(kind: int) -> Node3D:
 	var stats: Dictionary = P.VEHICLES[kind]
 	var root := Node3D.new()
-	var body_paint := StandardMaterial3D.new()
+	var paint := StandardMaterial3D.new()
+	match kind:
+		P.VEHICLE_TANK:
+			_tank(root, stats, paint)
+		P.VEHICLE_PLANE:
+			_plane(root, stats, paint)
+		_:
+			_car(root, stats, paint)
+	var top := 0.0
+	for b in stats.boxes:
+		top = maxf(top, b[0].y + b[1].y)
+	var label := Label3D.new()
+	label.name = "Label"
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.position.y = top + 0.5
+	root.add_child(label)
+	root.set_meta("paint", paint)
+	return root
+
+
+## A car: the body painted, the cabin glazed under a painted roof, lamps,
+## and tyres just outside the body.
+static func _car(root: Node3D, stats: Dictionary, paint: Material) -> void:
 	var glass := StandardMaterial3D.new()
 	glass.albedo_color = Color(0.12, 0.15, 0.2)
 	glass.roughness = 0.15
-	var rubber := StandardMaterial3D.new()
-	rubber.albedo_color = Color(0.07, 0.07, 0.07)
 	var body: Array = stats.boxes[0]
 	var cabin: Array = stats.boxes[1]
-	root.add_child(box(body[0], body[1] * 2, body_paint))
+	root.add_child(box(body[0], body[1] * 2, paint))
 	root.add_child(box(cabin[0], cabin[1] * 2, glass))
 	# A roof over the glass, in the paint.
 	var roof := Vector3(cabin[1].x * 2 + 0.04, 0.08, cabin[1].z * 2 + 0.04)
-	root.add_child(box(cabin[0] + Vector3.UP * cabin[1].y, roof, body_paint))
+	root.add_child(box(cabin[0] + Vector3.UP * cabin[1].y, roof, paint))
 	var lamp := StandardMaterial3D.new()
 	lamp.albedo_color = Color(1.0, 0.95, 0.75)
 	lamp.emission_enabled = true
@@ -261,26 +282,106 @@ static func vehicle(kind: int) -> Node3D:
 		root.add_child(box(Vector3(x, 0.1, front), Vector3(0.3, 0.14, 0.04), lamp))
 		root.add_child(box(Vector3(x, 0.1, back), Vector3(0.3, 0.12, 0.04), tail))
 	for w in stats.wheels:
-		var tyre := CylinderMesh.new()
-		tyre.top_radius = stats.wheel_radius
-		tyre.bottom_radius = stats.wheel_radius
-		tyre.height = TYRE_WIDTH
-		tyre.radial_segments = 10
-		tyre.rings = 1
-		var wheel := MeshInstance3D.new()
-		wheel.mesh = tyre
-		wheel.material_override = rubber
 		# Just outside the body's side, so the two don't cut through each other.
-		wheel.position = Vector3(signf(w.x) * (body[1].x + TYRE_GAP + TYRE_WIDTH / 2), w.y, w.z)
-		wheel.rotation.z = PI / 2
-		root.add_child(wheel)
-	var label := Label3D.new()
-	label.name = "Label"
-	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.position.y = cabin[0].y + cabin[1].y + 0.5
-	root.add_child(label)
-	root.set_meta("paint", body_paint)
-	return root
+		var at := Vector3(signf(w.x) * (body[1].x + TYRE_GAP + TYRE_WIDTH / 2), w.y, w.z)
+		root.add_child(_wheel(at, stats.wheel_radius, TYRE_WIDTH, _rubber()))
+
+
+## A tank: a painted hull over two tracks with road wheels on their
+## outsides, and a round turret (inside the square box shots hit) with a
+## barrel reaching out to the gun's muzzle.
+static func _tank(root: Node3D, stats: Dictionary, paint: Material) -> void:
+	var hull: Array = stats.boxes[0]
+	var half: Vector3 = hull[1]
+	const TRACK_WIDTH := 0.5
+	var rubber := _rubber()
+	var steel := StandardMaterial3D.new()
+	# Darker than the floor, so the barrel stands out against it.
+	steel.albedo_color = Color(0.15, 0.15, 0.16)
+	# The hull fills the box between the tracks and over them.
+	root.add_child(box(hull[0] + Vector3(0, 0.15, 0), Vector3(half.x * 2 - 2 * TRACK_WIDTH, half.y * 2 - 0.3, half.z * 2), paint))
+	root.add_child(box(hull[0] + Vector3(0, half.y - 0.1, 0), Vector3(half.x * 2, 0.2, half.z * 2), paint))
+	var ground: float = -stats.ride_height
+	for side in [-1.0, 1.0]:
+		var track_top := half.y - 0.2
+		var centre := Vector3(side * (half.x - TRACK_WIDTH / 2), (track_top + ground) / 2, 0)
+		root.add_child(box(centre, Vector3(TRACK_WIDTH, track_top - ground, half.z * 2), rubber))
+	for w in stats.wheels:
+		root.add_child(_wheel(Vector3(signf(w.x) * (half.x + 0.03), w.y, w.z), stats.wheel_radius - 0.05, 0.06, steel))
+	var gun: Dictionary = stats.gun
+	var turret := Node3D.new()
+	turret.name = "Turret"
+	turret.position = gun.turret.pivot
+	var top: Array = stats.boxes[1]
+	var dome := CylinderMesh.new()
+	dome.top_radius = top[1].x * 0.8
+	dome.bottom_radius = top[1].x
+	dome.height = top[1].y * 2
+	var dome_node := MeshInstance3D.new()
+	dome_node.mesh = dome
+	dome_node.material_override = paint
+	turret.add_child(dome_node)
+	var barrel := Node3D.new()
+	barrel.name = "Barrel"
+	turret.add_child(barrel)
+	var muzzle: Vector3 = gun.muzzles[0]
+	var breech: float = -top[1].z * 0.8
+	barrel.add_child(box(Vector3(0, muzzle.y, breech), Vector3(0.5, 0.35, 0.3), steel))
+	barrel.add_child(box(Vector3(0, muzzle.y, (breech + muzzle.z) / 2), Vector3(0.18, 0.18, breech - muzzle.z), steel))
+	root.add_child(turret)
+
+
+## A plane: a painted fuselage, wings, tailplane and fin, a glazed cockpit,
+## a two-bladed propeller on the nose, a gun on each wing, and three wheels
+## on struts.
+static func _plane(root: Node3D, stats: Dictionary, paint: Material) -> void:
+	for b in stats.boxes:
+		root.add_child(box(b[0], b[1] * 2, paint))
+	var body: Array = stats.boxes[0]
+	var half: Vector3 = body[1]
+	var glass := StandardMaterial3D.new()
+	glass.albedo_color = Color(0.12, 0.15, 0.2)
+	glass.roughness = 0.15
+	root.add_child(box(Vector3(0, half.y - 0.1, -0.6), Vector3(half.x * 1.5, 0.4, 1.4), glass))
+	var steel := StandardMaterial3D.new()
+	steel.albedo_color = Color(0.25, 0.25, 0.27)
+	var nose: float = body[0].z - half.z
+	var prop := Node3D.new()
+	prop.name = "Prop"
+	prop.position = Vector3(0, 0, nose - 0.05)
+	prop.add_child(box(Vector3.ZERO, Vector3(0.3, 0.3, 0.2), steel))
+	prop.add_child(box(Vector3.ZERO, Vector3(0.16, stats.ride_height * 2 - 0.3, 0.04), steel))
+	root.add_child(prop)
+	for m in stats.gun.muzzles:
+		root.add_child(box(m + Vector3(0, 0, 0.3), Vector3(0.08, 0.08, 0.6), steel))
+	var wing: Array = stats.boxes[1]
+	for w in stats.wheels:
+		# Up to the fuselage for the nose wheel, the wing for the others.
+		var top: float = (body[0].y - half.y) if w.x == 0.0 else (wing[0].y - wing[1].y)
+		root.add_child(box(Vector3(w.x, (top + w.y) / 2, w.z), Vector3(0.08, top - w.y, 0.08), steel))
+		root.add_child(_wheel(w, stats.wheel_radius, 0.2, _rubber()))
+
+
+## A wheel `width` wide at `at`, turning about X.
+static func _wheel(at: Vector3, radius: float, width: float, material: Material) -> MeshInstance3D:
+	var tyre := CylinderMesh.new()
+	tyre.top_radius = radius
+	tyre.bottom_radius = radius
+	tyre.height = width
+	tyre.radial_segments = 10
+	tyre.rings = 1
+	var wheel := MeshInstance3D.new()
+	wheel.mesh = tyre
+	wheel.material_override = material
+	wheel.position = at
+	wheel.rotation.z = PI / 2
+	return wheel
+
+
+static func _rubber() -> StandardMaterial3D:
+	var rubber := StandardMaterial3D.new()
+	rubber.albedo_color = Color(0.07, 0.07, 0.07)
+	return rubber
 
 
 ## A box `size` across, centred at `centre`.

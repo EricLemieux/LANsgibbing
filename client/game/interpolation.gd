@@ -70,7 +70,7 @@ func sample(player_id: int) -> Dictionary:
 	}
 
 
-## Returns {pos, rot, health, colour, kind, vel} for a vehicle at
+## Returns {pos, rot, health, colour, kind, vel, aim} for a vehicle at
 ## `render_tick`, or an empty Dictionary if no buffered snapshot has it.
 ## `vel` is its velocity between the snapshots around that time.
 func sample_vehicle(id: int) -> Dictionary:
@@ -91,6 +91,8 @@ func sample_vehicle(id: int) -> Dictionary:
 		"colour": before.colour if t < 0.5 else after.colour,
 		"kind": before.kind,
 		"vel": (after.pos - before.pos) / float(around[3]) * P.TICK_RATE,
+		# The turret turns the short way round.
+		"aim": Vector2(lerp_angle(before.aim.x, after.aim.x, t), lerpf(before.aim.y, after.aim.y, t)),
 	}
 
 

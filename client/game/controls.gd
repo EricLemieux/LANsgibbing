@@ -2,14 +2,18 @@ extends RefCounted
 ## The game's actions and what they're bound to.
 ##
 ## WASD and mouse, space jumps, click fires, holding right click zooms, E
-## picks up a weapon or gets into or out of a car (whichever is nearer), Q or
-## the mouse wheel swaps weapons, holding Shift sprints, holding Ctrl
-## crouches, Tab shows scores. In a car, W and S drive and reverse, A and D
-## steer, and the mouse looks around it. On a gamepad: sticks, right trigger
-## fires, left trigger zooms, A jumps, X interacts, Y swaps, clicking the
-## left stick sprints until you stop going forward, clicking the right stick
-## crouches or stands back up, Back shows scores; in a car the left stick steers, the right trigger drives
-## and the left trigger reverses.
+## picks up a weapon or gets into or out of a vehicle (whichever is nearer),
+## Q or the mouse wheel swaps weapons, holding Shift sprints, holding Ctrl
+## crouches, Tab shows scores. Driving, W and S drive and reverse (a
+## plane's S brakes, and with neither held in the air it cruises), A and D
+## steer (a tank turns on the spot, a plane rolls), and the mouse looks
+## around. A tank's turret and a plane's nose turn to where you look, and
+## click fires their gun. On a gamepad: sticks, right trigger fires, left
+## trigger zooms, A jumps, X interacts, Y swaps, clicking the left stick
+## sprints until you stop going forward, clicking the right stick crouches
+## or stands back up, Back shows scores; driving, the left stick steers, the
+## right trigger drives, the left trigger reverses and the right bumper
+## fires.
 
 const P := preload("res://net/protocol.gd")
 ## Held actions and the Input buttons they set.
@@ -33,6 +37,8 @@ static func setup() -> void:
 		"look_down": [_stick(JOY_AXIS_RIGHT_Y, 1.0)],
 		"jump": [_key(KEY_SPACE), _pad(JOY_BUTTON_A)],
 		"fire": [_mouse(MOUSE_BUTTON_LEFT), _stick(JOY_AXIS_TRIGGER_RIGHT, 1.0)],
+		# In a vehicle the right trigger drives, so its gun is on the bumper.
+		"vehicle_fire": [_mouse(MOUSE_BUTTON_LEFT), _pad(JOY_BUTTON_RIGHT_SHOULDER)],
 		"zoom": [_mouse(MOUSE_BUTTON_RIGHT), _stick(JOY_AXIS_TRIGGER_LEFT, 1.0)],
 		"interact": [_key(KEY_E), _pad(JOY_BUTTON_X)],
 		"accelerate": [_key(KEY_W), _stick(JOY_AXIS_TRIGGER_RIGHT, 1.0)],

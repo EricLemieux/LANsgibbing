@@ -60,7 +60,7 @@ e2e:
     srv=server/target/debug/lansgibbing-server
     cargo build -q --manifest-path server/Cargo.toml
     pids=()
-    trap 'kill "${pids[@]}" 2>/dev/null; rm -f "$big" "$db" "$db-wal" "$db-shm" "$kicklog" "$maplog" "$smokelog"' EXIT
+    trap 'kill "${pids[@]}" 2>/dev/null; rm -f "$big" "$lane" "$db" "$db-wal" "$db-shm" "$kicklog" "$maplog" "$smokelog"' EXIT
     # A ~50 KB map, so MapData reaches Godot in several ENet fragments. Every
     # tenth box has a colour.
     big=$(mktemp --suffix .map)
@@ -75,14 +75,20 @@ e2e:
             echo "box $x 0 $z $x.5 1.25 $z.5$( ((i % 10 == 0)) && echo ' colour 3366cc')"
         done
     } > "$big"
+    # A long empty room with a car, for the driving bots. The first player in
+    # spawns at the north end, and the second at the south end, just behind
+    # the car, which points north up the room at the first. Both spawns face
+    # the wall behind them, so the bots' first walk keeps out of the car's way.
+    lane=$(mktemp --suffix .map)
+    printf 'lansgibbing-map 1\nname lane\nbounds -12 -30 12 30\nspawn 0 0 -24 0\nspawn 0 0 24 3.1416\nvehicle 0 0 16 0\n' > "$lane"
     $srv --bind 127.0.0.1:7799 --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
     $srv --bind 127.0.0.1:7798 --map maps/duel.map --score-limit 1 --intermission 2 --lobby 0 --db "$db" --no-admin 2>/dev/null & pids+=($!)
     $srv --bind 127.0.0.1:7797 --map "$big" --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
     $srv --bind 127.0.0.1:7796 --lobby 0 --no-db --admin 127.0.0.1:8796 2>/dev/null & pids+=($!)
     $srv --bind 127.0.0.1:7795 --map maps/duel.map --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
     $srv --bind 127.0.0.1:7794 --map maps/ramps.map --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
-    $srv --bind 127.0.0.1:7793 --map maps/garage.map --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
-    $srv --bind 127.0.0.1:7792 --map maps/garage.map --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7793 --map "$lane" --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
+    $srv --bind 127.0.0.1:7792 --map "$lane" --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
     # The only server that adds bots of its own: one, which walks about.
     $srv --bind 127.0.0.1:7791 --map maps/duel.map --lobby 2 --bot-skill 1 --no-db --no-admin 2>/dev/null & pids+=($!)
     # A full game of good bots for the client's smoke test.

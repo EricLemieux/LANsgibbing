@@ -118,15 +118,49 @@ const WEAPONS := {
 
 ## Vehicle kinds as on the wire, and their stats; see protocol.rs. `boxes`
 ## are [centre, half size] in the vehicle's frame, which has its origin at
-## the centre of mass and -Z forward: the body, then the cabin. Shots hit
-## them, and the client draws them. `wheels` are wheel centres at rest.
+## the centre of mass and -Z forward. Shots hit them, and the client draws
+## them: a car's body then cabin, a tank's hull then turret, a plane's
+## fuselage, wings, tailplane and fin. `wheels` are wheel centres at rest.
+## `gun` is what the driver fires, or null: its weapon, the server ticks
+## between shots, and its muzzles, in the turret's frame if it has a
+## `turret` (which turns about the vehicle's Y through `pivot` and tips
+## within `pitch`) and otherwise the vehicle's.
 const VEHICLE_CAR := 1
+const VEHICLE_TANK := 2
+const VEHICLE_PLANE := 3
 const VEHICLES := {
 	VEHICLE_CAR: {
 		"name": "car", "health": 500,
 		"boxes": [[Vector3(0, 0, 0), Vector3(1.0, 0.45, 2.1)], [Vector3(0, 0.725, 0.2), Vector3(0.85, 0.275, 1.1)]],
 		"wheels": [Vector3(-0.85, -0.4, -1.35), Vector3(0.85, -0.4, -1.35), Vector3(-0.85, -0.4, 1.35), Vector3(0.85, -0.4, 1.35)],
-		"wheel_radius": 0.35, "ride_height": 0.75,
+		"wheel_radius": 0.35, "ride_height": 0.75, "gun": null,
+	},
+	VEHICLE_TANK: {
+		"name": "tank", "health": 1500,
+		"boxes": [[Vector3(0, 0, 0), Vector3(1.6, 0.5, 3.0)], [Vector3(0, 0.8, 0.3), Vector3(1.0, 0.3, 1.0)]],
+		"wheels": [
+			Vector3(-1.3, -0.55, -2.2), Vector3(1.3, -0.55, -2.2), Vector3(-1.3, -0.55, -1.1), Vector3(1.3, -0.55, -1.1),
+			Vector3(-1.3, -0.55, 0.0), Vector3(1.3, -0.55, 0.0), Vector3(-1.3, -0.55, 1.1), Vector3(1.3, -0.55, 1.1),
+			Vector3(-1.3, -0.55, 2.2), Vector3(1.3, -0.55, 2.2),
+		],
+		"wheel_radius": 0.35, "ride_height": 0.9,
+		"gun": {
+			"weapon": WEAPON_ROCKET, "fire_interval": 90, "muzzles": [Vector3(0, 0.2, -3.6)],
+			"turret": {"pivot": Vector3(0, 0.8, 0.3), "pitch": Vector2(-0.1, 0.5)},
+		},
+	},
+	VEHICLE_PLANE: {
+		"name": "plane", "health": 300,
+		"boxes": [
+			[Vector3(0, 0, 0), Vector3(0.6, 0.6, 3.5)], [Vector3(0, 0, -0.3), Vector3(5.0, 0.08, 0.9)],
+			[Vector3(0, 0.2, 3.0), Vector3(1.8, 0.06, 0.45)], [Vector3(0, 1.0, 3.0), Vector3(0.06, 0.45, 0.45)],
+		],
+		"wheels": [Vector3(0, -0.9, -2.5), Vector3(-1.2, -0.9, 0.5), Vector3(1.2, -0.9, 0.5)],
+		"wheel_radius": 0.3, "ride_height": 1.2,
+		"gun": {
+			"weapon": WEAPON_RIFLE, "fire_interval": 6, "muzzles": [Vector3(-2.5, 0, -1.3), Vector3(2.5, 0, -1.3)],
+			"turret": null,
+		},
 	},
 }
 
@@ -151,7 +185,7 @@ const REJECT_KICKED := 6
 
 const SNAPSHOT_HEADER_BYTES := 10
 const SNAPSHOT_ENTITY_BYTES := 33
-const SNAPSHOT_VEHICLE_BYTES := 36
+const SNAPSHOT_VEHICLE_BYTES := 44
 
 
 static func reject_text(reason: int) -> String:
@@ -422,6 +456,8 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				v.rot = Quaternion(x, y, z, b.get_float())
 				v.health = b.get_u16()
 				v.colour = b.get_u32()
+				var aim_yaw := b.get_float()
+				v.aim = Vector2(aim_yaw, b.get_float())
 				vehicles.append(v)
 			msg.vehicles = vehicles
 		_:

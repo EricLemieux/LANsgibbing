@@ -2,13 +2,17 @@
 //! snapshots, interpolated like other players, so nothing here is mirrored
 //! in GDScript.
 //!
-//! `Vehicle` is what each kind of vehicle provides, and `Car` is the only
-//! kind so far. Everything vehicles have in common (health, who's inside,
-//! colour, respawning) belongs to the World in sim.rs.
+//! `Vehicle` is what each kind of vehicle provides: `Car`, `Tank` and
+//! `Plane`. Everything vehicles have in common (health, who's inside,
+//! colour, guns, respawning) belongs to the World in sim.rs.
 //!
-//! A car is a rigid body. Four suspension rays hold it up and its tyres push
-//! it along, and points spread over the surface of its boxes collide with the
-//! map, so it can take jumps, roll over and land on its roof.
+//! Every kind is a rigid body on wheels (a `Rig`). Suspension rays hold it
+//! up and its tyres push it along, and points spread over the surface of its
+//! boxes collide with the map, so it can take jumps, roll over and land on
+//! its roof. A car steers its front wheels. A tank's tracks turn it on the
+//! spot, and its turret follows where the driver looks. A plane's wheels
+//! only roll: a propeller pulls it, its wings lift it, and it turns its
+//! nose toward where the pilot looks.
 
 use crate::map::{add, cross, dot, len, ray_aabb, scale, sub, Aabb, Map, Obb, Vec3};
 use crate::protocol::{LocalBox, VehicleKind, GRAVITY, TICK_RATE};
@@ -44,15 +48,24 @@ impl Body {
     }
 }
 
-/// What the driver asks for, each from -1 to 1: `steer` above 0 turns right
-/// and `throttle` above 0 drives forward.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+/// What the driver asks for. `steer` and `throttle` run from -1 to 1:
+/// `steer` above 0 turns right and `throttle` above 0 drives forward. `aim`
+/// is the unit vector the driver looks along, which turns a tank's turret
+/// and a plane's nose.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Controls {
     pub steer: f32,
     pub throttle: f32,
+    pub aim: Vec3,
 }
 
-/// One kind of vehicle's physics. Its shape and health are in its
+impl Default for Controls {
+    fn default() -> Self {
+        Self { steer: 0.0, throttle: 0.0, aim: [0.0, 0.0, -1.0] }
+    }
+}
+
+/// One kind of vehicle's physics. Its shape, health and gun are in its
 /// `VehicleStats` (protocol.rs), which clients share.
 pub trait Vehicle: Send {
     fn kind(&self) -> VehicleKind;
@@ -63,11 +76,18 @@ pub trait Vehicle: Send {
     /// Returns how fast it hit the map this tick: the hardest contact's speed
     /// along the contact normal, in m/s, or 0 if it hit nothing.
     fn step(&mut self, controls: Option<Controls>, map: &Map) -> f32;
+    /// Its turret's yaw and pitch in its own frame (see `VehicleState::aim`),
+    /// or 0 for both without one.
+    fn aim(&self) -> [f32; 2] {
+        [0.0; 2]
+    }
 }
 
 pub fn build(kind: VehicleKind) -> Box<dyn Vehicle> {
     match kind {
         VehicleKind::Car => Box::new(Car::new()),
+        VehicleKind::Tank => Box::new(Tank::new()),
+        VehicleKind::Plane => Box::new(Plane::new()),
     }
 }
 
@@ -99,46 +119,35 @@ pub fn distance(kind: VehicleKind, pos: Vec3, rot: Quat, p: Vec3) -> f32 {
         .fold(f32::MAX, f32::min)
 }
 
-/// The car's physics runs this many steps per server tick. At top speed that
-/// moves it about 10 cm a step, well under the thinnest wall's half width,
-/// so it can't pass through one.
+/// Where each of a vehicle's guns fires from, in world space, and the unit
+/// vector it fires along, with its turret (if it has one) at `aim`. Empty
+/// for vehicles without a gun.
+pub fn muzzles(kind: VehicleKind, body: &Body, aim: [f32; 2]) -> Vec<(Vec3, Vec3)> {
+    let Some(gun) = &kind.stats().gun else { return Vec::new() };
+    let (pivot, turn) = match &gun.turret {
+        Some(t) => (t.pivot, turret_quat(aim)),
+        None => ([0.0; 3], [0.0, 0.0, 0.0, 1.0]),
+    };
+    let dir = rotate(body.rot, rotate(turn, [0.0, 0.0, -1.0]));
+    gun.muzzles.iter().map(|&m| (body.to_world(add(pivot, rotate(turn, m))), dir)).collect()
+}
+
+/// A turret turned `aim[0]` about Y, then tipped `aim[1]` up about its X.
+fn turret_quat(aim: [f32; 2]) -> Quat {
+    let (s, c) = (aim[1] / 2.0).sin_cos();
+    mul(yaw_quat(aim[0]), [s, 0.0, 0.0, c])
+}
+
+/// Vehicle physics runs this many steps per server tick. At a plane's top
+/// speed that moves it about 18 cm a step, under the thinnest wall's half
+/// width, so it can't pass through one.
 const SUBSTEPS: u32 = 8;
-const MASS: f32 = 1200.0;
-/// Where each wheel's suspension meets the body, in the car's frame: front
-/// left, front right, back left, back right.
-const MOUNTS: [Vec3; 4] = [[-0.85, -0.2, -1.35], [0.85, -0.2, -1.35], [-0.85, -0.2, 1.35], [0.85, -0.2, 1.35]];
-/// Suspension length with no weight on it. A quarter of the car's weight
-/// squashes it by 0.15 m, which puts the wheels where VehicleStats draws them.
-const SUSPENSION: f32 = 0.35;
-/// N per metre squashed, and N per m/s squashing.
-const SPRING: f32 = 40_000.0;
-const DAMPER: f32 = 3500.0;
-/// A tyre's pull (forward and sideways together) is at most this times the
-/// weight on it. Under the car's tipping point on level ground, so a hard
-/// turn slides rather than rolls, but a kerb or a ramp at an angle can still
-/// tip it over.
-const GRIP: f32 = 0.9;
-/// Per wheel, in N. All four drive: about 10 m/s² from a standstill.
-const ENGINE: f32 = 3000.0;
-/// The engine's pull fades to nothing at these speeds, in m/s.
-const TOP_SPEED: f32 = 25.0;
-const REVERSE_SPEED: f32 = 10.0;
-/// Per wheel, in N, with the throttle against the way the car is rolling.
-const BRAKE: f32 = 6000.0;
-/// Per wheel, in N, with no throttle: the car coasts to a stop.
-const ROLLING: f32 = 500.0;
 /// Rolling slower than this, throttle against the roll reverses instead of
 /// braking.
 const BRAKE_BELOW: f32 = 0.5;
-/// With nobody driving, a car coasts like one with no throttle until its
+/// With nobody driving, a vehicle coasts like one with no throttle until its
 /// wheels roll slower than this, and then its brakes hold it still.
 const PARK_BELOW: f32 = 1.0;
-/// The front wheels turn at most this far (radians), and that halves at
-/// STEER_FADE_SPEED, so fast cars don't spin out on a tap.
-const MAX_STEER: f32 = 0.6;
-const STEER_FADE_SPEED: f32 = 12.0;
-/// How fast the wheels turn toward where the driver steers, in rad/s.
-const STEER_RATE: f32 = 3.0;
 /// Hitting the map faster than BOUNCE_SPEED bounces back this fraction of
 /// the speed. Slower hits, like resting on the floor, don't bounce.
 const RESTITUTION: f32 = 0.2;
@@ -149,38 +158,83 @@ const SCRAPE: f32 = 0.5;
 /// Passes over the contacts each substep. More share an impact out more
 /// evenly between the points that take it.
 const SOLVER_PASSES: usize = 4;
-/// Fraction of the spin lost per second, so a tumbling car settles.
+/// Fraction of the spin lost per second, so a tumbling vehicle settles.
 const SPIN_DAMPING: f32 = 0.6;
 /// The most room between the points that collide with the map, in metres.
 const SAMPLE_SPACING: f32 = 0.75;
 
-pub struct Car {
+/// How one kind of vehicle sits on its wheels and drives.
+struct Chassis {
+    mass: f32,
+    /// Half the size of the solid box its moments of inertia are worked out
+    /// for.
+    inertia_box: Vec3,
+    /// Where each wheel's suspension meets the body, in the vehicle's frame.
+    mounts: &'static [Vec3],
+    /// Suspension length with no weight on it; N per metre squashed, and N
+    /// per m/s squashing.
+    suspension: f32,
+    spring: f32,
+    damper: f32,
+    /// A tyre's pull (forward and sideways together) is at most this times
+    /// the weight on it.
+    grip: f32,
+    /// Per wheel, in N. 0 for wheels that only roll.
+    engine: f32,
+    /// The engine's pull fades to nothing at these speeds, in m/s. A reverse
+    /// speed of 0 means throttle back only ever brakes.
+    top_speed: f32,
+    reverse_speed: f32,
+    /// Per wheel, in N, with the throttle against the way it's rolling.
+    brake: f32,
+    /// Per wheel, in N, with no throttle: it coasts to a stop.
+    rolling: f32,
+    /// How many of the first mounts have wheels that steer.
+    steered: usize,
+    /// Tracks rather than tyres: they hold the whole vehicle against
+    /// sliding sideways, going by its centre's speed, so they don't fight
+    /// it turning on the spot.
+    tracks: bool,
+}
+
+/// A rigid body on wheels: what every kind of vehicle is built on.
+struct Rig {
+    kind: VehicleKind,
+    chassis: &'static Chassis,
     body: Body,
-    /// The front wheels' angle, radians, positive to the right.
-    steer: f32,
-    /// 1 / the moments of inertia about the car's own axes.
+    /// 1 / the moments of inertia about the vehicle's own axes.
     inv_inertia: Vec3,
-    /// Points on the surface of the car's boxes, in its frame, that collide
-    /// with the map.
+    /// Points on the surface of its boxes, in its frame, that collide with
+    /// the map.
     points: Vec<Vec3>,
     /// The farthest a point or a suspension ray reaches from the centre.
     radius: f32,
 }
 
-impl Car {
-    pub fn new() -> Self {
-        let stats = VehicleKind::Car.stats();
-        // A solid box the size of the body: I = m/3 (b² + c²) about x, etc.
-        let [a, b, c] = stats.boxes[0].half.map(|h| h * h);
-        let inv_inertia = [3.0 / (MASS * (b + c)), 3.0 / (MASS * (a + c)), 3.0 / (MASS * (a + b))];
+impl Rig {
+    fn new(kind: VehicleKind, chassis: &'static Chassis) -> Self {
+        let stats = kind.stats();
+        // A solid box: I = m/3 (b² + c²) about x, etc.
+        let [a, b, c] = chassis.inertia_box.map(|h| h * h);
+        let m = chassis.mass;
+        let inv_inertia = [3.0 / (m * (b + c)), 3.0 / (m * (a + c)), 3.0 / (m * (a + b))];
         let points = surface_points(stats.boxes);
-        let ray = SUSPENSION + stats.wheel_radius;
+        let ray = chassis.suspension + stats.wheel_radius;
         let radius = points
             .iter()
             .map(|&p| len(p))
-            .chain(MOUNTS.iter().map(|&m| len(m) + ray))
+            .chain(chassis.mounts.iter().map(|&m| len(m) + ray))
             .fold(0.0, f32::max);
-        Self { body: Body::at_rest([0.0; 3], 0.0), steer: 0.0, inv_inertia, points, radius }
+        Self { kind, chassis, body: Body::at_rest([0.0; 3], 0.0), inv_inertia, points, radius }
+    }
+
+    fn place(&mut self, ground: Vec3, yaw: f32) {
+        self.body = Body::at_rest(add(ground, [0.0, self.kind.stats().ride_height, 0.0]), yaw);
+    }
+
+    /// The map's boxes it could touch this tick.
+    fn solids<'a>(&self, map: &'a Map) -> Solids<'a> {
+        Solids::near(map, self.body.pos, self.radius + self.body.speed() * DT + 0.5)
     }
 
     /// Angular velocity change from an angular impulse (or torque × time),
@@ -195,74 +249,84 @@ impl Car {
     }
 
     fn push(&mut self, impulse: Vec3, r: Vec3) {
-        self.body.vel = add(self.body.vel, scale(impulse, 1.0 / MASS));
+        self.body.vel = add(self.body.vel, scale(impulse, 1.0 / self.chassis.mass));
         self.body.spin = add(self.body.spin, self.turn(cross(r, impulse)));
     }
 
-    /// Speed of the car's point at `r` from its centre.
+    /// Speed of the body's point at `r` from its centre.
     fn point_vel(&self, r: Vec3) -> Vec3 {
         add(self.body.vel, cross(self.body.spin, r))
     }
 
-    /// Gravity, suspension and tyres for one substep, then moves the car.
-    fn drive(&mut self, controls: Option<Controls>, solids: &Solids, h: f32) {
-        let b = self.body;
+    /// The suspension and tyres for one substep: the force and torque (about
+    /// the centre) the ground puts on the body, and how many wheels touch it.
+    /// `steer` is the steered wheels' angle, radians, positive to the right,
+    /// and `throttle` None while nobody drives.
+    fn wheels(&self, steer: f32, throttle: Option<f32>, solids: &Solids, h: f32) -> (Vec3, Vec3, usize) {
+        let (c, b) = (self.chassis, self.body);
         let up = rotate(b.rot, [0.0, 1.0, 0.0]);
         let fwd = rotate(b.rot, [0.0, 0.0, -1.0]);
         let right = rotate(b.rot, [1.0, 0.0, 0.0]);
-        let reach = SUSPENSION + VehicleKind::Car.stats().wheel_radius;
+        let reach = c.suspension + self.kind.stats().wheel_radius;
         // Per unit of speed, the force that would stop a wheel's share of the
-        // car in one substep.
-        let quarter = MASS / 4.0 / h;
+        // body in one substep.
+        let share = c.mass / c.mounts.len() as f32 / h;
         let gravity = [0.0, -GRAVITY, 0.0];
         // A tyre gripping the ground takes out half its slip each substep, so
-        // the four together don't overshoot, and all of gravity's pull along
-        // the ground, so a car on a slope doesn't creep.
-        let hold = |v: f32, dir: Vec3| -(0.5 * v + dot(gravity, dir) * h) * quarter;
-        let mut force = scale(gravity, MASS);
-        let mut torque = [0.0; 3];
-        for (i, &mount) in MOUNTS.iter().enumerate() {
+        // they all together don't overshoot, and all of gravity's pull along
+        // the ground, so a vehicle on a slope doesn't creep.
+        let hold = |v: f32, dir: Vec3| -(0.5 * v + dot(gravity, dir) * h) * share;
+        let (mut force, mut torque, mut grounded) = ([0.0; 3], [0.0; 3], 0);
+        for (i, &mount) in c.mounts.iter().enumerate() {
             let m = b.to_world(mount);
             let t = solids.raycast(m, scale(up, -1.0), reach);
             if t >= reach {
                 continue;
             }
-            let load = (SPRING * (reach - t) - DAMPER * dot(self.point_vel(sub(m, b.pos)), up)).max(0.0);
-            let (sin, cos) = if i < 2 { self.steer.sin_cos() } else { (0.0, 1.0) };
+            grounded += 1;
+            let load = (c.spring * (reach - t) - c.damper * dot(self.point_vel(sub(m, b.pos)), up)).max(0.0);
+            let (sin, cos) = if i < c.steered { steer.sin_cos() } else { (0.0, 1.0) };
             let along = add(scale(fwd, cos), scale(right, sin));
             let side = cross(along, up);
             let r = sub(add(m, scale(up, -t)), b.pos);
-            let v = self.point_vel(r);
+            let v = if c.tracks { b.vel } else { self.point_vel(r) };
             let (v_long, v_side) = (dot(v, along), dot(v, side));
-            let mut f_long = match controls {
+            let mut f_long = match throttle {
                 None if v_long.abs() < PARK_BELOW => hold(v_long, along),
-                None => throttle_force(0.0, v_long, quarter),
-                Some(c) => throttle_force(c.throttle.clamp(-1.0, 1.0), v_long, quarter),
+                None => throttle_force(c, 0.0, v_long, share),
+                Some(throttle) => throttle_force(c, throttle.clamp(-1.0, 1.0), v_long, share),
             };
             let mut f_side = hold(v_side, side);
             let pull = (f_long * f_long + f_side * f_side).sqrt();
-            if pull > GRIP * load {
-                f_long *= GRIP * load / pull;
-                f_side *= GRIP * load / pull;
+            if pull > c.grip * load {
+                f_long *= c.grip * load / pull;
+                f_side *= c.grip * load / pull;
             }
             let f = add(add(scale(up, load), scale(along, f_long)), scale(side, f_side));
             force = add(force, f);
             torque = add(torque, cross(r, f));
         }
+        (force, torque, grounded)
+    }
+
+    /// Moves the body on by `h` seconds under `force` and `torque` (about its
+    /// centre) and gravity.
+    fn integrate(&mut self, force: Vec3, torque: Vec3, h: f32) {
         let turn = self.turn(scale(torque, h));
+        let mass = self.chassis.mass;
         let body = &mut self.body;
-        body.vel = add(body.vel, scale(force, h / MASS));
+        body.vel = add(body.vel, scale(add(force, [0.0, -GRAVITY * mass, 0.0]), h / mass));
         body.spin = scale(add(body.spin, turn), 1.0 - SPIN_DAMPING * h);
         body.pos = add(body.pos, scale(body.vel, h));
         body.rot = integrate(body.rot, body.spin, h);
     }
 
-    /// Stops the car going into the map at each surface point inside a box,
+    /// Stops the body going into the map at each surface point inside a box,
     /// the floor or past the bounds, then pushes it back out. Returns the
     /// fastest contact speed.
     ///
     /// The impulses are worked out over a few passes, each contact keeping a
-    /// running total that never pulls, so the car comes out the same however
+    /// running total that never pulls, so the body comes out the same however
     /// its points happen to be ordered.
     fn collide(&mut self, solids: &Solids) -> f32 {
         let mut contacts = Vec::new();
@@ -273,7 +337,7 @@ impl Car {
             return 0.0;
         }
         let mut impact = 0.0f32;
-        // Per axis, the farthest any contact wants to move the car each way.
+        // Per axis, the farthest any contact wants to move the body each way.
         let (mut most, mut least) = ([0.0f32; 3], [0.0f32; 3]);
         // Per contact: where it is from the centre, the speed it should end
         // with along its normal, and the impulses so far.
@@ -316,10 +380,52 @@ impl Car {
         impact
     }
 
-    /// How much the car's point at `r` gives along `n` per unit impulse.
+    /// How much the body's point at `r` gives along `n` per unit impulse.
     fn inv_mass_at(&self, r: Vec3, n: Vec3) -> f32 {
         let rn = cross(r, n);
-        1.0 / MASS + dot(rn, self.turn(rn))
+        1.0 / self.chassis.mass + dot(rn, self.turn(rn))
+    }
+}
+
+/// A 1200 kg car on four wheels. Its tyre's grip is under its tipping point
+/// on level ground, so a hard turn slides rather than rolls, but a kerb or a
+/// ramp at an angle can still tip it over. All four wheels drive: about
+/// 10 m/s² from a standstill.
+const CAR: Chassis = Chassis {
+    mass: 1200.0,
+    inertia_box: [1.0, 0.45, 2.1],
+    // Front left, front right, back left, back right. A quarter of the car's
+    // weight squashes each spring by 0.15 m, which puts the wheels where
+    // VehicleStats draws them.
+    mounts: &[[-0.85, -0.2, -1.35], [0.85, -0.2, -1.35], [-0.85, -0.2, 1.35], [0.85, -0.2, 1.35]],
+    suspension: 0.35,
+    spring: 40_000.0,
+    damper: 3500.0,
+    grip: 0.9,
+    engine: 3000.0,
+    top_speed: 25.0,
+    reverse_speed: 10.0,
+    brake: 6000.0,
+    rolling: 500.0,
+    steered: 2,
+    tracks: false,
+};
+/// The front wheels turn at most this far (radians), and that halves at
+/// STEER_FADE_SPEED, so fast cars don't spin out on a tap.
+const MAX_STEER: f32 = 0.6;
+const STEER_FADE_SPEED: f32 = 12.0;
+/// How fast the wheels turn toward where the driver steers, in rad/s.
+const STEER_RATE: f32 = 3.0;
+
+pub struct Car {
+    rig: Rig,
+    /// The front wheels' angle, radians, positive to the right.
+    steer: f32,
+}
+
+impl Car {
+    pub fn new() -> Self {
+        Self { rig: Rig::new(VehicleKind::Car, &CAR), steer: 0.0 }
     }
 }
 
@@ -335,25 +441,342 @@ impl Vehicle for Car {
     }
 
     fn body(&self) -> &Body {
-        &self.body
+        &self.rig.body
     }
 
     fn place(&mut self, ground: Vec3, yaw: f32) {
-        self.body = Body::at_rest(add(ground, [0.0, VehicleKind::Car.stats().ride_height, 0.0]), yaw);
+        self.rig.place(ground, yaw);
         self.steer = 0.0;
     }
 
     fn step(&mut self, controls: Option<Controls>, map: &Map) -> f32 {
         let h = DT / SUBSTEPS as f32;
-        let fwd = rotate(self.body.rot, [0.0, 0.0, -1.0]);
-        let fade = 1.0 + dot(self.body.vel, fwd).abs() / STEER_FADE_SPEED;
+        let rig = &mut self.rig;
+        let fwd = rotate(rig.body.rot, [0.0, 0.0, -1.0]);
+        let fade = 1.0 + dot(rig.body.vel, fwd).abs() / STEER_FADE_SPEED;
         let target = controls.map_or(0.0, |c| c.steer.clamp(-1.0, 1.0)) * MAX_STEER / fade;
-        let solids = Solids::near(map, self.body.pos, self.radius + self.body.speed() * DT + 0.5);
+        let solids = rig.solids(map);
         let mut impact = 0.0f32;
         for _ in 0..SUBSTEPS {
             self.steer += (target - self.steer).clamp(-STEER_RATE * h, STEER_RATE * h);
-            self.drive(controls, &solids, h);
-            impact = impact.max(self.collide(&solids));
+            let (force, torque, _) = rig.wheels(self.steer, controls.map(|c| c.throttle), &solids, h);
+            rig.integrate(force, torque, h);
+            impact = impact.max(rig.collide(&solids));
+        }
+        impact
+    }
+}
+
+/// An 8 t tank on five road wheels a side. Slow, but it pulls hard and
+/// grips well.
+const TANK: Chassis = Chassis {
+    mass: 8000.0,
+    inertia_box: [1.6, 0.5, 3.0],
+    // A tenth of the weight squashes each spring by 0.1 m.
+    mounts: &[
+        [-1.3, -0.35, -2.2], [1.3, -0.35, -2.2], [-1.3, -0.35, -1.1], [1.3, -0.35, -1.1], [-1.3, -0.35, 0.0],
+        [1.3, -0.35, 0.0], [-1.3, -0.35, 1.1], [1.3, -0.35, 1.1], [-1.3, -0.35, 2.2], [1.3, -0.35, 2.2],
+    ],
+    suspension: 0.3,
+    spring: 160_000.0,
+    damper: 11_000.0,
+    grip: 1.0,
+    engine: 3600.0,
+    top_speed: 12.0,
+    reverse_speed: 6.0,
+    brake: 8000.0,
+    rolling: 1600.0,
+    steered: 0,
+    tracks: true,
+};
+/// A tank on the ground turns on the spot at up to this many rad/s, and
+/// gets there at TRACK_TURN_ACCEL rad/s².
+const TRACK_TURN: f32 = 1.0;
+const TRACK_TURN_ACCEL: f32 = 4.0;
+
+pub struct Tank {
+    rig: Rig,
+    /// The turret's yaw and pitch: see `Vehicle::aim`.
+    aim: [f32; 2],
+}
+
+impl Tank {
+    pub fn new() -> Self {
+        Self { rig: Rig::new(VehicleKind::Tank, &TANK), aim: [0.0; 2] }
+    }
+
+    /// Turns the turret to point along the world direction `dir`, as far as
+    /// its pitch allows.
+    fn aim_at(&mut self, dir: Vec3) {
+        let local = rotate(conj(self.rig.body.rot), dir);
+        let flat = local[0].hypot(local[2]);
+        if flat < 1e-6 && local[1].abs() < 1e-6 {
+            return;
+        }
+        let [lo, hi] = VehicleKind::Tank.stats().gun.as_ref().and_then(|g| g.turret.as_ref()).unwrap().pitch;
+        self.aim = [(-local[0]).atan2(-local[2]), local[1].atan2(flat).clamp(lo, hi)];
+    }
+}
+
+impl Default for Tank {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Vehicle for Tank {
+    fn kind(&self) -> VehicleKind {
+        VehicleKind::Tank
+    }
+
+    fn body(&self) -> &Body {
+        &self.rig.body
+    }
+
+    fn place(&mut self, ground: Vec3, yaw: f32) {
+        self.rig.place(ground, yaw);
+        self.aim = [0.0; 2];
+    }
+
+    fn step(&mut self, controls: Option<Controls>, map: &Map) -> f32 {
+        if let Some(c) = controls {
+            self.aim_at(c.aim);
+        }
+        let h = DT / SUBSTEPS as f32;
+        let rig = &mut self.rig;
+        let solids = rig.solids(map);
+        // Turning right is turning clockwise from above: negative about up.
+        let turn = -controls.map_or(0.0, |c| c.steer.clamp(-1.0, 1.0)) * TRACK_TURN;
+        let mut impact = 0.0f32;
+        for _ in 0..SUBSTEPS {
+            let (force, torque, grounded) = rig.wheels(0.0, controls.map(|c| c.throttle), &solids, h);
+            if grounded > 0 {
+                let up = rotate(rig.body.rot, [0.0, 1.0, 0.0]);
+                let most = TRACK_TURN_ACCEL * h * grounded as f32 / TANK.mounts.len() as f32;
+                let change = (turn - dot(rig.body.spin, up)).clamp(-most, most);
+                rig.body.spin = add(rig.body.spin, scale(up, change));
+            }
+            rig.integrate(force, torque, h);
+            impact = impact.max(rig.collide(&solids));
+        }
+        impact
+    }
+
+    fn aim(&self) -> [f32; 2] {
+        self.aim
+    }
+}
+
+/// A 1500 kg plane on three wheels: a nose wheel that steers, and two main
+/// wheels under the wings. They only roll, and throttle back brakes them,
+/// as does nobody flying it.
+const PLANE: Chassis = Chassis {
+    mass: 1500.0,
+    // Wider than the fuselage, for the wings.
+    inertia_box: [3.0, 0.6, 3.0],
+    mounts: &[[0.0, -0.6, -2.5], [-1.2, -0.6, 0.5], [1.2, -0.6, 0.5]],
+    suspension: 0.4,
+    spring: 100_000.0,
+    damper: 8000.0,
+    grip: 0.8,
+    engine: 0.0,
+    top_speed: 0.0,
+    reverse_speed: 0.0,
+    brake: 5000.0,
+    rolling: 150.0,
+    steered: 1,
+    tracks: false,
+};
+/// The nose wheel turns at most this far, halved at PLANE_STEER_FADE_SPEED.
+const PLANE_MAX_STEER: f32 = 0.5;
+const PLANE_STEER_FADE_SPEED: f32 = 8.0;
+/// The propeller's pull at full throttle from a standstill, in N, fading
+/// to nothing at PLANE_TOP_SPEED (m/s). Off the ground, with the throttle
+/// left alone, it pulls at PLANE_CRUISE of full throttle.
+const THRUST: f32 = 18_000.0;
+const PLANE_TOP_SPEED: f32 = 55.0;
+const PLANE_CRUISE: f32 = 0.5;
+/// Air resistance: m/s² of slowing at 1 m/s, growing with the square of the
+/// speed. With full throttle the plane tops out at 44 m/s, and cruises at
+/// about 38 m/s. Throttle back in the air puts out air brakes, which slow
+/// it AIR_BRAKE times as hard again.
+const DRAG: f32 = 0.00125;
+const AIR_BRAKE: f32 = 3.0;
+/// Going forward at FLY_SPEED (m/s) or faster, the wings hold the plane up
+/// against gravity (off the ground), turn its path toward where its nose
+/// points (taking out
+/// ALIGN of the speed across it each second, but at most MAX_TURN_ACCEL
+/// m/s²), and it steers as well as it can. Slower, all three fade, the
+/// lift and the turning with the square of the speed.
+const FLY_SPEED: f32 = 22.0;
+const ALIGN: f32 = 3.0;
+const MAX_TURN_ACCEL: f32 = 4.0 * GRAVITY;
+/// The nose turns toward where the pilot looks at TURN_GAIN rad/s for every
+/// radian it's off, at most TURN_RATE rad/s.
+const TURN_GAIN: f32 = 3.0;
+const TURN_RATE: f32 = 1.2;
+/// Steering left or right rolls the plane at up to ROLL_RATE rad/s.
+/// Otherwise it banks into its turns, BANK_GAIN radians for every rad/s it
+/// turns, up to MAX_BANK, rolling at ROLL_GAIN rad/s per radian off.
+const ROLL_RATE: f32 = 2.5;
+const BANK_GAIN: f32 = 0.8;
+const MAX_BANK: f32 = 0.8;
+const ROLL_GAIN: f32 = 3.0;
+/// The spin closes this fraction of the gap to what the controls want each
+/// second, at FLY_SPEED.
+const RESPONSE: f32 = 6.0;
+/// The propeller pulls less from CEILING - CEILING_FADE up, and not at all
+/// at CEILING, in metres.
+const CEILING: f32 = 140.0;
+const CEILING_FADE: f32 = 20.0;
+/// With nobody flying it, a plane points its nose this far (radians) below
+/// level, so it comes down, and within FLARE_HEIGHT (m) of the ground only
+/// FLARE below, so it settles onto its wheels rather than bouncing off them.
+const GLIDE: f32 = 0.2;
+const FLARE: f32 = 0.05;
+const FLARE_HEIGHT: f32 = 6.0;
+/// While the point this far (m) ahead of its nose is outside the bounds,
+/// the plane turns for the middle of the map instead of where the pilot
+/// looks.
+const TURN_BACK: f32 = 60.0;
+
+pub struct Plane {
+    rig: Rig,
+    /// The nose wheel's angle, radians, positive to the right.
+    steer: f32,
+}
+
+impl Plane {
+    pub fn new() -> Self {
+        Self { rig: Rig::new(VehicleKind::Plane, &PLANE), steer: 0.0 }
+    }
+
+    /// Thrust, drag, lift and the wings turning its path, for one substep.
+    fn air(&self, controls: Option<Controls>, grounded: bool) -> Vec3 {
+        let b = &self.rig.body;
+        let fwd = rotate(b.rot, [0.0, 0.0, -1.0]);
+        let up = rotate(b.rot, [0.0, 1.0, 0.0]);
+        let mass = PLANE.mass;
+        let ahead = dot(b.vel, fwd);
+        let lift = (ahead / FLY_SPEED).clamp(0.0, 1.0).powi(2);
+        // On its wheels the wings only turn its path: lifting the nose is
+        // what takes off, and a plane that's landed settles onto its brakes.
+        let hold_up = if grounded { 0.0 } else { GRAVITY * lift };
+        let throttle = match controls {
+            None => 0.0,
+            Some(c) if c.throttle == 0.0 && !grounded => PLANE_CRUISE,
+            Some(c) => c.throttle.clamp(0.0, 1.0),
+        };
+        let high = ((CEILING - b.pos[1]) / CEILING_FADE).clamp(0.0, 1.0);
+        let pull = THRUST * throttle * (1.0 - ahead / PLANE_TOP_SPEED).clamp(0.0, 1.0) * high;
+        let brakes = controls.filter(|c| c.throttle < 0.0 && !grounded).map_or(0.0, |c| -c.throttle * AIR_BRAKE);
+        let drag = scale(b.vel, -DRAG * (1.0 + brakes) * b.speed() * mass);
+        let across = sub(b.vel, scale(fwd, ahead));
+        let mut turn = scale(across, -ALIGN * lift);
+        if len(turn) > MAX_TURN_ACCEL {
+            turn = scale(turn, MAX_TURN_ACCEL / len(turn));
+        }
+        add(add(scale(fwd, pull), drag), scale(add(scale(up, hold_up), turn), mass))
+    }
+
+    /// Turns the plane toward what the controls want, for one substep. In the
+    /// air its nose turns toward `aim` and it rolls or banks; on the ground
+    /// it can only lift its nose, to take off. With nobody flying, it holds
+    /// its heading, levels its wings and glides down at GLIDE, or FLARE when
+    /// `low`.
+    fn steer_air(&mut self, controls: Option<Controls>, grounded: bool, low: bool, map: &Map, h: f32) {
+        let b = &self.rig.body;
+        let fwd = rotate(b.rot, [0.0, 0.0, -1.0]);
+        let up = rotate(b.rot, [0.0, 1.0, 0.0]);
+        let right = rotate(b.rot, [1.0, 0.0, 0.0]);
+        let control = (dot(b.vel, fwd) / FLY_SPEED).clamp(0.0, 1.0);
+        let mut target = match controls {
+            Some(c) => c.aim,
+            None => {
+                let (sin, cos) = (-if low { FLARE } else { GLIDE }).sin_cos();
+                let flat = len([fwd[0], 0.0, fwd[2]]).max(1e-3);
+                [fwd[0] / flat * cos, sin, fwd[2] / flat * cos]
+            }
+        };
+        let [x0, z0, x1, z1] = map.bounds;
+        let ahead = add(b.pos, scale(fwd, TURN_BACK));
+        if ahead[0] < x0 || ahead[0] > x1 || ahead[2] < z0 || ahead[2] > z1 {
+            let home = [(x0 + x1) / 2.0 - b.pos[0], 0.0, (z0 + z1) / 2.0 - b.pos[2]];
+            target = if len(home) > 1e-3 { scale(home, 1.0 / len(home)) } else { fwd };
+        }
+        // Heading about the world's up and climb about the level line through
+        // its wings, separately, so turning round is a level turn rather than
+        // a loop.
+        let heading = |d: Vec3| (-d[0]).atan2(-d[2]);
+        let climb = |d: Vec3| d[1].clamp(-1.0, 1.0).asin();
+        let pi = std::f32::consts::PI;
+        let turn = (heading(target) - heading(fwd) + pi).rem_euclid(std::f32::consts::TAU) - pi;
+        let rate = |off: f32| (off * TURN_GAIN).clamp(-TURN_RATE, TURN_RATE);
+        let level = [-fwd[2], 0.0, fwd[0]];
+        let level = if len(level) > 1e-3 { scale(level, 1.0 / len(level)) } else { right };
+        let nose = add([0.0, rate(turn), 0.0], scale(level, rate(climb(target) - climb(fwd))));
+        let spin = &mut self.rig.body.spin;
+        if grounded {
+            // Only lifting the nose, about its wings: the wheels hold the rest.
+            let lift = dot(nose, right);
+            if lift > 0.0 {
+                let change = (lift * control - dot(*spin, right)) * (RESPONSE * h).min(1.0);
+                *spin = add(*spin, scale(right, change));
+            }
+            return;
+        }
+        let steer = controls.map_or(0.0, |c| c.steer.clamp(-1.0, 1.0));
+        // Positive about the nose rolls right; the bank is positive left.
+        let roll = if steer != 0.0 {
+            steer * ROLL_RATE
+        } else {
+            let bank = right[1].atan2(up[1]);
+            let want = (nose[1] * BANK_GAIN).clamp(-MAX_BANK, MAX_BANK);
+            let off = (want - bank + pi).rem_euclid(std::f32::consts::TAU) - pi;
+            (-off * ROLL_GAIN).clamp(-ROLL_RATE, ROLL_RATE)
+        };
+        let want = scale(add(nose, scale(fwd, roll)), control);
+        *spin = add(*spin, scale(sub(want, *spin), (RESPONSE * control * h).min(1.0)));
+    }
+}
+
+impl Default for Plane {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Vehicle for Plane {
+    fn kind(&self) -> VehicleKind {
+        VehicleKind::Plane
+    }
+
+    fn body(&self) -> &Body {
+        &self.rig.body
+    }
+
+    fn place(&mut self, ground: Vec3, yaw: f32) {
+        self.rig.place(ground, yaw);
+        self.steer = 0.0;
+    }
+
+    fn step(&mut self, controls: Option<Controls>, map: &Map) -> f32 {
+        let h = DT / SUBSTEPS as f32;
+        let fwd = rotate(self.rig.body.rot, [0.0, 0.0, -1.0]);
+        let fade = 1.0 + dot(self.rig.body.vel, fwd).abs() / PLANE_STEER_FADE_SPEED;
+        let target = controls.map_or(0.0, |c| c.steer.clamp(-1.0, 1.0)) * PLANE_MAX_STEER / fade;
+        let solids = self.rig.solids(map);
+        let low = solids.raycast(self.rig.body.pos, [0.0, -1.0, 0.0], FLARE_HEIGHT) < FLARE_HEIGHT;
+        let mut impact = 0.0f32;
+        for _ in 0..SUBSTEPS {
+            self.steer += (target - self.steer).clamp(-STEER_RATE * h, STEER_RATE * h);
+            // With nobody flying it, it brakes on the ground.
+            let throttle = controls.map_or(-1.0, |c| c.throttle);
+            let (force, torque, grounded) = self.rig.wheels(self.steer, Some(throttle), &solids, h);
+            let force = add(force, self.air(controls, grounded > 0));
+            self.steer_air(controls, grounded > 0, low, map, h);
+            self.rig.integrate(force, torque, h);
+            impact = impact.max(self.rig.collide(&solids));
         }
         impact
     }
@@ -361,16 +784,17 @@ impl Vehicle for Car {
 
 /// One wheel's push along the ground from the throttle, given how fast its
 /// tyre rolls forward and the force that would stop it in one substep.
-fn throttle_force(throttle: f32, v_long: f32, stop: f32) -> f32 {
-    if throttle == 0.0 {
-        return (-v_long * stop).clamp(-ROLLING, ROLLING);
+fn throttle_force(c: &Chassis, throttle: f32, v_long: f32, stop: f32) -> f32 {
+    if throttle == 0.0 || (throttle > 0.0 && c.engine == 0.0) {
+        return (-v_long * stop).clamp(-c.rolling, c.rolling);
     }
-    if throttle * v_long < 0.0 && v_long.abs() > BRAKE_BELOW {
-        let most = BRAKE * throttle.abs();
+    let against = throttle * v_long < 0.0 && v_long.abs() > BRAKE_BELOW;
+    if against || (throttle < 0.0 && c.reverse_speed == 0.0) {
+        let most = c.brake * throttle.abs();
         return (-v_long * stop).clamp(-most, most);
     }
-    let fade = if throttle > 0.0 { 1.0 - v_long / TOP_SPEED } else { 1.0 + v_long / REVERSE_SPEED };
-    ENGINE * throttle * fade.clamp(0.0, 1.0)
+    let fade = if throttle > 0.0 { 1.0 - v_long / c.top_speed } else { 1.0 + v_long / c.reverse_speed };
+    c.engine * throttle * fade.clamp(0.0, 1.0)
 }
 
 /// Points spread over the surface of each box, no more than SAMPLE_SPACING
@@ -562,16 +986,20 @@ spawn 0 0 0 0
         car
     }
 
-    fn run(car: &mut Car, map: &Map, controls: Option<Controls>, ticks: u32) -> f32 {
-        (0..ticks).map(|_| car.step(controls, map)).fold(0.0, f32::max)
+    fn run(v: &mut impl Vehicle, map: &Map, controls: Option<Controls>, ticks: u32) -> f32 {
+        (0..ticks).map(|_| v.step(controls, map)).fold(0.0, f32::max)
     }
 
-    fn up(car: &Car) -> Vec3 {
-        rotate(car.body.rot, [0.0, 1.0, 0.0])
+    fn up(v: &impl Vehicle) -> Vec3 {
+        rotate(v.body().rot, [0.0, 1.0, 0.0])
+    }
+
+    fn fwd(v: &impl Vehicle) -> Vec3 {
+        rotate(v.body().rot, [0.0, 0.0, -1.0])
     }
 
     fn throttle(throttle: f32) -> Option<Controls> {
-        Some(Controls { steer: 0.0, throttle })
+        Some(Controls { throttle, ..Default::default() })
     }
 
     #[test]
@@ -587,7 +1015,7 @@ spawn 0 0 0 0
         let m = map(FLAT);
         let mut car = car_at([0.0; 3], 0.0);
         let impact = run(&mut car, &m, None, 60);
-        let b = car.body;
+        let b = car.rig.body;
         assert!((b.pos[1] - 0.75).abs() < 0.02, "{:?}", b.pos);
         assert!(b.speed() < 0.01 && len(b.spin) < 0.01, "{b:?}");
         assert!(up(&car)[1] > 0.999);
@@ -599,12 +1027,12 @@ spawn 0 0 0 0
         let m = map(FLAT);
         let mut car = car_at([0.0, 0.0, 150.0], 0.0);
         run(&mut car, &m, throttle(1.0), 90);
-        let b = car.body;
+        let b = car.rig.body;
         // From rest, three seconds of throttle goes about 31 m at 17.5 m/s.
         assert!(b.pos[2] < 150.0 - 25.0 && b.pos[0].abs() < 0.01, "{:?}", b.pos);
         assert!((15.0..20.0).contains(&b.speed()), "{} m/s", b.speed());
         run(&mut car, &m, throttle(1.0), 240);
-        assert!((23.0..=TOP_SPEED).contains(&car.body.speed()), "{} m/s", car.body.speed());
+        assert!((23.0..=CAR.top_speed).contains(&car.rig.body.speed()), "{} m/s", car.rig.body.speed());
     }
 
     #[test]
@@ -612,13 +1040,13 @@ spawn 0 0 0 0
         let m = map(FLAT);
         let mut car = car_at([0.0; 3], 0.0);
         run(&mut car, &m, throttle(1.0), 60);
-        let fast = car.body.speed();
+        let fast = car.rig.body.speed();
         run(&mut car, &m, throttle(-1.0), 40);
-        let fwd = rotate(car.body.rot, [0.0, 0.0, -1.0]);
-        assert!(dot(car.body.vel, fwd) < 0.0, "still rolling forward after braking from {fast} m/s");
+        let fwd = rotate(car.rig.body.rot, [0.0, 0.0, -1.0]);
+        assert!(dot(car.rig.body.vel, fwd) < 0.0, "still rolling forward after braking from {fast} m/s");
         run(&mut car, &m, throttle(-1.0), 150);
-        let speed = car.body.speed();
-        assert!((8.0..=REVERSE_SPEED).contains(&speed), "{speed} m/s in reverse");
+        let speed = car.rig.body.speed();
+        assert!((8.0..=CAR.reverse_speed).contains(&speed), "{speed} m/s in reverse");
     }
 
     #[test]
@@ -627,7 +1055,7 @@ spawn 0 0 0 0
         let mut car = car_at([0.0; 3], 0.0);
         run(&mut car, &m, throttle(1.0), 30);
         run(&mut car, &m, throttle(0.0), 30 * 8);
-        assert!(car.body.speed() < 0.05, "{} m/s", car.body.speed());
+        assert!(car.rig.body.speed() < 0.05, "{} m/s", car.rig.body.speed());
     }
 
     #[test]
@@ -635,10 +1063,10 @@ spawn 0 0 0 0
         let m = map(FLAT);
         let mut car = car_at([0.0; 3], 0.0);
         run(&mut car, &m, throttle(1.0), 30);
-        run(&mut car, &m, Some(Controls { steer: 1.0, throttle: 0.5 }), 30);
-        let fwd = rotate(car.body.rot, [0.0, 0.0, -1.0]);
+        run(&mut car, &m, Some(Controls { steer: 1.0, throttle: 0.5, ..Default::default() }), 30);
+        let fwd = rotate(car.rig.body.rot, [0.0, 0.0, -1.0]);
         // Facing -Z, right is +X.
-        assert!(fwd[0] > 0.5 && car.body.pos[0] > 1.0, "facing {fwd:?} at {:?}", car.body.pos);
+        assert!(fwd[0] > 0.5 && car.rig.body.pos[0] > 1.0, "facing {fwd:?} at {:?}", car.rig.body.pos);
         assert!(up(&car)[1] > 0.95, "rolled over turning");
     }
 
@@ -647,18 +1075,18 @@ spawn 0 0 0 0
         let m = map(FLAT);
         let mut car = car_at([0.0, 4.0, 0.0], 0.3);
         run(&mut car, &m, None, 90);
-        assert!((car.body.pos[1] - 0.75).abs() < 0.03 && up(&car)[1] > 0.99, "{:?}", car.body);
+        assert!((car.rig.body.pos[1] - 0.75).abs() < 0.03 && up(&car)[1] > 0.99, "{:?}", car.rig.body);
     }
 
     #[test]
     fn upside_down_it_rests_on_its_roof() {
         let m = map(FLAT);
         let mut car = car_at([0.0, 2.0, 0.0], 0.0);
-        car.body.rot = mul([0.0, 0.0, 1.0, 0.0], car.body.rot);
+        car.rig.body.rot = mul([0.0, 0.0, 1.0, 0.0], car.rig.body.rot);
         run(&mut car, &m, throttle(1.0), 120);
         // The cabin's roof is 1 m above the centre.
         assert!(up(&car)[1] < -0.95, "turned back over: {:?}", up(&car));
-        assert!((car.body.pos[1] - 1.0).abs() < 0.03 && car.body.speed() < 0.05, "{:?}", car.body);
+        assert!((car.rig.body.pos[1] - 1.0).abs() < 0.03 && car.rig.body.speed() < 0.05, "{:?}", car.rig.body);
     }
 
     /// A 3 m wall across the car's path at z -20..-19.5, and an 18 degree
@@ -680,8 +1108,8 @@ spawn 0 0 50 0
         let impact = run(&mut car, &m, throttle(1.0), 150);
         assert!(impact > 15.0, "hit at {impact} m/s");
         // It stops at the wall rather than going through.
-        assert!(car.body.pos[2] > -19.5 + 1.9, "{:?}", car.body.pos);
-        assert!(car.body.speed() < 5.0, "{} m/s", car.body.speed());
+        assert!(car.rig.body.pos[2] > -19.5 + 1.9, "{:?}", car.rig.body.pos);
+        assert!(car.rig.body.speed() < 5.0, "{} m/s", car.rig.body.speed());
 
         // Rolling into it slowly isn't.
         let mut car = car_at([0.0, 0.0, -14.0], 0.0);
@@ -695,19 +1123,19 @@ spawn 0 0 50 0
         let mut car = car_at([40.0, 0.0, 30.0], 0.0);
         let mut airborne = 0;
         let mut highest = 0.0f32;
-        let solids = Solids::near(&m, car.body.pos, 1000.0);
+        let solids = Solids::near(&m, car.rig.body.pos, 1000.0);
         for _ in 0..150 {
             car.step(throttle(1.0), &m);
-            highest = highest.max(car.body.pos[1]);
+            highest = highest.max(car.rig.body.pos[1]);
             let down = scale(up(&car), -1.0);
-            let touching = MOUNTS.iter().any(|&w| solids.raycast(car.body.to_world(w), down, 0.7) < 0.7);
+            let touching = CAR.mounts.iter().any(|&w| solids.raycast(car.rig.body.to_world(w), down, 0.7) < 0.7);
             if !touching {
                 airborne += 1;
             }
         }
         // Off the end of the platform at z = -10, it flies for a while.
         assert!(airborne > 10 && highest > 2.5, "{airborne} ticks in the air, {highest} m up");
-        assert!(car.body.pos[2] < -15.0 && car.body.pos[1] > 0.4, "{:?}", car.body.pos);
+        assert!(car.rig.body.pos[2] < -15.0 && car.rig.body.pos[1] > 0.4, "{:?}", car.rig.body.pos);
     }
 
     #[test]
@@ -717,7 +1145,7 @@ spawn 0 0 50 0
         let mut car = car_at([42.3, 0.0, 42.0], 0.0);
         run(&mut car, &m, throttle(1.0), 180);
         assert!(up(&car)[1] < -0.99, "still upright: {:?}", up(&car));
-        assert!((car.body.pos[1] - 1.0).abs() < 0.03, "{:?}", car.body.pos);
+        assert!((car.rig.body.pos[1] - 1.0).abs() < 0.03, "{:?}", car.rig.body.pos);
     }
 
     #[test]
@@ -725,9 +1153,9 @@ spawn 0 0 50 0
         let m = map(WALLS);
         let mut car = car_at([40.0, 1.7, -3.0], 0.0);
         run(&mut car, &m, None, 60);
-        let parked = car.body.pos;
+        let parked = car.rig.body.pos;
         run(&mut car, &m, None, 60);
-        assert!(len(sub(car.body.pos, parked)) < 0.02, "rolled from {parked:?} to {:?}", car.body.pos);
+        assert!(len(sub(car.rig.body.pos, parked)) < 0.02, "rolled from {parked:?} to {:?}", car.rig.body.pos);
     }
 
     #[test]
@@ -740,5 +1168,159 @@ spawn 0 0 50 0
         assert_eq!(ray_hit(VehicleKind::Car, pos, rot, [10.0, 0.75, 1.1], [-1.0, 0.0, 0.0]), None);
         assert!((distance(VehicleKind::Car, pos, rot, [0.0, 0.75, 2.5]) - 1.5).abs() < 1e-4);
         assert_eq!(distance(VehicleKind::Car, pos, rot, pos), 0.0);
+    }
+
+    fn tank_at(ground: Vec3, yaw: f32) -> Tank {
+        let mut tank = Tank::new();
+        tank.place(ground, yaw);
+        tank
+    }
+
+    #[test]
+    fn tanks_settle_and_drive_slowly() {
+        let m = map(FLAT);
+        let mut tank = tank_at([0.0, 0.0, 150.0], 0.0);
+        run(&mut tank, &m, None, 60);
+        let b = tank.rig.body;
+        assert!((b.pos[1] - 0.9).abs() < 0.02 && b.speed() < 0.01 && up(&tank)[1] > 0.999, "{b:?}");
+        run(&mut tank, &m, throttle(1.0), 90);
+        let speed = tank.rig.body.speed();
+        assert!((6.0..10.0).contains(&speed), "{speed} m/s after 3 s");
+        run(&mut tank, &m, throttle(1.0), 150);
+        let speed = tank.rig.body.speed();
+        assert!((10.5..=TANK.top_speed).contains(&speed), "{speed} m/s after 8 s");
+        assert!(tank.rig.body.pos[0].abs() < 0.01, "{:?}", tank.rig.body.pos);
+    }
+
+    #[test]
+    fn tanks_turn_on_the_spot() {
+        let m = map(FLAT);
+        let mut tank = tank_at([0.0; 3], 0.0);
+        run(&mut tank, &m, None, 30);
+        run(&mut tank, &m, Some(Controls { steer: 1.0, ..Default::default() }), 30);
+        // Facing -Z, right is +X.
+        assert!(fwd(&tank)[0] > 0.5, "facing {:?}", fwd(&tank));
+        let moved = len(sub(tank.rig.body.pos, [0.0, 0.9, 0.0]));
+        assert!(moved < 0.05 && up(&tank)[1] > 0.999, "moved {moved} m");
+    }
+
+    #[test]
+    fn turrets_follow_the_aim_as_far_as_they_tip() {
+        let m = map(FLAT);
+        let mut tank = tank_at([0.0; 3], 0.0);
+        let right_and_up = [0.6, 0.8, 0.0];
+        tank.step(Some(Controls { aim: right_and_up, ..Default::default() }), &m);
+        let [yaw, pitch] = tank.aim();
+        assert!((yaw + FRAC_PI_2).abs() < 1e-4 && pitch == 0.5, "{yaw} {pitch}");
+        // The muzzle is out past the hull, and fires along the turret.
+        let [(origin, dir)] = muzzles(VehicleKind::Tank, &tank.rig.body, tank.aim())[..] else { panic!() };
+        assert!(origin[0] > 3.0 && distance(VehicleKind::Tank, tank.rig.body.pos, tank.rig.body.rot, origin) > 0.1);
+        assert!(len(sub(dir, [0.5f32.cos(), 0.5f32.sin(), 0.0])) < 1e-3, "{dir:?}");
+        // Nobody aiming leaves it where it was.
+        tank.step(None, &m);
+        assert_eq!(tank.aim(), [yaw, pitch]);
+    }
+
+    fn plane_at(ground: Vec3, yaw: f32) -> Plane {
+        let mut plane = Plane::new();
+        plane.place(ground, yaw);
+        plane
+    }
+
+    /// A plane in level flight `y` m up at 35 m/s, facing -Z.
+    fn flying(y: f32) -> Plane {
+        let mut plane = plane_at([0.0; 3], 0.0);
+        plane.rig.body = Body { pos: [0.0, y, 0.0], rot: yaw_quat(0.0), vel: [0.0, 0.0, -35.0], spin: [0.0; 3] };
+        plane
+    }
+
+    fn fly(throttle: f32, aim: Vec3) -> Option<Controls> {
+        Some(Controls { throttle, aim, ..Default::default() })
+    }
+
+    #[test]
+    fn planes_take_off_and_climb() {
+        let m = map(FLAT);
+        let mut plane = plane_at([0.0, 0.0, 150.0], 0.0);
+        run(&mut plane, &m, None, 60);
+        assert!((plane.rig.body.pos[1] - 1.2).abs() < 0.05 && plane.rig.body.speed() < 0.01, "{:?}", plane.rig.body);
+        // Full throttle along the ground, then pull up.
+        run(&mut plane, &m, fly(1.0, [0.0, 0.0, -1.0]), 60);
+        assert!(plane.rig.body.pos[1] < 1.5, "off the ground too soon: {:?}", plane.rig.body.pos);
+        let up_a_bit = [0.0, 0.25f32.sin(), -(0.25f32.cos())];
+        run(&mut plane, &m, fly(1.0, up_a_bit), 120);
+        let b = plane.rig.body;
+        assert!(b.pos[1] > 15.0 && b.speed() > 20.0, "{b:?}");
+        assert!(b.pos[0].abs() < 0.01 && up(&plane)[1] > 0.95, "{b:?}");
+    }
+
+    #[test]
+    fn planes_cruise_level_with_the_throttle_left_alone() {
+        let m = map(FLAT);
+        let mut plane = flying(50.0);
+        plane.rig.body.pos[2] = 150.0;
+        run(&mut plane, &m, fly(0.0, [0.0, 0.0, -1.0]), 120);
+        let b = plane.rig.body;
+        assert!((b.pos[1] - 50.0).abs() < 2.0 && (34.0..40.0).contains(&b.speed()), "{b:?}");
+        assert!(len(b.spin) < 0.01 && up(&plane)[1] > 0.999, "{b:?}");
+    }
+
+    #[test]
+    fn planes_turn_round_level_and_bank_into_it() {
+        let m = map(FLAT);
+        let mut plane = flying(50.0);
+        let mut most_bank = 0.0f32;
+        for _ in 0..120 {
+            plane.step(fly(0.0, [0.0, 0.0, 1.0]), &m);
+            most_bank = most_bank.max(up(&plane)[0].abs());
+        }
+        let b = plane.rig.body;
+        assert!(fwd(&plane)[2] > 0.95, "facing {:?}", fwd(&plane));
+        assert!((b.pos[1] - 50.0).abs() < 10.0 && b.speed() > 25.0, "{b:?}");
+        assert!(most_bank > 0.3, "banked at most {most_bank}");
+    }
+
+    #[test]
+    fn steering_rolls_planes() {
+        let m = map(FLAT);
+        let mut plane = flying(50.0);
+        // Rolling right puts the right wing down.
+        run(&mut plane, &m, Some(Controls { steer: 1.0, ..Default::default() }), 10);
+        let right = rotate(plane.rig.body.rot, [1.0, 0.0, 0.0]);
+        assert!(right[1] < -0.3, "right wing at {right:?}");
+    }
+
+    #[test]
+    fn planes_turn_back_from_the_bounds() {
+        let m = map(FLAT);
+        let mut plane = flying(50.0);
+        plane.rig.body.pos[2] = -150.0;
+        run(&mut plane, &m, fly(1.0, [0.0, 0.0, -1.0]), 300);
+        let b = plane.rig.body;
+        assert!(b.pos[2] > -200.0 + 5.0 && b.pos[1] > 30.0, "{b:?}");
+    }
+
+    #[test]
+    fn empty_planes_come_down() {
+        let m = map(FLAT);
+        let mut plane = flying(30.0);
+        plane.rig.body.pos[2] = 150.0;
+        let impact = run(&mut plane, &m, None, 300);
+        let b = plane.rig.body;
+        // It lands on its wheels, gently enough not to crash, and stops.
+        assert!(b.pos[1] < 1.5 && up(&plane)[1] > 0.99 && impact < 10.0, "{b:?} hit at {impact} m/s");
+        assert!(b.speed() < 0.2, "{b:?}");
+    }
+
+    #[test]
+    fn planes_brake_on_the_ground_and_never_reverse() {
+        let m = map(FLAT);
+        let mut plane = plane_at([0.0, 0.0, 150.0], 0.0);
+        run(&mut plane, &m, fly(1.0, [0.0, 0.0, -1.0]), 30);
+        let fast = plane.rig.body.speed();
+        run(&mut plane, &m, fly(-1.0, [0.0, 0.0, -1.0]), 90);
+        let b = plane.rig.body;
+        assert!(fast > 5.0 && b.speed() < 0.05, "{fast} m/s, then {b:?}");
+        assert!(dot(b.vel, fwd(&plane)) > -0.05);
     }
 }

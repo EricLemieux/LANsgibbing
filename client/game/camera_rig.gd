@@ -1,6 +1,7 @@
 extends Camera3D
 ## The view, and your own gun in front of it. main.gd places it each frame,
-## at your eye (first_person) or behind the vehicle you're in (chase), then
+## at your eye (first_person), behind the vehicle you're in (chase), or
+## looking where you aim over one with a gun that you drive (aim_chase), then
 ## update() adds the zoom, recoil and shake on top and moves the gun.
 ## Recoil and shake only move what's drawn: where you aim is main.gd's _yaw
 ## and _pitch.
@@ -49,6 +50,14 @@ const ADS_KICK := 0.3
 const CHASE_DISTANCE := 7.0
 const CHASE_LOOK_HEIGHT := 1.0
 const CHASE_ELEVATION := 0.35
+## Driving a vehicle with a gun, the camera looks along your aim through a
+## point AIM_LOOK_HEIGHT over the vehicle's top, from AIM_BACK metres plus
+## twice the vehicle's reach behind it, so the crosshair is where it aims.
+## Over a turret it looks TURRET_TILT radians further down, so the barrel
+## shows past the turret; the turret aims at what the crosshair is on anyway.
+const AIM_LOOK_HEIGHT := 1.5
+const AIM_BACK := 2.0
+const TURRET_TILT := 0.2
 
 ## The field of view in degrees when not zoomed.
 var base_fov := 75.0
@@ -87,6 +96,26 @@ func chase(v: Dictionary, yaw: float, pitch: float) -> void:
 	at.y = maxf(at.y, 0.3)
 	position = at
 	look_at(target)
+
+
+## Looks along `yaw` and `pitch` from behind and above vehicle `v` (as
+## interpolation samples it), pulled in front of any wall in the way.
+func aim_chase(v: Dictionary, yaw: float, pitch: float) -> void:
+	if P.VEHICLES[v.kind].gun.turret != null:
+		pitch -= TURRET_TILT
+	var reach := 0.0
+	var top := 0.0
+	for b in P.VEHICLES[v.kind].boxes:
+		reach = maxf(reach, b[0].length() + b[1].length())
+		top = maxf(top, b[0].y + b[1].y)
+	var target: Vector3 = v.pos + Vector3.UP * (top + AIM_LOOK_HEIGHT)
+	var back := Basis.from_euler(Vector3(pitch, yaw, 0.0)) * Vector3.BACK
+	var distance := AIM_BACK + 2.0 * reach
+	var room: float = Net.map.raycast(target, back, distance) if Net.map != null else distance
+	var at := target + back * maxf(room - 0.3, 1.0)
+	at.y = maxf(at.y, 0.3)
+	position = at
+	rotation = Vector3(pitch, yaw, 0.0)
 
 
 ## Once placed for this frame: tips and shakes the view, zooms in or out,

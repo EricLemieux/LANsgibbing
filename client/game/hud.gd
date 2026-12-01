@@ -35,6 +35,8 @@ var _stats: Label
 var _health_label: Label
 var _vehicle_label: Label
 var _crosshair: Label
+## Where a plane's guns point, which lags the crosshair while it turns.
+var _gun_marker: Label
 var _weapon_label: Label
 var _prompt_label: Label
 var _screen_flash: ColorRect
@@ -102,14 +104,19 @@ func set_prompt(text: String) -> void:
 
 
 ## The vehicle we're in, as interpolation draws it, with its health, speed
-## and our seat; {} when on foot.
-func set_vehicle(riding: Dictionary, driving: bool) -> void:
+## and our seat; {} when on foot. `reload` is the seconds until its gun can
+## fire again, or below 0 to say nothing about it.
+func set_vehicle(riding: Dictionary, driving: bool, reload := -1.0) -> void:
 	_vehicle_label.visible = not riding.is_empty()
 	if riding.is_empty():
 		return
 	_vehicle_label.text = "%s %d HP   %d km/h   %s" % [
 		P.VEHICLES[riding.kind].name, riding.health, roundi(riding.vel.length() * 3.6),
 		"driving" if driving else "passenger"]
+	if reload > 0.0:
+		_vehicle_label.text += "   reloading %.1f s" % reload
+	elif reload == 0.0:
+		_vehicle_label.text += "   ready to fire"
 
 
 func set_stats(text: String) -> void:
@@ -118,6 +125,13 @@ func set_stats(text: String) -> void:
 
 func show_crosshair(on: bool) -> void:
 	_crosshair.visible = on
+
+
+## Puts the gun marker at `at` on screen, or hides it when `on` is false.
+func show_gun_marker(on: bool, at := Vector2.ZERO) -> void:
+	_gun_marker.visible = on
+	if on:
+		_gun_marker.position = at - _gun_marker.size / 2
 
 
 ## Tints the screen `colour` and fades it out.
@@ -229,6 +243,11 @@ func _build() -> void:
 
 	_crosshair = _centered_label("+")
 	_overlay.add_child(_crosshair)
+	_gun_marker = Label.new()
+	_gun_marker.text = "( )"
+	_gun_marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_gun_marker.hide()
+	_overlay.add_child(_gun_marker)
 
 	_death_label = _centered_label("")
 	_death_label.add_theme_font_size_override("font_size", 32)

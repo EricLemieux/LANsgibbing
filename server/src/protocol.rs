@@ -155,6 +155,8 @@ pub struct LocalBox {
 #[repr(u8)]
 pub enum VehicleKind {
     Car = 1,
+    Tank = 2,
+    Plane = 3,
 }
 
 pub struct VehicleStats {
@@ -165,11 +167,36 @@ pub struct VehicleStats {
     /// them; the map collides with their surfaces.
     pub boxes: &'static [LocalBox],
     /// Wheel centres at rest, and their radius. Only drawn.
-    pub wheels: [[f32; 3]; 4],
+    pub wheels: &'static [[f32; 3]],
     pub wheel_radius: f32,
     /// How high the centre of mass sits above the ground at rest. A vehicle
     /// spawns this far above its spawner.
     pub ride_height: f32,
+    /// What the driver fires, if anything.
+    pub gun: Option<VehicleGun>,
+}
+
+/// A vehicle's gun, fired by its driver holding fire.
+pub struct VehicleGun {
+    /// What each shot is: its damage, whether it's a rocket, and how
+    /// clients draw it.
+    pub weapon: Weapon,
+    /// Server ticks from one shot to the next. Vehicles aren't predicted, so
+    /// this counts ticks rather than inputs.
+    pub fire_interval: u32,
+    /// Where shots leave from, one from each per shot, in the turret's frame
+    /// if there is one and otherwise the vehicle's. Each fires along that
+    /// frame's -Z.
+    pub muzzles: &'static [[f32; 3]],
+    pub turret: Option<Turret>,
+}
+
+/// A gun that turns to where the driver looks: about the vehicle's Y
+/// through `pivot` (in the vehicle's frame), any way round, then up or down
+/// within `pitch` (radians, positive up).
+pub struct Turret {
+    pub pivot: [f32; 3],
+    pub pitch: [f32; 2],
 }
 
 const CAR_BOXES: [LocalBox; 2] = [
@@ -178,17 +205,69 @@ const CAR_BOXES: [LocalBox; 2] = [
     LocalBox { centre: [0.0, 0.725, 0.2], half: [0.85, 0.275, 1.1] },
 ];
 
-const VEHICLE_STATS: [VehicleStats; 1] = [VehicleStats {
-    name: "car",
-    health: 500,
-    boxes: &CAR_BOXES,
-    wheels: [[-0.85, -0.4, -1.35], [0.85, -0.4, -1.35], [-0.85, -0.4, 1.35], [0.85, -0.4, 1.35]],
-    wheel_radius: 0.35,
-    ride_height: 0.75,
-}];
+const TANK_BOXES: [LocalBox; 2] = [
+    // Hull, tracks included, then the turret: square, so it covers the
+    // round turret drawn on it whichever way that turns.
+    LocalBox { centre: [0.0, 0.0, 0.0], half: [1.6, 0.5, 3.0] },
+    LocalBox { centre: [0.0, 0.8, 0.3], half: [1.0, 0.3, 1.0] },
+];
+
+const PLANE_BOXES: [LocalBox; 4] = [
+    // Fuselage, wings, tailplane, fin.
+    LocalBox { centre: [0.0, 0.0, 0.0], half: [0.6, 0.6, 3.5] },
+    LocalBox { centre: [0.0, 0.0, -0.3], half: [5.0, 0.08, 0.9] },
+    LocalBox { centre: [0.0, 0.2, 3.0], half: [1.8, 0.06, 0.45] },
+    LocalBox { centre: [0.0, 1.0, 3.0], half: [0.06, 0.45, 0.45] },
+];
+
+const VEHICLE_STATS: [VehicleStats; 3] = [
+    VehicleStats {
+        name: "car",
+        health: 500,
+        boxes: &CAR_BOXES,
+        wheels: &[[-0.85, -0.4, -1.35], [0.85, -0.4, -1.35], [-0.85, -0.4, 1.35], [0.85, -0.4, 1.35]],
+        wheel_radius: 0.35,
+        ride_height: 0.75,
+        gun: None,
+    },
+    VehicleStats {
+        name: "tank",
+        health: 1500,
+        boxes: &TANK_BOXES,
+        wheels: &[
+            [-1.3, -0.55, -2.2], [1.3, -0.55, -2.2], [-1.3, -0.55, -1.1], [1.3, -0.55, -1.1], [-1.3, -0.55, 0.0],
+            [1.3, -0.55, 0.0], [-1.3, -0.55, 1.1], [1.3, -0.55, 1.1], [-1.3, -0.55, 2.2], [1.3, -0.55, 2.2],
+        ],
+        wheel_radius: 0.35,
+        ride_height: 0.9,
+        gun: Some(VehicleGun {
+            weapon: Weapon::Rocket,
+            fire_interval: 90,
+            muzzles: &[[0.0, 0.2, -3.6]],
+            // Tipped down any further, the barrel would go through the hull.
+            turret: Some(Turret { pivot: [0.0, 0.8, 0.3], pitch: [-0.1, 0.5] }),
+        }),
+    },
+    VehicleStats {
+        name: "plane",
+        health: 300,
+        boxes: &PLANE_BOXES,
+        // Nose wheel, then the main wheels under the wings.
+        wheels: &[[0.0, -0.9, -2.5], [-1.2, -0.9, 0.5], [1.2, -0.9, 0.5]],
+        wheel_radius: 0.3,
+        ride_height: 1.2,
+        gun: Some(VehicleGun {
+            weapon: Weapon::Rifle,
+            fire_interval: 6,
+            // One on each wing, just ahead of it.
+            muzzles: &[[-2.5, 0.0, -1.3], [2.5, 0.0, -1.3]],
+            turret: None,
+        }),
+    },
+];
 
 impl VehicleKind {
-    pub const ALL: [VehicleKind; 1] = [VehicleKind::Car];
+    pub const ALL: [VehicleKind; 3] = [VehicleKind::Car, VehicleKind::Tank, VehicleKind::Plane];
 
     pub fn stats(self) -> &'static VehicleStats {
         &VEHICLE_STATS[self as usize - 1]
@@ -362,6 +441,9 @@ pub struct VehicleState {
     pub rot: [f32; 4],
     pub health: u16,
     pub colour: u32,
+    /// The turret's yaw (positive left) and pitch (positive up) in the
+    /// vehicle's frame, radians. Both 0 for vehicles without one.
+    pub aim: [f32; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -709,6 +791,7 @@ impl ServerMsg {
                         rot: [r.f32()?, r.f32()?, r.f32()?, r.f32()?],
                         health: r.u16()?,
                         colour: r.u32()?,
+                        aim: [r.f32()?, r.f32()?],
                     });
                 }
                 ServerMsg::Snapshot { tick, last_input_seq, entities, vehicles }
@@ -854,6 +937,7 @@ impl ServerMsg {
                     v.rot.iter().for_each(|&c| w.f32(c));
                     w.u16(v.health);
                     w.u32(v.colour);
+                    v.aim.iter().for_each(|&a| w.f32(a));
                 }
             }
         }
@@ -994,6 +1078,16 @@ mod tests {
                     rot: [0.0, 0.38, 0.0, 0.92],
                     health: 480,
                     colour: VEHICLE_COLOUR,
+                    aim: [0.0; 2],
+                },
+                VehicleState {
+                    id: 2,
+                    kind: VehicleKind::Tank,
+                    pos: [3.0, 0.9, 4.0],
+                    rot: [0.0, 0.0, 0.0, 1.0],
+                    health: 1500,
+                    colour: 0x123456,
+                    aim: [-2.5, 0.3],
                 }],
             },
         ];
@@ -1039,6 +1133,7 @@ mod tests {
         }
         assert_eq!(VehicleKind::from_u8(0), None);
         assert_eq!(VehicleKind::Car.stats().health, 500);
+        assert_eq!(VehicleKind::from_name("plane"), Some(VehicleKind::Plane));
     }
 
     #[test]

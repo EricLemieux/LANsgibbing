@@ -152,8 +152,14 @@ struct VehicleSlot {
     health: u16,
     /// Who's inside, in seat order. The first drives.
     occupants: Vec<u8>,
-    /// From the driver's last simulated input.
+    /// From the driver's last simulated input: how they drive, whether
+    /// they hold fire, and the time they saw the world at, for lag
+    /// compensating the gun's shots.
     controls: Controls,
+    trigger: bool,
+    view: Option<f64>,
+    /// The gun can fire again from this tick.
+    ready_tick: u32,
     /// Whoever drove it last, even if they've got out since. They get the
     /// kill if it runs someone over or crashes with nobody at the wheel.
     last_driver: Option<u8>,
@@ -171,6 +177,27 @@ impl VehicleSlot {
     fn blame(&self) -> Option<u8> {
         self.driver().or(self.last_driver)
     }
+}
+
+/// A hitscan shot fired this tick, to trace once everyone has moved.
+struct Shot {
+    shooter: u8,
+    weapon: Weapon,
+    origin: Vec3,
+    dir: Vec3,
+    /// The shooter's view time, for lag compensation (see `pose_at`).
+    view: Option<f64>,
+    /// The vehicle it was fired from, which it can't hit.
+    vehicle: Option<usize>,
+}
+
+/// A rocket fired this tick, to launch once rockets already in flight have
+/// moved.
+struct Launch {
+    shooter: u8,
+    origin: Vec3,
+    dir: Vec3,
+    vehicle: Option<usize>,
 }
 
 /// What a shot hit first.
@@ -191,6 +218,8 @@ struct Rocket {
     origin: Vec3,
     dir: Vec3,
     fired: u32,
+    /// The vehicle it was fired from, which it flies through.
+    vehicle: Option<usize>,
 }
 
 /// One weapon spawner's state.
@@ -317,6 +346,7 @@ impl World {
                     rot: b.rot,
                     health: c.health,
                     colour: c.colour,
+                    aim: c.model.aim(),
                 }
             })
             .collect()
@@ -407,10 +437,11 @@ impl World {
     }
 
     /// One tick: respawns and spawner refills, then every player's input,
-    /// then vehicles, then every shot, then rockets, then vehicles blowing up,
-    /// then health packs and interactions. Each shot is traced against other players and
-    /// vehicles as they were at the input's view time (see `pose_at`), and
-    /// against the map as it is. Rockets meet everything as it is now.
+    /// then vehicles and their guns, then every shot, then rockets, then
+    /// vehicles blowing up, then health packs and interactions. Each shot is
+    /// traced against other players and vehicles as they were at the
+    /// shooter's view time (see `pose_at`), and against the map as it is.
+    /// Rockets meet everything as it is now.
     ///
     /// A player with no queued input isn't simulated at all that tick, not
     /// even gravity. Their state then depends only on the inputs received,
@@ -444,8 +475,8 @@ impl World {
             }
         }
 
-        let mut shooters = Vec::new();
-        let mut launchers = Vec::new();
+        let mut shots = Vec::new();
+        let mut launches = Vec::new();
         let mut interacting = Vec::new();
         for (id, slot) in self.players.iter_mut().enumerate() {
             let Some(p) = slot else { continue };
@@ -453,11 +484,20 @@ impl World {
             p.last_input_seq = input.seq;
             let action = step_player(p, &input, &self.map);
             if let Some(car) = p.vehicle.map(|v| &mut self.vehicles[v]).filter(|c| c.driver() == Some(id as u8)) {
-                car.controls = Controls { steer: input.move_x.clamp(-1.0, 1.0), throttle: input.move_y.clamp(-1.0, 1.0) };
+                car.controls = Controls {
+                    steer: input.move_x.clamp(-1.0, 1.0),
+                    throttle: input.move_y.clamp(-1.0, 1.0),
+                    aim: aim_dir(p.yaw, p.pitch),
+                };
+                car.trigger = input.buttons & BTN_FIRE != 0;
+                car.view = input.view_time();
             }
+            let (shooter, origin, dir) = (id as u8, p.eye(), aim_dir(p.yaw, p.pitch));
             match action.fired {
-                Some(weapon) if weapon.stats().rocket => launchers.push(id as u8),
-                Some(weapon) => shooters.push((id as u8, weapon, input.view_time())),
+                Some(weapon) if weapon.stats().rocket => launches.push(Launch { shooter, origin, dir, vehicle: None }),
+                Some(weapon) => {
+                    shots.push(Shot { shooter, weapon, origin, dir, view: input.view_time(), vehicle: None });
+                }
                 None => {}
             }
             if action.interact {
@@ -465,11 +505,12 @@ impl World {
             }
         }
         self.step_vehicles();
+        self.fire_vehicles(&mut shots, &mut launches);
 
         // Trace every shot before applying damage, so two players who fire
         // on the same tick can trade kills.
-        let shots: Vec<_> = shooters.iter().map(|&(id, weapon, view)| (id, weapon, self.trace_shot(id, view))).collect();
-        for (shooter, weapon, (origin, end, target)) in shots {
+        let traced: Vec<_> = shots.iter().map(|shot| self.trace_shot(shot)).collect();
+        for (Shot { shooter, weapon, origin, .. }, (end, target)) in shots.into_iter().zip(traced) {
             let (hit, headshot) = match target {
                 Some(Target::Player(id, head)) => (Some(id), head),
                 _ => (None, false),
@@ -490,8 +531,8 @@ impl World {
         }
         // Rockets fired this tick sit at the muzzle until the next.
         self.step_rockets();
-        for id in launchers {
-            self.launch_rocket(id);
+        for launch in launches {
+            self.launch_rocket(launch);
         }
         self.blow_up_wrecks();
 
@@ -552,19 +593,40 @@ impl World {
         }
     }
 
-    fn launch_rocket(&mut self, shooter: u8) {
-        let p = self.player(shooter).unwrap();
-        let (origin, dir) = (p.eye(), aim_dir(p.yaw, p.pitch));
+    /// Every vehicle whose driver holds fire fires its gun, if it has one
+    /// and it's ready: a shot or rocket from each muzzle, credited to the
+    /// driver.
+    fn fire_vehicles(&mut self, shots: &mut Vec<Shot>, launches: &mut Vec<Launch>) {
+        for (v, car) in self.vehicles.iter_mut().enumerate() {
+            let kind = car.model.kind();
+            let (Some(shooter), Some(gun)) = (car.driver(), &kind.stats().gun) else { continue };
+            if !car.alive || !car.trigger || self.tick < car.ready_tick {
+                continue;
+            }
+            car.ready_tick = self.tick + gun.fire_interval;
+            for (origin, dir) in vehicle::muzzles(kind, car.model.body(), car.model.aim()) {
+                if gun.weapon.stats().rocket {
+                    launches.push(Launch { shooter, origin, dir, vehicle: Some(v) });
+                } else {
+                    shots.push(Shot { shooter, weapon: gun.weapon, origin, dir, view: car.view, vehicle: Some(v) });
+                }
+            }
+        }
+    }
+
+    fn launch_rocket(&mut self, launch: Launch) {
+        let Launch { shooter, origin, dir, vehicle } = launch;
         let rocket = self.next_rocket;
         self.next_rocket = rocket.wrapping_add(1);
-        self.rockets.push(Rocket { id: rocket, owner: Some(shooter), origin, dir, fired: self.tick });
+        self.rockets.push(Rocket { id: rocket, owner: Some(shooter), origin, dir, fired: self.tick, vehicle });
         self.events.push(GameEvent::RocketFired { rocket, shooter, tick: self.tick, origin, dir });
     }
 
     /// Moves every rocket one tick along its path. One that meets a player,
     /// vehicle, map box, the floor or the edge of the bounds on the way blows
     /// up there, and one that has flown ROCKET_LIFETIME_TICKS blows up where
-    /// it is. Whoever fired it can't hit themselves directly.
+    /// it is. Whoever fired it can't hit themselves directly, nor the vehicle
+    /// it was fired from.
     fn step_rockets(&mut self) {
         let step = ROCKET_SPEED * DT;
         let mut i = 0;
@@ -572,7 +634,7 @@ impl World {
             let r = &self.rockets[i];
             let age = self.tick.wrapping_sub(r.fired);
             let from = add(r.origin, scale(r.dir, (age - 1) as f32 * step));
-            let (t, target) = self.rocket_hit(r.owner, from, r.dir, step);
+            let (t, target) = self.rocket_hit(r.owner, r.vehicle, from, r.dir, step);
             if t < step || age >= ROCKET_LIFETIME_TICKS {
                 let short = if t < step { BLAST_STANDOFF } else { 0.0 };
                 let at = add(from, scale(r.dir, (t - short).max(0.0)));
@@ -589,7 +651,7 @@ impl World {
     /// vehicles move before rockets, so one can move over the point a rocket
     /// has reached. The ray tests miss from inside a box, so that's checked
     /// first: a rocket inside someone's body or a vehicle hits it there.
-    fn rocket_hit(&self, owner: Option<u8>, from: Vec3, dir: Vec3, max_t: f32) -> (f32, Option<Target>) {
+    fn rocket_hit(&self, owner: Option<u8>, own: Option<usize>, from: Vec3, dir: Vec3, max_t: f32) -> (f32, Option<Target>) {
         let mut max_t = self.map.raycast(from, dir, max_t);
         // The bounds are walls to rockets, as to players.
         let [x0, z0, x1, z1] = self.map.bounds;
@@ -608,7 +670,7 @@ impl World {
                 target = Some(Target::Player(id, head));
             }
         }
-        for (v, car) in self.vehicles.iter().enumerate().filter(|(_, c)| c.alive) {
+        for (v, car) in self.vehicles.iter().enumerate().filter(|&(v, c)| c.alive && Some(v) != own) {
             let (kind, b) = (car.model.kind(), car.model.body());
             let hit = if vehicle::distance(kind, b.pos, b.rot, from) == 0.0 {
                 Some(0.0)
@@ -723,6 +785,8 @@ impl World {
         car.alive = true;
         car.health = spawner.kind.stats().health;
         car.controls = Controls::default();
+        car.trigger = false;
+        car.ready_tick = 0;
         car.last_driver = None;
         car.wrecked_by = None;
         car.colour = VEHICLE_COLOUR;
@@ -824,15 +888,14 @@ impl World {
             .collect()
     }
 
-    /// Returns (origin, end, what it hit). The ray starts at the shooter's
-    /// eye now and stops at the first hitbox, vehicle, map box, the floor, or
-    /// WEAPON_RANGE. Hitboxes and vehicles are where they were at `view`
-    /// (None means now). A player must be on foot and alive both then and
-    /// now, and a vehicle not destroyed.
-    fn trace_shot(&self, shooter: u8, view: Option<f64>) -> (Vec3, Vec3, Option<Target>) {
-        let s = self.player(shooter).unwrap();
-        let origin = s.eye();
-        let dir = aim_dir(s.yaw, s.pitch);
+    /// Returns where a shot ends and what it hit there. The ray stops at the
+    /// first hitbox, vehicle, map box, the floor, or WEAPON_RANGE. Hitboxes
+    /// and vehicles are where they were at the shot's view time (None means
+    /// now). A player must be on foot and alive both then and now, and a
+    /// vehicle not destroyed. It can't hit the shooter or the vehicle it was
+    /// fired from.
+    fn trace_shot(&self, shot: &Shot) -> (Vec3, Option<Target>) {
+        let &Shot { shooter, origin, dir, view, vehicle: own, .. } = shot;
         let view = view.unwrap_or(self.tick as f64);
         let mut max_t = self.map.raycast(origin, dir, WEAPON_RANGE);
         let mut target = None;
@@ -845,14 +908,14 @@ impl World {
                 target = Some(Target::Player(id, head));
             }
         }
-        for (v, car) in self.vehicles.iter().enumerate().filter(|(_, c)| c.alive) {
+        for (v, car) in self.vehicles.iter().enumerate().filter(|&(v, c)| c.alive && Some(v) != own) {
             let Some((pos, rot)) = self.vehicle_pose_at(v, view) else { continue };
             if let Some(t) = vehicle::ray_hit(car.model.kind(), pos, rot, origin, dir).filter(|&t| t < max_t) {
                 max_t = t;
                 target = Some(Target::Vehicle(v));
             }
         }
-        (origin, add(origin, scale(dir, max_t)), target)
+        (add(origin, scale(dir, max_t)), target)
     }
 
     fn damage(&mut self, attacker: u8, victim: u8, amount: u16, cause: KillCause) {
@@ -972,6 +1035,7 @@ impl World {
             car.last_driver = Some(id);
             car.colour = p.colour;
             car.controls = Controls::default();
+            car.trigger = false;
         }
         p.vehicle = Some(v);
         p.pos = car.model.body().pos;
@@ -991,8 +1055,10 @@ impl World {
 
     /// Where someone getting out of vehicle `v` stands: beside the driver's
     /// door (its left), else beside the other side, behind, in front, or on
-    /// top, the first spot inside the bounds and clear of the map. Their
-    /// feet go level with the bottom of a vehicle at rest on its wheels.
+    /// top, the first spot inside the bounds and clear of the map. The sides
+    /// and ends are past the farthest of its boxes, so out of a plane they're
+    /// clear of its wings. Their feet go level with the bottom of a vehicle
+    /// at rest on its wheels, so out of a plane in the air they fall.
     fn exit_spot(&self, v: usize) -> Option<Vec3> {
         let car = &self.vehicles[v];
         let (b, stats) = (car.model.body(), car.model.kind().stats());
@@ -1005,9 +1071,9 @@ impl World {
         }
         let fwd = if len(fwd) < 1e-3 { [0.0, 0.0, -1.0] } else { scale(fwd, 1.0 / len(fwd)) };
         let right = [-fwd[2], 0.0, fwd[0]];
-        let half = stats.boxes[0].half;
-        let side = half[0] + PLAYER_HALF_WIDTH + EXIT_GAP;
-        let end = half[2] + PLAYER_HALF_WIDTH + EXIT_GAP;
+        let reach = |axis: usize| stats.boxes.iter().map(|x| x.centre[axis].abs() + x.half[axis]).fold(0.0, f32::max);
+        let side = reach(0) + PLAYER_HALF_WIDTH + EXIT_GAP;
+        let end = reach(2) + PLAYER_HALF_WIDTH + EXIT_GAP;
         let feet = (b.pos[1] - stats.ride_height).max(0.0);
         let roof = stats.boxes.iter().map(|x| x.centre[1] + x.half[1]).fold(0.0, f32::max);
         let spots = [
@@ -1032,6 +1098,7 @@ impl World {
             return;
         }
         car.controls = Controls::default();
+        car.trigger = false;
         if let Some(next) = car.driver() {
             car.last_driver = Some(next);
             car.colour = self.players[next as usize].as_ref().unwrap().colour;
@@ -1232,6 +1299,9 @@ fn new_vehicles(map: &Map) -> Vec<VehicleSlot> {
                 health: s.kind.stats().health,
                 occupants: Vec::new(),
                 controls: Controls::default(),
+                trigger: false,
+                view: None,
+                ready_tick: 0,
                 last_driver: None,
                 wrecked_by: None,
                 colour: VEHICLE_COLOUR,
@@ -2745,6 +2815,138 @@ weapon 0 0 9 rifle
         assert!(car(&w).occupants.is_empty() && car(&w).last_driver.is_none());
     }
 
+    /// A tank facing -Z at the origin and a plane facing -Z at x = 30, with
+    /// room to fly.
+    const HANGAR_MAP: &str = "\
+lansgibbing-map 1
+name hangar
+bounds -300 -300 300 300
+spawn 0 0 200 0
+spawn 0 0 -200 3.1416
+vehicle 0 0 0 0 tank
+vehicle 30 0 0 0 plane
+";
+
+    /// Player 0 gets into vehicle `v` of HANGAR_MAP from beside its left
+    /// side; player 1 stands at `target`. Returns the next input seq.
+    fn board(v: usize, target: Vec3) -> (World, u32) {
+        let mut w = map_world(HANGAR_MAP);
+        w.add_player(0, "driver".into());
+        w.add_player(1, "target".into());
+        place(&mut w, 0, if v == 0 { [-2.5, 0.0, 0.0] } else { [24.5, 0.0, 0.0] });
+        place(&mut w, 1, target);
+        act(&mut w, 0, 1, 0.0, BTN_INTERACT);
+        assert_eq!(w.player(0).unwrap().vehicle, Some(v));
+        w.drain_events();
+        (w, 2)
+    }
+
+    /// One input for player `id` looking along `yaw` and `pitch`, then a tick.
+    fn aim(w: &mut World, id: u8, seq: u32, move_y: f32, yaw: f32, pitch: f32, buttons: u8) {
+        w.push_input(id, Input { seq, move_y, yaw, pitch, buttons, ..Default::default() });
+        w.step();
+    }
+
+    #[test]
+    fn tanks_fire_rockets_where_the_driver_looks_every_three_seconds() {
+        let (mut w, seq) = board(0, [-20.0, 0.0, -20.0]);
+        // Over the front left corner, at player 1's middle, from the turret.
+        let pivot = [0.0, 0.9 + 0.8, 0.3];
+        let to = sub([-20.0, 0.9, -20.0], pivot);
+        let (yaw, pitch) = ((-to[0]).atan2(-to[2]), to[1].atan2(to[0].hypot(to[2])));
+        let mut fired = Vec::new();
+        let mut events = Vec::new();
+        for i in 0..100 {
+            aim(&mut w, 0, seq + i, 0.0, yaw, pitch, BTN_FIRE);
+            for e in w.drain_events() {
+                if let GameEvent::RocketFired { shooter, tick, origin, dir, .. } = e {
+                    fired.push((shooter, tick, origin, dir));
+                }
+                events.push(e);
+            }
+        }
+        assert_eq!(fired.len(), 2, "{fired:?}");
+        assert_eq!(fired[1].1 - fired[0].1, 90);
+        let (shooter, _, origin, dir) = fired[0];
+        assert_eq!(shooter, 0);
+        // From the end of the barrel, outside the tank, toward player 1.
+        assert!(vehicle::distance(VehicleKind::Tank, w.vehicles[0].model.body().pos, w.vehicles[0].model.body().rot, origin) > 0.1);
+        assert!(len(sub(dir, scale(to, 1.0 / len(to)))) < 0.01, "{dir:?}");
+        assert!(events.contains(&GameEvent::Killed { killer: 0, victim: 1, cause: KillCause::Rocket }), "{events:?}");
+        assert_eq!(w.vehicles[0].health, VehicleKind::Tank.stats().health);
+        let state = &w.vehicle_states()[0];
+        assert!((state.aim[0] - yaw).abs() < 1e-3 && (state.aim[1] - pitch).abs() < 1e-3, "{:?}", state.aim);
+    }
+
+    #[test]
+    fn planes_fire_a_shot_from_each_wing_like_a_rifle() {
+        // Straight ahead of the left wing's gun.
+        let (mut w, seq) = board(1, [27.5, 0.0, -15.0]);
+        let mut shots = Vec::new();
+        for i in 0..7 {
+            aim(&mut w, 0, seq + i, 0.0, 0.0, 0.0, BTN_FIRE);
+            shots.extend(w.drain_events().into_iter().filter(|e| matches!(e, GameEvent::Shot { .. })).map(|e| (w.tick, e)));
+        }
+        // Two volleys six ticks apart, a shot from each wing in each.
+        assert_eq!(shots.len(), 4, "{shots:?}");
+        assert_eq!((shots[0].0, shots[2].0 - shots[0].0), (shots[1].0, 6));
+        let mut hits = 0;
+        for (_, shot) in &shots[..2] {
+            let GameEvent::Shot { shooter, weapon, origin, hit, vehicle, .. } = *shot else { unreachable!() };
+            assert_eq!((shooter, weapon, vehicle), (0, Weapon::Rifle, None));
+            assert!((origin[0] - 30.0).abs() > 2.0 && origin[2] < -1.2, "{origin:?}");
+            hits += usize::from(hit == Some(1));
+        }
+        assert_eq!(hits, 1);
+        assert!(w.player(1).unwrap().health < MAX_HEALTH);
+    }
+
+    #[test]
+    fn passengers_and_cars_dont_fire() {
+        let (mut w, _) = board(0, [0.0, 0.0, -20.0]);
+        place(&mut w, 1, [2.5, 0.0, 0.0]);
+        act(&mut w, 1, 1, 0.0, BTN_INTERACT);
+        for i in 0..10 {
+            aim(&mut w, 1, 2 + i, 0.0, 0.0, 0.0, BTN_FIRE);
+        }
+        let mut w2 = garage();
+        let seq2 = drive_off(&mut w2);
+        for i in 1..10 {
+            act(&mut w2, 0, seq2 + i, 0.0, BTN_FIRE);
+        }
+        for e in w.drain_events().into_iter().chain(w2.drain_events()) {
+            assert!(!matches!(e, GameEvent::RocketFired { .. } | GameEvent::Shot { .. }), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn bailing_out_of_a_plane_in_the_air_is_safe() {
+        let (mut w, mut seq) = board(1, [0.0, 0.0, 250.0]);
+        // Take off down -Z and climb.
+        for i in 0..240 {
+            let pitch = if i < 75 { 0.0 } else { 0.3 };
+            aim(&mut w, 0, seq, 1.0, 0.0, pitch, 0);
+            seq += 1;
+        }
+        let plane = *w.vehicles[1].model.body();
+        assert!(plane.pos[1] > 20.0, "only {:?} up", plane.pos);
+        aim(&mut w, 0, seq, 0.0, 0.0, 0.0, BTN_INTERACT);
+        seq += 1;
+        let p = w.player(0).unwrap();
+        assert!(p.vehicle.is_none() && p.pos[1] > 15.0, "{:?}", p.pos);
+        // Out past the left wing, clear of everything the plane has.
+        let beside = vehicle::distance(VehicleKind::Plane, plane.pos, plane.rot, p.pos);
+        assert!(beside > 0.5, "{beside} m from the plane");
+        // A long fall, and a landing that does no harm.
+        for _ in 0..120 {
+            aim(&mut w, 0, seq, 0.0, 0.0, 0.0, 0);
+            seq += 1;
+        }
+        let p = w.player(0).unwrap();
+        assert_eq!((p.pos[1], p.alive, p.health), (0.0, true, MAX_HEALTH));
+        assert!(!w.drain_events().iter().any(|e| matches!(e, GameEvent::Killed { .. })));
+    }
+
     #[test]
     fn lag_compensation_hits_vehicles_where_they_were_seen() {
         let mut w = garage();
@@ -2827,7 +3029,7 @@ weapon 0 0 9 rifle
         place(&mut w, 1, [0.0, 0.0, -10.0]);
         place(&mut w, 2, [0.0, 0.0, -13.0]);
         w.drain_events();
-        let rocket = || Rocket { id: 7, owner: Some(0), origin: [0.0; 3], dir: [0.0, 0.0, -1.0], fired: 0 };
+        let rocket = || Rocket { id: 7, owner: Some(0), origin: [0.0; 3], dir: [0.0, 0.0, -1.0], fired: 0, vehicle: None };
         // Player 1's nearest point is (0.4, 1, -10.4), sqrt(10.21) m away, so
         // 1 - 3.2 / 3.5 of the damage. Player 2's is as far, but the wall is
         // in the way of it and of their middle.
@@ -2909,7 +3111,7 @@ weapon 0 0 9 rifle
         // A blast 1 m beside the car takes 1 - 1 / 3.5 of the damage off it,
         // and nothing off who's inside.
         let beside = add(car(&w).model.body().pos, [2.0, 0.0, 0.0]);
-        w.explode(Rocket { id: 7, owner: Some(1), origin: [0.0; 3], dir: [1.0, 0.0, 0.0], fired: 0 }, beside, None);
+        w.explode(Rocket { id: 7, owner: Some(1), origin: [0.0; 3], dir: [1.0, 0.0, 0.0], fired: 0, vehicle: None }, beside, None);
         assert_eq!(w.drain_events(), [GameEvent::RocketExploded { rocket: 7, pos: beside, hit: false }]);
         assert_eq!(car(&w).health, 500 - 357);
         assert_eq!(w.player(0).unwrap().health, MAX_HEALTH);

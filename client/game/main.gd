@@ -39,6 +39,8 @@ const NetStats := preload("res://game/net_stats.gd")
 const MOUSE_SENSITIVITY := 0.0025
 ## Radians per second with the right stick all the way over.
 const STICK_LOOK_SPEED := 3.0
+## A propeller with someone in its plane turns this many radians a second.
+const PROP_SPIN := 40.0
 
 ## Where we aim. The camera adds recoil and shake on top only as drawn.
 var _yaw := 0.0
@@ -66,6 +68,9 @@ var _pad_sprint := false
 var _pad_crouch := false
 var _last_tick := 0
 var _last_ack := 0
+## The server tick the gun of a vehicle we drove last fired on, or -1, to
+## show it reloading.
+var _gun_fired_tick := -1
 var _has_snapshot := false
 
 var _camera: CameraRig
@@ -90,6 +95,7 @@ func _ready() -> void:
     Net.map_loaded.connect(_on_map_loaded)
     Net.spawned.connect(_on_spawned)
     Net.vehicle_destroyed.connect(_on_vehicle_destroyed)
+    Net.rocket_fired.connect(_on_rocket_fired)
     Net.disconnected.connect(_on_disconnected)
     _menu.apply_cmdline()
 
@@ -127,16 +133,19 @@ func _physics_process(_delta: float) -> void:
         return
     var move := Vector2.ZERO
     var buttons := 0
+    var in_vehicle := _prediction.state.vehicle >= 0
     if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-        if _prediction.state.vehicle >= 0:
+        if in_vehicle:
             # The server reads these as steering and throttle while we drive.
             move = Vector2(Input.get_axis("steer_left", "steer_right"), Input.get_axis("reverse", "accelerate"))
         else:
             move = Input.get_vector("move_left", "move_right", "move_back", "move_forward")
         for action in Controls.BUTTONS:
+            # In a vehicle the right trigger drives, so its gun has its own action.
+            var held: String = "vehicle_fire" if in_vehicle and action == "fire" else action
             # just_pressed catches a click or tap that ends between ticks,
             # and mouse wheel steps, which never stay pressed.
-            if Input.is_action_pressed(action) or Input.is_action_just_pressed(action):
+            if Input.is_action_pressed(held) or Input.is_action_just_pressed(held):
                 buttons |= Controls.BUTTONS[action]
         _pad_sprint = _pad_sprint and move.y > 0.0
         if _pad_sprint:
@@ -145,7 +154,8 @@ func _physics_process(_delta: float) -> void:
             buttons |= P.BTN_CROUCH
     # The server rewinds other players to the tick we're drawing them at, so
     # shots land where they looked like they did.
-    var seq := Net.send_input(move, _yaw, _pitch, buttons, _interp.render_tick)
+    var aim := _aim()
+    var seq := Net.send_input(move, aim.x, aim.y, buttons, _interp.render_tick)
     _net_stats.tick(seq != 0)
     var fired := _prediction.apply(seq, move, _yaw, buttons)
     if fired != P.WEAPON_NONE:
@@ -165,15 +175,24 @@ func _process(delta: float) -> void:
     _interp.advance(delta)
     var mine := _prediction.state
     var riding := _interp.sample_vehicle(mine.vehicle) if mine.vehicle >= 0 else {}
+    var driving := not riding.is_empty() and _driving(mine.vehicle)
+    var gun = P.VEHICLES[riding.kind].gun if driving else null
     if riding.is_empty():
         _camera.first_person(_prediction.render_eye(), _yaw, _pitch)
+    elif gun != null:
+        _camera.aim_chase(riding, _yaw, _pitch)
     else:
         _camera.chase(riding, _yaw, _pitch)
     # Sprinting puts the gun away.
     var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty() and not mine.sprinting
     var zoomed := armed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("zoom")
     _camera.update(delta, mine.weapon() if armed else P.WEAPON_NONE, zoomed)
-    _hud.show_crosshair(riding.is_empty())
+    _hud.show_crosshair(riding.is_empty() or gun != null)
+    # A plane's guns fire along its nose, which turns toward the crosshair
+    # but takes a while to get there.
+    var ahead: Vector3 = riding.pos + riding.rot * Vector3.FORWARD * P.WEAPON_RANGE if gun != null else Vector3.ZERO
+    var marked: bool = gun != null and gun.turret == null and not _camera.is_position_behind(ahead)
+    _hud.show_gun_marker(marked, _camera.unproject_position(ahead) if marked else Vector2.ZERO)
 
     for id in _models:
         if id == Net.player_id:
@@ -189,18 +208,19 @@ func _process(delta: float) -> void:
         c.position = s.pos
         c.rotation = Vector3(0.0, s.yaw, 0.0)
         Models.show_gun(c.get_node("Upper/Gun"), P.WEAPON_NONE if s.sprinting else s.weapon)
-    _update_vehicles()
+    _update_vehicles(delta)
     _rockets.update(_interp.render_tick)
 
     if Net.state == Net.State.JOINED:
         _hud.update(_last_tick)
         _hud.set_weapons(mine)
         _hud.set_prompt(_interact_prompt())
-        var driving := false
-        if not riding.is_empty():
-            var inside := _occupants(mine.vehicle)
-            driving = not inside.is_empty() and inside[0] == Net.player_id
-        _hud.set_vehicle(riding, driving)
+        # Only guns slower than a shot a second say when they're ready.
+        var reload := -1.0
+        if gun != null and gun.fire_interval >= P.TICK_RATE:
+            var ready_tick: int = _gun_fired_tick + gun.fire_interval if _gun_fired_tick >= 0 else 0
+            reload = maxf(ready_tick - _last_tick, 0) / float(P.TICK_RATE)
+        _hud.set_vehicle(riding, driving, reload)
         var s := _net_stats
         _hud.set_stats("\n".join([
             "%d fps  frame %.1f ms (max %.1f)  physics %d/s  inputs %d/s" % [
@@ -262,8 +282,10 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
         _model(e.player_id)
         if e.player_id != Net.player_id:
             continue
-        # Getting in, the camera starts out behind the vehicle.
+        # Getting in, the camera starts out behind the vehicle, and its gun's
+        # reload is unknown.
         if e.vehicle >= 0 and _riding < 0:
+            _gun_fired_tick = -1
             for v in vehicles:
                 if v.id == e.vehicle:
                     var ahead: Vector3 = v.rot * Vector3.FORWARD
@@ -285,6 +307,8 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
 
 
 func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, _headshot: bool, weapon: int, vehicle: int) -> void:
+    if shooter == Net.player_id and _prediction.state.vehicle >= 0:
+        _gun_fired_tick = _last_tick
     if hit >= 0:
         # Our own model isn't drawn, so neither is our blood.
         if hit != Net.player_id:
@@ -292,11 +316,16 @@ func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, _head
     elif vehicle >= 0 or origin.distance_to(end) < P.WEAPON_RANGE - 0.01:
         # Short of full range with nobody hit means it stopped on a wall.
         _effects.spark(end, (end - origin).normalized())
-    # Our own tracer was drawn when we fired.
-    if shooter == Net.player_id:
+    # Our own tracer was drawn when we fired, unless a vehicle's gun fired it.
+    if shooter == Net.player_id and _prediction.state.vehicle < 0:
         return
     var look: Dictionary = Models.WEAPON_LOOKS[weapon]
     _effects.tracer(origin, end, look.tracer, look.tracer_seconds)
+
+
+func _on_rocket_fired(_rocket: int, shooter: int, tick: int, _origin: Vector3, _dir: Vector3) -> void:
+    if shooter == Net.player_id and _prediction.state.vehicle >= 0:
+        _gun_fired_tick = tick
 
 
 ## Gibs where the victim is drawn, which is inside their vehicle if in
@@ -322,6 +351,7 @@ func _on_disconnected() -> void:
     _vehicle_models.clear()
     _latest_entities.clear()
     _riding = -1
+    _gun_fired_tick = -1
     _pad_sprint = false
     _pad_crouch = false
     _camera.reset()
@@ -382,6 +412,27 @@ func _interact_target() -> Dictionary:
             best = {"vehicle": id}
             best_distance = d
     return best
+
+
+## Where we aim, as the yaw and pitch to send. Driving a vehicle with a
+## turret, the camera is above and behind it, so that's from the turret to
+## whatever the middle of the view is on (the map, or WEAPON_RANGE away),
+## and it fires at what the crosshair is on.
+func _aim() -> Vector2:
+    var mine := _prediction.state
+    var v := _interp.sample_vehicle(mine.vehicle) if mine.vehicle >= 0 and _driving(mine.vehicle) else {}
+    if v.is_empty() or P.VEHICLES[v.kind].gun == null or P.VEHICLES[v.kind].gun.turret == null:
+        return Vector2(_yaw, _pitch)
+    var dir := Movement.aim_dir(_yaw, _pitch - CameraRig.TURRET_TILT)
+    var target: Vector3 = _camera.position + dir * Net.map.raycast(_camera.position, dir, P.WEAPON_RANGE)
+    var to: Vector3 = target - (v.pos + v.rot * P.VEHICLES[v.kind].gun.turret.pivot)
+    return Vector2(atan2(-to.x, -to.z), atan2(to.y, Vector2(to.x, to.z).length()))
+
+
+## Whether we're driving `vehicle`, by the newest snapshot.
+func _driving(vehicle: int) -> bool:
+    var inside := _occupants(vehicle)
+    return not inside.is_empty() and inside[0] == Net.player_id
 
 
 ## Who's in a vehicle by the newest snapshot: player IDs in seat order, the
@@ -448,8 +499,9 @@ func _vehicle_model(id: int, kind: int) -> Node3D:
 
 
 ## Shows each vehicle in the newest snapshot where interpolation puts it, in
-## its colour and with who's inside, and hides the rest.
-func _update_vehicles() -> void:
+## its colour and with who's inside, with its turret aimed and its
+## propeller turning while it's flown, and hides the rest.
+func _update_vehicles(delta: float) -> void:
     var present := _interp.latest_vehicles()
     for id in present:
         _vehicle_model(id, present[id].kind)
@@ -463,8 +515,16 @@ func _update_vehicles() -> void:
         if model.get_meta("colour") != v.colour:
             model.set_meta("colour", v.colour)
             model.get_meta("paint").albedo_color = Models.colour(v.colour)
+        var turret := model.get_node_or_null("Turret")
+        if turret != null:
+            turret.rotation.y = v.aim.x
+            turret.get_node("Barrel").rotation.x = v.aim.y
+        var inside := _occupants(id)
+        var prop := model.get_node_or_null("Prop")
+        if prop != null and not inside.is_empty():
+            prop.rotation.z = wrapf(prop.rotation.z + PROP_SPIN * delta, -PI, PI)
         var names := PackedStringArray()
-        for player in _occupants(id):
+        for player in inside:
             names.append(_names.get(player, "?"))
         var label: Label3D = model.get_node("Label")
         label.text = ", ".join(names)

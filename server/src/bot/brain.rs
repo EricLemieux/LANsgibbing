@@ -353,7 +353,7 @@ impl Brain {
             return self.output([0.0; 2], 0);
         }
         if me.vehicle.is_some() {
-            // Bots never mean to get into a car, so get out.
+            // Bots never mean to get into a vehicle, so get out.
             let b = self.press(BTN_INTERACT);
             return self.output([0.0; 2], b);
         }

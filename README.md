@@ -159,7 +159,7 @@ right click to zoom in.
 
 On a gamepad the left stick moves, the right stick looks, the right trigger
 fires, the left trigger zooms, A jumps, X picks up (or gets in or out of a
-car), Y swaps and Back shows the scores.
+vehicle), Y swaps and Back shows the scores.
 
 Maps place weapons with `weapon X Y Z [NAME]` lines. A line without a name
 gives a random weapon each time it fills. In a map scene, add one from the
@@ -194,29 +194,52 @@ Node > HealthPack, and put it where it should sit. Saving the scene, or
 
 ## Vehicles
 
-Cars sit at spawners on the arena and ramps maps (`maps/garage.map` is a
-long empty room with one, for the bots). Walk up to one and press E (X on a
+There are cars, tanks and planes. Cars sit at spawners on the arena and
+ramps maps. `maps/garage.map` is a big field with all three: two planes on
+a runway, cars and tanks in and beside the garage, ramps and a mesa to drive
+over, and bunkers to shoot at. Walk up to a vehicle and press E (X on a
 gamepad) to get in. If a weapon is nearer, E takes the weapon instead. The
 first one in drives, and anyone else who gets in rides along. There's no
-limit. W drives, S brakes and then reverses, A and D steer, and the mouse
-turns the camera around the car. On a gamepad the right trigger drives, the
-left trigger reverses and the left stick steers. E gets you out beside the
-car. When the driver gets out, the next one in takes the wheel.
+limit. E gets you out beside it. When the driver gets out, the next one in
+takes the wheel.
 
-A car is grey until someone drives it, then takes the driver's colour. Cars
-fly off ramps, land on their wheels or roll onto their roof, where they
-stay. Nobody can shoot from
-inside a car, and nobody inside can be shot. Shots hit the car instead,
-which has 500 health. Hitting a wall faster than 10 m/s (36 km/h) damages
-it too. When a car runs out of health it explodes, killing everyone inside,
-and comes back at its spawner 15 s later. A car going 6 m/s (about 22
-km/h) or faster kills anyone on foot it hits, which the kill feed shows as
-roadkill. Slower cars pass through people.
+Driving a car, W drives, S brakes and then reverses, A and D steer, and the
+mouse turns the camera around the car. On a gamepad the right trigger
+drives, the left trigger reverses and the left stick steers.
 
-Maps place cars with `vehicle X Y Z YAW [KIND]` lines, X Y Z being the
-ground under the car's centre. In a map scene, add one from the Map tab's
-palette or with Add Node > VehicleSpawner, and turn it about Y to aim it;
-the editor draws the car's outline.
+A tank drives the same way but slower, and A and D turn it on the spot. Its
+turret follows the mouse, and clicking fires a rocket where the crosshair
+is, one every 3 seconds. It has 1500 health, so it takes three direct
+rocket hits.
+
+A plane needs a run-up. Hold W down the runway and pull the mouse up once
+it's moving fast. In the air it turns toward wherever you look and banks
+into the turn. A and D roll it, S slows it down (and brakes it on the
+ground), and with neither W nor S held it cruises. Clicking fires a gun on
+each wing, as fast as a rifle. The guns point where the nose does, which the
+`( )` marker shows while the nose catches up with the crosshair. It has
+only 300 health. Fly it near the edge of the map and it turns back on its
+own. Jump out in the air and you fall, but there's no fall damage, so you
+land unhurt. An empty plane glides down and lands itself.
+
+On a gamepad, a tank's or plane's gun fires from the right bumper, since
+the right trigger drives.
+
+Vehicles are grey until someone drives them, then take the driver's
+colour. They fly off ramps, land on their wheels or roll onto their roof,
+where they stay. Nobody inside can be shot, and nobody can shoot their own
+weapons from inside. Shots hit the vehicle instead. Hitting a wall faster
+than 10 m/s (36 km/h) damages it too. When a vehicle runs out of health it
+explodes, killing everyone inside, and comes back at its spawner 15 s
+later. A vehicle going 6 m/s (about 22 km/h) or faster kills anyone on foot
+it hits, which the kill feed shows as roadkill. Slower ones pass through
+people.
+
+Maps place vehicles with `vehicle X Y Z YAW [KIND]` lines, X Y Z being the
+ground under the vehicle's centre and KIND `car` (the default), `tank` or
+`plane`. In a map scene, add one from the Map tab's palette or with Add
+Node > VehicleSpawner, pick its kind in the inspector, and turn it about Y
+to aim it. The editor draws the vehicle's outline.
 
 ## Bots
 
@@ -262,7 +285,7 @@ gets the same messages, and sends one input per tick. It only sees people
 in front of it with nothing in the way. It finds its way around with a
 grid of standing spots worked out from the map, joined wherever the game's
 own movement rules can walk, step, drop or jump from one spot to the next,
-so it climbs ramps and stairs and jumps onto boxes. Bots don't drive cars.
+so it climbs ramps and stairs and jumps onto boxes. Bots don't drive vehicles.
 
 The server runs its bots on threads of their own: 7 bots cost about 4% of
 one core in a release build. `lansgibbing-bot` runs bots on their own,
