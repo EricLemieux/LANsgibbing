@@ -11,8 +11,9 @@ extends Node
 ## intermission, a map change) by emitting Net's own signals, so it uses no names inside the
 ## client. The bots supply real ones. AI bots never sprint or crouch, so it
 ## also marks some of them as doing so in each snapshot, before the game
-## sees it (this node is ready, and connects, before the main scene). Then it drops the connection, joins
-## again, and plays on. It prints PASS and exits 0, or FAIL and exits 1 if
+## sees it (this node is ready, and connects, before the main scene). It
+## presses Escape to open the menu and again to close it. Then it drops the
+## connection, joins again, and plays on. It prints PASS and exits 0, or FAIL and exits 1 if
 ## a step never happens. Godot only logs script errors and carries on, so
 ## `just e2e` also fails if the output has any.
 
@@ -49,6 +50,9 @@ func _run() -> void:
 	if not await _until(func() -> bool: return not _others.is_empty() and not _vehicles.is_empty(), "joined with bots and vehicles"):
 		return
 	_fake_events()
+	for i in 2:
+		_press(KEY_ESCAPE)
+		await get_tree().process_frame
 	await _sleep(PLAY_SECONDS)
 
 	# As if the server went away, then the player joins again.
@@ -87,6 +91,16 @@ func _fake_events() -> void:
 	Net.match_state.emit(P.PHASE_INTERMISSION, _tick + 30, 20, other)
 	Net.match_state.emit(P.PHASE_PLAYING, _tick + 3000, 20, -1)
 	Net.map_loaded.emit(Net.map, "deathmatch")
+
+
+## Presses and lets go of a key.
+func _press(key: Key) -> void:
+	for down in [true, false]:
+		var ev := InputEventKey.new()
+		ev.keycode = key
+		ev.physical_keycode = key
+		ev.pressed = down
+		Input.parse_input_event(ev)
 
 
 ## Waits for `done` to return true, or fails naming `what`.

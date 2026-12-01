@@ -93,6 +93,12 @@ func close() -> void:
 	_reset()
 
 
+## Leaves the server and reports it like any other disconnect.
+func leave() -> void:
+	close()
+	disconnected.emit()
+
+
 ## Sends one tick of input and returns its sequence number, or 0 if not
 ## joined. Call once per physics tick. `view_tick` is the server tick other
 ## players are drawn at (Interpolation.render_tick); the server rewinds them

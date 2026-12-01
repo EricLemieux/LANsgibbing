@@ -8,6 +8,8 @@ extends Node3D
 ## players and vehicles, where we aim), turns input into Input messages, and
 ## handles the server messages that touch more than one part. The parts:
 ##   menu.gd        the connect screen
+##   escape_menu.gd the Escape menu: leave or quit, graphics and controls
+##   settings.gd    what the player set, saved between runs
 ##   hud.gd         health, weapons, prompts, kill feed, scoreboard
 ##   camera_rig.gd  the camera, zoom, recoil, shake and the gun in hand
 ##   level.gd       the drawn map, weapon pads, health packs and barrels
@@ -32,12 +34,16 @@ const Models := preload("res://game/models.gd")
 const Rockets := preload("res://game/rockets.gd")
 const Hud := preload("res://game/hud.gd")
 const Menu := preload("res://game/menu.gd")
+const EscapeMenu := preload("res://game/escape_menu.gd")
+const Settings := preload("res://game/settings.gd")
 const Level := preload("res://game/level.gd")
 const CameraRig := preload("res://game/camera_rig.gd")
 const NetStats := preload("res://game/net_stats.gd")
 
+## Radians per pixel at a mouse sensitivity of 1.
 const MOUSE_SENSITIVITY := 0.0025
-## Radians per second with the right stick all the way over.
+## Radians per second with the right stick all the way over, at a look
+## speed of 1.
 const STICK_LOOK_SPEED := 3.0
 ## A propeller with someone in its plane turns this many radians a second.
 const PROP_SPIN := 40.0
@@ -69,9 +75,11 @@ var _riding := -1
 var _using_pad := false
 ## Holding a stick in is awkward, so on a gamepad clicking the left stick
 ## sprints until we stop going forward, and clicking the right one crouches
-## until it's clicked again.
+## until it's clicked again. With toggle crouch or toggle zoom set, a key or
+## mouse button does the same for those.
 var _pad_sprint := false
-var _pad_crouch := false
+var _crouch_on := false
+var _zoom_on := false
 var _last_tick := 0
 var _last_ack := 0
 ## The server tick the gun of a vehicle we drove last fired on, or -1, to
@@ -85,19 +93,27 @@ var _has_snapshot := false
 var _own_entity := {}
 var _own_ack := 0
 var _stats_wait := 0.0
+var _settings := Settings.new()
+## What interact is bound to first, as the prompt names it: [keyboard or
+## mouse, gamepad].
+var _interact_keys := ["", ""]
 
 var _camera: CameraRig
+var _sun: DirectionalLight3D
 var _effects: Effects
 var _rockets: Rockets
 var _hud: Hud
 var _menu: Menu
+var _escape_menu: EscapeMenu
 var _level: Level
 
 
 func _ready() -> void:
-    Controls.setup()
+    _settings.read()
     _build_world()
     _build_ui()
+    _apply_settings()
+    _settings.changed.connect(_apply_settings)
     Net.welcomed.connect(_on_welcomed)
     Net.player_joined.connect(_on_player_joined)
     Net.player_colour.connect(_on_player_colour)
@@ -126,19 +142,51 @@ func _unhandled_input(event: InputEvent) -> void:
         return
     var captured := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
     if event is InputEventMouseMotion and captured:
-        var turn: Vector2 = event.relative * MOUSE_SENSITIVITY * _camera.look_scale()
+        var turn: Vector2 = event.relative * MOUSE_SENSITIVITY * _settings.get_value("mouse/sensitivity") * _camera.look_scale()
+        if _settings.get_value("mouse/invert_y"):
+            turn.y = -turn.y
         _yaw = wrapf(_yaw - turn.x, -PI, PI)
         _pitch = clampf(_pitch - turn.y, -P.MAX_PITCH, P.MAX_PITCH)
     elif event is InputEventJoypadButton and event.is_action_pressed("sprint"):
         _pad_sprint = true
-        _pad_crouch = false
+        _crouch_on = false
     elif event is InputEventJoypadButton and event.is_action_pressed("crouch"):
-        _pad_crouch = not _pad_crouch
-    elif event.is_action_pressed("ui_cancel"):
-        Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-    elif event is InputEventMouseButton and event.pressed and not captured:
-        Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-        get_viewport().set_input_as_handled()
+        _crouch_on = not _crouch_on
+    elif not captured:
+        if event is InputEventMouseButton and event.pressed and not _escape_menu.is_open():
+            Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+            get_viewport().set_input_as_handled()
+    elif (event is InputEventKey or event is InputEventMouseButton) and event.is_action_pressed("crouch"):
+        if _settings.get_value("mouse/toggle_crouch"):
+            _crouch_on = not _crouch_on
+    elif (event is InputEventKey or event is InputEventMouseButton) and event.is_action_pressed("zoom"):
+        if _settings.get_value("mouse/toggle_zoom"):
+            _zoom_on = not _zoom_on
+
+
+## Applies a changed setting, or all of them for an empty `key`. Some need
+## the window and renderer, some the camera, sun, HUD or bindings; looking
+## and toggles read theirs as they go.
+func _apply_settings(key := "") -> void:
+    _settings.apply_display(get_window(), key)
+    _camera.base_fov = _settings.get_value("display/fov")
+    _sun.shadow_enabled = _settings.get_value("display/shadows") > 0
+    if not _settings.get_value("display/show_stats"):
+        _hud.set_stats("")
+    if key.is_empty() or key.begins_with("keys/") or key.begins_with("buttons/") or key == "gamepad/deadzone":
+        Controls.apply(_settings)
+        for device in [Controls.KEYS, Controls.PAD]:
+            var bound := Controls.bindings(_settings, "interact", device)
+            _interact_keys[device] = Controls.binding_text(bound[0] if not bound.is_empty() else "")
+    if not _settings.get_value("mouse/toggle_crouch"):
+        _crouch_on = false
+    if not _settings.get_value("mouse/toggle_zoom"):
+        _zoom_on = false
+
+
+func _notification(what: int) -> void:
+    if what == NOTIFICATION_WM_CLOSE_REQUEST:
+        _settings.write()
 
 
 func _physics_process(_delta: float) -> void:
@@ -164,7 +212,7 @@ func _physics_process(_delta: float) -> void:
         _pad_sprint = _pad_sprint and move.y > 0.0
         if _pad_sprint:
             buttons |= P.BTN_SPRINT
-        if _pad_crouch:
+        if _crouch_on:
             buttons |= P.BTN_CROUCH
     # The server rewinds other players to the tick we're drawing them at, so
     # shots land where they looked like they did.
@@ -187,7 +235,9 @@ func _process(delta: float) -> void:
     if Net.state == Net.State.JOINED and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
         var look := Input.get_vector("look_left", "look_right", "look_up", "look_down")
         # Squared, so small stick movements aim finely.
-        look *= look.length() * STICK_LOOK_SPEED * delta * _camera.look_scale()
+        look *= look.length() * STICK_LOOK_SPEED * _settings.get_value("gamepad/look_speed") * delta * _camera.look_scale()
+        if _settings.get_value("gamepad/invert_y"):
+            look.y = -look.y
         _yaw = wrapf(_yaw - look.x, -PI, PI)
         _pitch = clampf(_pitch - look.y, -P.MAX_PITCH, P.MAX_PITCH)
     _interp.advance(delta)
@@ -203,7 +253,8 @@ func _process(delta: float) -> void:
         _camera.chase(riding, _yaw, _pitch)
     # Sprinting puts the gun away.
     var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty() and not mine.sprinting
-    var zoomed := armed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("zoom")
+    _zoom_on = _zoom_on and armed
+    var zoomed := armed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and (Input.is_action_pressed("zoom") or _zoom_on)
     _camera.update(delta, mine.weapon() if armed else P.WEAPON_NONE, zoomed)
     _hud.show_crosshair(riding.is_empty() or gun != null)
     _hud.show_scope(_camera.scope())
@@ -241,7 +292,7 @@ func _process(delta: float) -> void:
             reload = maxf(ready_tick - _last_tick, 0) / float(P.TICK_RATE)
         _hud.set_vehicle(riding, driving, reload)
         _stats_wait -= delta
-        if _stats_wait <= 0.0:
+        if _stats_wait <= 0.0 and _settings.get_value("display/show_stats"):
             _stats_wait = STATS_INTERVAL
             _show_stats()
 
@@ -264,7 +315,8 @@ func _show_stats() -> void:
 func _on_welcomed(_player_id: int) -> void:
     _has_snapshot = false
     _net_stats.reset_snapshots()
-    Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+    if not _escape_menu.is_open():
+        Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _on_player_joined(id: int, player_name: String, colour: int) -> void:
@@ -384,7 +436,8 @@ func _on_disconnected() -> void:
     _riding = -1
     _gun_fired_tick = -1
     _pad_sprint = false
-    _pad_crouch = false
+    _crouch_on = false
+    _zoom_on = false
     _camera.reset()
     Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -498,7 +551,7 @@ func _find_occupants(entities: Array) -> void:
 func _interact_prompt() -> String:
     var me := _prediction.state
     var target := _interact_target()
-    var key := "X" if _using_pad else "E"
+    var key: String = _interact_keys[Controls.PAD if _using_pad else Controls.KEYS]
     if target.has("exit"):
         return "[%s] get out" % key
     if target.has("vehicle"):
@@ -611,10 +664,10 @@ func _build_world() -> void:
     world_env.environment = env
     add_child(world_env)
 
-    var sun := DirectionalLight3D.new()
-    sun.rotation = Vector3(deg_to_rad(-50), deg_to_rad(30), 0)
-    sun.shadow_enabled = true
-    add_child(sun)
+    _sun = DirectionalLight3D.new()
+    _sun.rotation = Vector3(deg_to_rad(-50), deg_to_rad(30), 0)
+    _sun.shadow_enabled = true
+    add_child(_sun)
 
     _camera = CameraRig.new()
     _camera.name = "Camera"
@@ -630,4 +683,12 @@ func _build_ui() -> void:
     # The connect screen, over the HUD.
     _menu = Menu.new()
     _menu.name = "Menu"
+    _menu.settings = _settings
     add_child(_menu)
+
+    # Over everything, the connect screen too.
+    _escape_menu = EscapeMenu.new()
+    _escape_menu.name = "EscapeMenu"
+    _escape_menu.settings = _settings
+    add_child(_escape_menu)
+    _menu.settings_pressed.connect(_escape_menu.open)
