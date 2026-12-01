@@ -10,6 +10,23 @@ const KILL_FEED_SECONDS := 4.0
 const HURT_FLASH := Color(0.8, 0.0, 0.0, 0.35)
 const HEAL_FLASH := Color(0.1, 0.8, 0.25, 0.25)
 const HIGHLIGHT := Color(1.0, 0.9, 0.3)
+## Looking through a sniper's scope, the screen goes black outside a circle
+## whose radius is SCOPE_RADIUS of the screen's height, and darkens over
+## SCOPE_RIM of the height inside its edge.
+const SCOPE_RADIUS := 0.46
+const SCOPE_RIM := 0.05
+const SCOPE_SHADER := """
+shader_type canvas_item;
+uniform float radius;
+uniform float rim;
+uniform float amount;
+void fragment() {
+	vec2 size = 1.0 / SCREEN_PIXEL_SIZE;
+	float r = length((SCREEN_UV - 0.5) * size) / size.y;
+	float dark = max(smoothstep(radius - rim, radius, r) * 0.85, step(radius, r));
+	COLOR = vec4(0.0, 0.0, 0.0, dark * amount);
+}
+"""
 
 ## Player names by ID. main.gd owns and fills this; it's shared, not copied.
 var names := {}
@@ -40,6 +57,7 @@ var _gun_marker: Label
 var _weapon_label: Label
 var _prompt_label: Label
 var _screen_flash: ColorRect
+var _scope: ColorRect
 var _death_label: Label
 var _kill_feed: VBoxContainer
 var _match_label: Label
@@ -125,6 +143,13 @@ func set_stats(text: String) -> void:
 
 func show_crosshair(on: bool) -> void:
 	_crosshair.visible = on
+
+
+## Darkens the screen around a sniper's scope, `amount` of the way in (see
+## camera_rig.gd's scope()).
+func show_scope(amount: float) -> void:
+	_scope.visible = amount > 0.0
+	_scope.material.set_shader_parameter("amount", amount)
 
 
 ## Puts the gun marker at `at` on screen, or hides it when `on` is false.
@@ -240,6 +265,20 @@ func _build() -> void:
 	_screen_flash.color = Color(HURT_FLASH, 0.0)
 	_screen_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_overlay.add_child(_screen_flash)
+
+	var shader := Shader.new()
+	shader.code = SCOPE_SHADER
+	_scope = ColorRect.new()
+	_scope.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_scope.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_scope.material = ShaderMaterial.new()
+	_scope.material.shader = shader
+	_scope.material.set_shader_parameter("radius", SCOPE_RADIUS)
+	_scope.material.set_shader_parameter("rim", SCOPE_RIM)
+	_scope.hide()
+	_overlay.add_child(_scope)
+	# Under the hurt flash, so a hit still shows around the scope.
+	_overlay.move_child(_scope, 0)
 
 	_stats = Label.new()
 	_stats.position = Vector2(8, 8)

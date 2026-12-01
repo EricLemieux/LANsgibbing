@@ -14,6 +14,10 @@ const Models := preload("res://game/models.gd")
 ## crosshair (see ADS_GRIP_Z).
 const ZOOM_FOV := 30.0
 const ZOOM_SECONDS := 0.12
+## A sniper zooms further, to SCOPE_FOV, in the same time. Past ZOOM_FOV
+## you're looking through its scope (see scope()), and the gun goes once
+## the scope is half way in.
+const SCOPE_FOV := 15.0
 ## At full recoil your gun jumps RECOIL_KICK metres back with its barrel
 ## tipped up RECOIL_RISE radians, and the view tips up RECOIL_PUNCH degrees.
 ## The fraction of the kick left after one second is exp(-RECOIL_RETURN).
@@ -61,6 +65,8 @@ const TURRET_TILT := 0.2
 
 ## The field of view in degrees when not zoomed.
 var base_fov := 75.0
+## How far into a sniper's scope we are, from 0 to 1.
+var _scope := 0.0
 ## The kick from our last shot, times the weapon's `recoil`, easing to 0.
 var _recoil := 0.0
 ## How shaken the view is from 0 to 1, falling to 0 over SHAKE_SECONDS.
@@ -122,9 +128,16 @@ func aim_chase(v: Dictionary, yaw: float, pitch: float) -> void:
 ## and shows `weapon` in hand (P.WEAPON_NONE for none).
 func update(delta: float, weapon: int, zoomed: bool) -> void:
 	_jolt(delta)
-	fov = move_toward(fov, ZOOM_FOV if zoomed else base_fov, (base_fov - ZOOM_FOV) / ZOOM_SECONDS * delta)
-	Models.show_gun(_viewmodel, weapon)
+	var zoom_fov := SCOPE_FOV if weapon == P.WEAPON_SNIPER else ZOOM_FOV
+	fov = move_toward(fov, zoom_fov if zoomed else base_fov, (base_fov - zoom_fov) / ZOOM_SECONDS * delta)
+	_scope = clampf(inverse_lerp(ZOOM_FOV, SCOPE_FOV, fov), 0.0, 1.0) if weapon == P.WEAPON_SNIPER else 0.0
+	Models.show_gun(_viewmodel, weapon if _scope < 0.5 else P.WEAPON_NONE)
 	_aim_gun()
+
+
+## How far into a sniper's scope the view is, from 0 (not at all) to 1.
+func scope() -> float:
+	return _scope
 
 
 ## Scales mouse and stick looking by how far the camera is zoomed in.
