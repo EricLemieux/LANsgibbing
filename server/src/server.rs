@@ -455,11 +455,7 @@ impl Server {
         }
         // Every bot plays the new round at a new skill.
         if round_started {
-            for (peer, id) in self.joined().filter(|(_, id)| self.bot_skills.contains_key(id)).collect::<Vec<_>>() {
-                let skill = self.roll_skill();
-                self.bot_skills.insert(id, skill);
-                self.send(peer, &ServerMsg::BotSkill { skill });
-            }
+            self.reroll_bot_skills();
         }
 
         let entities = self.game.world.snapshot();
@@ -556,6 +552,15 @@ impl Server {
         let _ = self.kick(player_id, RejectReason::Kicked);
     }
 
+    /// Sends every bot in the game a new skill.
+    fn reroll_bot_skills(&mut self) {
+        for (peer, id) in self.joined().filter(|(_, id)| self.bot_skills.contains_key(id)).collect::<Vec<_>>() {
+            let skill = self.roll_skill();
+            self.bot_skills.insert(id, skill);
+            self.send(peer, &ServerMsg::BotSkill { skill });
+        }
+    }
+
     fn roll_skill(&mut self) -> u8 {
         let (lo, hi) = self.bot_settings.skill;
         self.rng.range(lo.min(hi) as u32, hi.max(lo) as u32) as u8
@@ -578,14 +583,7 @@ impl Server {
                     }
                 }
                 Action::NewRound { map, weapons, spawn } => Ok(self.new_round(map, weapons, spawn)),
-                Action::SetLobby(n) => {
-                    self.bot_settings.lobby = n.min(MAX_PLAYERS);
-                    Ok(match n {
-                        0 => "No bots from now on.".to_string(),
-                        1 => "Bots fill the game to 1 player.".to_string(),
-                        n => format!("Bots fill the game to {n} players."),
-                    })
-                }
+                Action::Settings(settings) => Ok(self.apply_settings(settings)),
             };
             eprintln!("admin: {}", result.as_ref().unwrap_or_else(|e| e));
             done.push((reply, result));
@@ -618,6 +616,31 @@ impl Server {
         let msg = self.map_data.clone();
         for peer in self.joined_peers().collect::<Vec<_>>() {
             self.send(peer, &msg);
+        }
+        message
+    }
+
+    /// Applies the admin's settings. Bots get a new skill if the range
+    /// changed, and everyone a new `MatchState` if the limits did. Returns
+    /// the admin's message.
+    fn apply_settings(&mut self, s: admin::Settings) -> String {
+        let mut message = "Settings saved.".to_string();
+        if s.bot_skill != self.bot_settings.skill {
+            self.bot_settings.skill = s.bot_skill;
+            self.reroll_bot_skills();
+        }
+        self.bot_settings.lobby = s.lobby.min(MAX_PLAYERS);
+        let ticks = TICK_RATE as u32;
+        let (time_limit, intermission) = (s.time_limit_secs * ticks, s.intermission_secs * ticks);
+        let limits = (self.game.score_limit(), self.game.time_limit_ticks(), self.game.intermission_ticks());
+        if limits != (s.score_limit, time_limit, intermission) {
+            if self.game.set_limits(s.score_limit, time_limit, intermission) {
+                message.push_str(" The round is past the new limits, so it ends now.");
+            }
+            let msg = self.match_state();
+            for peer in self.joined_peers().collect::<Vec<_>>() {
+                self.send(peer, &msg);
+            }
         }
         message
     }
@@ -675,7 +698,13 @@ impl Server {
             },
             secs_left: self.game.phase_ends_at().saturating_sub(tick) / TICK_RATE as u32,
             score_limit: self.game.score_limit(),
-            lobby: self.bot_settings.lobby,
+            settings: admin::Settings {
+                lobby: self.bot_settings.lobby,
+                bot_skill: self.bot_settings.skill,
+                score_limit: self.game.score_limit(),
+                time_limit_secs: self.game.time_limit_ticks() / TICK_RATE as u32,
+                intermission_secs: self.game.intermission_ticks() / TICK_RATE as u32,
+            },
             players,
         });
     }

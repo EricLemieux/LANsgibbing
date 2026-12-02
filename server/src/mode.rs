@@ -30,6 +30,8 @@ pub trait GameMode: Send {
     fn weapons(&self) -> &WeaponRules;
     /// Replaces the rules, as `Game::new_round` does when it starts a round.
     fn set_weapons(&mut self, rules: WeaponRules);
+    /// Replaces the limits, as the web admin's settings do.
+    fn set_limits(&mut self, score_limit: i16, time_limit_ticks: u32);
     /// Called after `Game` has counted the kill and death.
     fn on_kill(&mut self, scores: &mut Scores, killer: u8, victim: u8);
     /// Checked every tick while a round is being played.
@@ -64,6 +66,11 @@ impl GameMode for Deathmatch {
 
     fn set_weapons(&mut self, rules: WeaponRules) {
         self.weapons = rules;
+    }
+
+    fn set_limits(&mut self, score_limit: i16, time_limit_ticks: u32) {
+        self.score_limit = score_limit;
+        self.time_limit_ticks = time_limit_ticks;
     }
 
     fn on_kill(&mut self, scores: &mut Scores, killer: u8, victim: u8) {

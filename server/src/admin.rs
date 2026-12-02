@@ -31,7 +31,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use tokio::sync::{oneshot, watch};
 
 use crate::map::{valid_map_name, Map};
-use crate::protocol::{Weapon, MAX_PLAYERS, TICK_RATE};
+use crate::protocol::{Weapon, MAX_BOT_SKILL, MAX_PLAYERS, TICK_RATE};
 use crate::sim::SpawnWeapon;
 
 const HTMX: &[u8] = include_bytes!("../admin/htmx.min.js");
@@ -51,10 +51,27 @@ pub struct Status {
     pub intermission: Option<Option<String>>,
     pub secs_left: u32,
     pub score_limit: i16,
-    /// How many players bots fill the game to while a person is in.
-    pub lobby: usize,
+    pub settings: Settings,
     pub players: Vec<PlayerStatus>,
 }
+
+/// What the settings page changes: the startup options that can change while
+/// the server runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// How many players bots fill the game to while a person is in.
+    pub lobby: usize,
+    /// The range each bot's skill is picked from.
+    pub bot_skill: (u8, u8),
+    /// Kills to win a round, 0 for none.
+    pub score_limit: i16,
+    pub time_limit_secs: u32,
+    pub intermission_secs: u32,
+}
+
+/// Bounds the settings form allows for the round lengths, in seconds.
+const TIME_LIMITS: (u32, u32) = (10, 24 * 3600);
+const INTERMISSIONS: (u32, u32) = (1, 600);
 
 #[derive(Debug, Clone)]
 pub struct PlayerStatus {
@@ -81,9 +98,8 @@ pub enum Action {
     /// Starts a new round now on `map`, with `weapons` (at least one) in play,
     /// and `spawn` as the spawn weapon from now on if set.
     NewRound { map: Arc<Map>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon> },
-    /// Bots fill the game to this many players from now on, at most
-    /// MAX_PLAYERS.
-    SetLobby(usize),
+    /// Applies the settings from now on, the round under way included.
+    Settings(Settings),
 }
 
 /// An action plus where to send the outcome: Ok or Err with a message for
@@ -150,7 +166,7 @@ fn router(state: Shared) -> Router {
         .route("/end-round", post(end_round))
         .route("/round", get(round))
         .route("/new-round", post(new_round))
-        .route("/lobby", post(set_lobby))
+        .route("/settings", get(settings).post(save_settings))
         .route("/leaderboard", get(leaderboard))
         .route("/matches", get(matches))
         .route("/matches/{id}", get(match_detail))
@@ -165,8 +181,7 @@ async fn htmx() -> impl IntoResponse {
 
 async fn index(State(s): State<Shared>) -> Html<String> {
     // Polling pauses while focus is inside the live view, so a keyboard user's
-    // place on a Kick button, or a lobby size being typed, isn't swapped away
-    // under them.
+    // place on a Kick button isn't swapped away under them.
     let body = format!(
         r#"<h1><span class="pulse" aria-hidden="true"></span>Live</h1>
 <div id="flash" aria-live="polite"></div>
@@ -196,7 +211,10 @@ fn live_html(s: &AppState) -> String {
     };
     let bots = st.players.iter().filter(|p| p.bot_skill.is_some()).count();
     let people = st.players.len() - bots;
-    let lobby = if st.lobby == 0 { "No bots".to_string() } else { format!("Bots fill to {}", st.lobby) };
+    let lobby = match st.settings.lobby {
+        0 => "Off".to_string(),
+        n => format!("Fill to {n}, skill {}", skill_range(st.settings.bot_skill)),
+    };
     let _ = write!(
         h,
         r#"<dl class="stats">
@@ -207,7 +225,7 @@ fn live_html(s: &AppState) -> String {
 <div><dt>Score limit</dt><dd>{limit}</dd></div>
 <div><dt>Random spawn weapons</dt><dd>{random}</dd></div>
 <div><dt>Players</dt><dd>{people} + {bots} {}</dd></div>
-<div><dt>Lobby</dt><dd>{lobby}</dd></div>
+<div><dt>Bots</dt><dd>{lobby}</dd></div>
 <div><dt>Uptime</dt><dd>{}</dd></div>
 </dl>"#,
         esc(&st.map),
@@ -218,17 +236,13 @@ fn live_html(s: &AppState) -> String {
     );
     if st.intermission.is_none() {
         h.push_str(
-            r##"<p class="toolbar"><button class="danger" hx-post="/end-round" hx-target="#flash" hx-confirm="End the round now? It's scored as if time ran out.">End round</button> <a class="button" href="/round">New round…</a></p>"##,
+            r##"<p class="toolbar"><button class="danger" hx-post="/end-round" hx-target="#flash" hx-confirm="End the round now? It's scored as if time ran out.">End round</button> <a class="button" href="/round">New round…</a> <a class="button" href="/settings">Settings…</a></p>"##,
         );
     } else {
-        h.push_str(r#"<p class="toolbar"><a class="button" href="/round">New round…</a></p>"#);
+        h.push_str(
+            r#"<p class="toolbar"><a class="button" href="/round">New round…</a> <a class="button" href="/settings">Settings…</a></p>"#,
+        );
     }
-    let _ = write!(
-        h,
-        r##"<form class="lobby-form" hx-post="/lobby" hx-target="#flash"><label for="lobby">Lobby size</label> <input id="lobby" name="lobby" type="number" min="0" max="{MAX_PLAYERS}" value="{}" required aria-describedby="lobby-hint"> <button class="small">Set</button>
-<p class="hint" id="lobby-hint">While anyone is playing or watching, bots join until there are this many players, and one leaves for each person who joins. 0 for no bots.</p></form>"##,
-        st.lobby
-    );
     h.push_str(&weapons_table(&st));
     h.push_str("<h2>Players</h2>");
     if st.players.is_empty() {
@@ -408,6 +422,62 @@ const ROUND_JS: &str = "
 })();
 ";
 
+fn skill_range((lo, hi): (u8, u8)) -> String {
+    if lo == hi { lo.to_string() } else { format!("{lo}–{hi}") }
+}
+
+async fn settings(State(s): State<Shared>) -> Html<String> {
+    page("Settings", &settings_form(&s))
+}
+
+/// The server's settings, each set to what it is now. Like the new-round
+/// form, it has its own page so the live view's refresh can't undo edits.
+fn settings_form(s: &AppState) -> String {
+    let st = s.status.borrow().settings;
+    let number = |id: &str, label: &str, value: u32, (min, max): (u32, u32), hint: &str| {
+        format!(
+            r#"<div class="field"><label for="{id}">{label}</label> <input id="{id}" name="{id}" type="number" min="{min}" max="{max}" value="{value}" required aria-describedby="{id}-hint">
+<p class="hint" id="{id}-hint">{hint}</p></div>"#
+        )
+    };
+    let skill = MAX_BOT_SKILL as u32;
+    let fields = [
+        r#"<fieldset><legend>Bots</legend>"#.to_string(),
+        number(
+            "lobby",
+            "Lobby size",
+            st.lobby as u32,
+            (0, MAX_PLAYERS as u32),
+            "While anyone is playing or watching, bots join until there are this many players, and one leaves for each person who joins. 0 for no bots.",
+        ),
+        number(
+            "skill_min",
+            "Lowest skill",
+            st.bot_skill.0 as u32,
+            (0, skill),
+            &format!("Each bot plays at a skill picked from this range when it joins and every round: 0 stands still, 1 walks about, {skill} is about as good as a person."),
+        ),
+        number("skill_max", "Highest skill", st.bot_skill.1 as u32, (0, skill), "Bots in the game now pick a new skill as soon as the range changes."),
+        "</fieldset>\n<fieldset><legend>Rounds</legend>".to_string(),
+        number("score_limit", "Score limit", st.score_limit as u32, (0, i16::MAX as u32), "Kills to win a round, 0 for none."),
+        number("time_limit", "Round length (seconds)", st.time_limit_secs, TIME_LIMITS, "At the end the leader wins, or it's a draw."),
+        number("intermission", "Intermission (seconds)", st.intermission_secs, INTERMISSIONS, "The pause between rounds."),
+        "</fieldset>".to_string(),
+    ];
+    format!(
+        r##"<h1>Settings</h1><p class="lede">Changes apply as soon as you save, to the round under way too. A round already past a new limit ends at once and is scored.</p>
+<form class="settings-form" hx-post="/settings" hx-target="#settings-flash">
+{}
+<p><button class="primary">Save settings</button></p>
+</form>
+<div id="settings-flash" aria-live="polite"></div>
+<p class="hint">The game and admin addresses, the database and the maps folder ({}) are set when the server starts; see <code>lansgibbing-server --help</code>.</p>
+"##,
+        fields.join("\n"),
+        esc(&s.maps.display().to_string()),
+    )
+}
+
 /// The `.map` files in the maps folder, by name and sorted. Names that can't
 /// be a map's are left out, since `new_round` refuses them.
 async fn map_files(dir: PathBuf) -> Vec<String> {
@@ -473,10 +543,35 @@ async fn new_round(State(s): State<Shared>, headers: HeaderMap, Form(form): Form
     }
 }
 
-async fn set_lobby(State(s): State<Shared>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
-    match form.get("lobby").and_then(|v| v.trim().parse::<usize>().ok()) {
-        Some(n) if n <= MAX_PLAYERS => command(&s, &headers, Action::SetLobby(n)).await,
-        _ => flash("error", &format!("The lobby size is a number from 0 to {MAX_PLAYERS}.")),
+async fn save_settings(State(s): State<Shared>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
+    if !headers.contains_key("hx-request") {
+        return forbidden();
+    }
+    let field = |name: &str, label: &str, (min, max): (u32, u32)| {
+        form.get(name)
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|n| (min..=max).contains(n))
+            .ok_or_else(|| format!("{label} is a number from {min} to {max}."))
+    };
+    let skill = MAX_BOT_SKILL as u32;
+    let parsed = (|| {
+        let lobby = field("lobby", "The lobby size", (0, MAX_PLAYERS as u32))?;
+        let lo = field("skill_min", "The lowest skill", (0, skill))?;
+        let hi = field("skill_max", "The highest skill", (0, skill))?;
+        if lo > hi {
+            return Err("The lowest skill can't be over the highest.".to_string());
+        }
+        Ok(Settings {
+            lobby: lobby as usize,
+            bot_skill: (lo as u8, hi as u8),
+            score_limit: field("score_limit", "The score limit", (0, i16::MAX as u32))? as i16,
+            time_limit_secs: field("time_limit", "The round length", TIME_LIMITS)?,
+            intermission_secs: field("intermission", "The intermission", INTERMISSIONS)?,
+        })
+    })();
+    match parsed {
+        Ok(settings) => command(&s, &headers, Action::Settings(settings)).await,
+        Err(e) => flash("error", &e),
     }
 }
 
@@ -841,8 +936,13 @@ fn server_error(message: &str) -> Response {
 }
 
 /// Where the nav links go, by the title of the page they open.
-const NAV: [(&str, &str); 4] =
-    [("/", "Live"), ("/round", "New round"), ("/leaderboard", "Leaderboard"), ("/matches", "Rounds")];
+const NAV: [(&str, &str); 5] = [
+    ("/", "Live"),
+    ("/round", "New round"),
+    ("/settings", "Settings"),
+    ("/leaderboard", "Leaderboard"),
+    ("/matches", "Rounds"),
+];
 
 fn page(title: &str, body: &str) -> Html<String> {
     let mut nav = String::new();
@@ -982,11 +1082,11 @@ label[for] { display: block; font-weight: 600; margin-bottom: .3em; }
 select { font: inherit; min-height: 2.6em; min-width: 14rem; padding: .4em .6em; border: 1px solid var(--line);
          background: var(--bg); color: var(--fg); }
 select:hover { border-color: var(--cyan); }
-.lobby-form { margin: 1em 0; }
-.lobby-form label { display: inline; margin-right: .4em; }
-.lobby-form input { font: inherit; width: 5em; min-height: 2.2em; padding: .3em .5em; border: 1px solid var(--line);
-                    background: var(--bg); color: var(--fg); }
-.lobby-form input:hover { border-color: var(--cyan); }
+.settings-form { max-width: 48rem; }
+.field + .field { margin-top: .8em; }
+input[type=number] { font: inherit; width: 7em; min-height: 2.6em; padding: .4em .6em; border: 1px solid var(--line);
+                     background: var(--bg); color: var(--fg); }
+input[type=number]:hover { border-color: var(--cyan); }
 .choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: .5em; }
 .choice { display: grid; grid-template-columns: auto 1fr; column-gap: .6em; align-items: center; padding: .6em .8em;
           border: 1px solid var(--line); background: var(--bg); cursor: pointer; }

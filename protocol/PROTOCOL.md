@@ -668,6 +668,13 @@ everyone `MapData`, even for the same map, and then on that tick `Spawned`
 for every player, `MatchState`, `Scoreboard` and `Pickups`. Clients rebuild
 the world from the new `MapData` as they do on joining.
 
+The web admin's settings page changes the score limit, time limit and
+intermission while the server runs, along with the bots' lobby size and
+skill range (see Bots). New limits apply to the round or intermission under
+way, and the server sends everyone a fresh `MatchState` with them. A round
+already past a new limit ends on the next tick, scored. A new skill range
+sends every bot a new `BotSkill` at once.
+
 ## Bots
 
 Bots are clients like any other: they connect over ENet, get the same

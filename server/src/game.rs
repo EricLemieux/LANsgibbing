@@ -66,6 +66,24 @@ impl Game {
         self.mode.score_limit()
     }
 
+    pub fn time_limit_ticks(&self) -> u32 {
+        self.mode.time_limit_ticks()
+    }
+
+    pub fn intermission_ticks(&self) -> u32 {
+        self.intermission_ticks
+    }
+
+    /// Changes the limits from now on, the round or intermission under way
+    /// included. Returns true if the round is already past them, in which
+    /// case it ends, scored, on the next step.
+    pub fn set_limits(&mut self, score_limit: i16, time_limit_ticks: u32, intermission_ticks: u32) -> bool {
+        self.mode.set_limits(score_limit, time_limit_ticks);
+        self.intermission_ticks = intermission_ticks;
+        let elapsed = self.world.tick.wrapping_sub(self.phase_started);
+        self.phase == Phase::Playing && self.mode.round_end(&self.scores, elapsed).is_some()
+    }
+
     pub fn phase(&self) -> Phase {
         self.phase
     }
@@ -394,6 +412,20 @@ weapon 0 0 -3
             g.step();
         }
         assert_eq!(g.phase(), Phase::Intermission { winner: None });
+    }
+
+    #[test]
+    fn new_limits_apply_to_the_round_under_way() {
+        let mut g = game(10, 10_000);
+        let mut seq = 0;
+        kill(&mut g, &mut seq);
+        assert!(!g.set_limits(10, 20_000, 64));
+        assert_eq!(g.phase_ends_at(), 20_000);
+        // Player 0 already has the 1 kill a limit of 1 asks for.
+        assert!(g.set_limits(1, 20_000, 64));
+        g.step();
+        assert_eq!(g.phase(), Phase::Intermission { winner: Some(0) });
+        assert_eq!(g.phase_ends_at(), g.world.tick + 64);
     }
 
     #[test]

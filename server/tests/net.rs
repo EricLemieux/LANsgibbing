@@ -964,25 +964,45 @@ fn bots_fill_the_lobby_and_make_room() {
 }
 
 #[test]
-fn admin_sets_the_lobby_size() {
+fn admin_changes_settings() {
     let (addr, web) = start_with_bots(BotSettings { lobby: 3, skill: (0, 0) });
-    assert!(wait_for_page(web, "/live", |_| true).contains(r#"name="lobby" type="number" min="0" max="16" value="3""#));
+    let page = http(web, "GET", "/settings", false).1;
+    for field in [
+        r#"name="lobby" type="number" min="0" max="16" value="3""#,
+        r#"name="skill_max" type="number" min="0" max="10" value="0""#,
+        r#"name="score_limit" type="number" min="0" max="32767" value="20""#,
+    ] {
+        assert!(page.contains(field), "{page}");
+    }
     let mut ada = Client::connect(addr);
     ada.hello("ada");
     ada.wait_until(|c| bots(c).len() == 2);
 
     let form = [("HX-Request", "true"), ("Content-Type", "application/x-www-form-urlencoded")];
-    let post = |body: &str| http_with(web, "POST", "/lobby", &form, body).1;
-    assert_eq!(http_with(web, "POST", "/lobby", &form[1..], "lobby=1").0, 403);
-    assert!(post("lobby=17").contains("from 0 to 16"));
-    assert!(post("lobby=many").contains("from 0 to 16"));
-    assert!(post("lobby=1").contains("Bots fill the game to 1 player."));
+    let post = |lobby: &str, skill: (&str, &str), score_limit: &str| {
+        let body = format!(
+            "lobby={lobby}&skill_min={}&skill_max={}&score_limit={score_limit}&time_limit=600&intermission=10",
+            skill.0, skill.1
+        );
+        http_with(web, "POST", "/settings", &form, &body).1
+    };
+    assert_eq!(http_with(web, "POST", "/settings", &form[1..], "lobby=1").0, 403);
+    assert!(post("17", ("0", "0"), "20").contains("The lobby size is a number from 0 to 16."));
+    assert!(post("many", ("0", "0"), "20").contains("The lobby size is a number from 0 to 16."));
+    assert!(post("3", ("5", "4"), "20").contains("The lowest skill can&#39;t be over the highest."));
+
+    // Fewer bots, and the ones left pick a skill from the new range at once.
+    assert!(post("2", ("7", "7"), "20").contains("Settings saved."));
+    ada.wait_until(|c| bots(c).len() == 1);
+    wait_for_page(web, "/live", |b| b.contains("<dd>Fill to 2, skill 7</dd>") && b.contains("skill 7<"));
+
+    // A new score limit reaches the players straight away.
+    assert!(post("2", ("7", "7"), "5").contains("Settings saved."));
+    ada.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::MatchState { score_limit: 5, .. })));
+
+    assert!(post("0", ("7", "7"), "5").contains("Settings saved."));
     ada.wait_until(|c| bots(c).is_empty());
-    assert!(wait_for_page(web, "/live", |_| true).contains("<dd>Bots fill to 1</dd>"));
-    assert!(post("lobby=4").contains("Bots fill the game to 4 players."));
-    ada.wait_secs(10, |c| bots(c).len() == 3);
-    assert!(post("lobby=0").contains("No bots from now on."));
-    ada.wait_until(|c| bots(c).is_empty());
+    assert!(wait_for_page(web, "/live", |_| true).contains("<dt>Bots</dt><dd>Off</dd>"));
 }
 
 #[test]

@@ -40,7 +40,11 @@ usage: lansgibbing-server [options]
                        range when it joins and every round: 0 stands still,
                        1 walks about, 10 is about as good as a person. One
                        number sets them all (default 3-8)
-  -V, --version        print the version";
+  -V, --version        print the version
+
+The web admin can change --lobby, --bot-skill, --score-limit, --time-limit
+and --intermission while the server runs, and start a round on another map
+with other --weapons and --spawn-weapon.";
 
 fn main() {
     let mut bind = "0.0.0.0:7777".to_string();
