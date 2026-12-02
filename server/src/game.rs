@@ -120,10 +120,14 @@ impl Game {
     }
 
     /// Starts a new round on `map` with `weapons` in play, straight away. A
-    /// round in progress ends there and isn't scored. Players spawn with the
-    /// startup spawn weapon if it's one of `weapons`, or else the first of
-    /// them.
-    pub fn new_round(&mut self, map: Arc<Map>, weapons: Vec<Weapon>) {
+    /// round in progress ends there and isn't scored. `spawn`, if set,
+    /// replaces the startup spawn weapon for this round and later ones.
+    /// Players spawn with that weapon if it's one of `weapons`, or else the
+    /// first of them.
+    pub fn new_round(&mut self, map: Arc<Map>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon>) {
+        if let Some(spawn) = spawn {
+            self.spawn_weapon = spawn;
+        }
         let spawn_weapon = match self.spawn_weapon {
             SpawnWeapon::Fixed(w) if !weapons.contains(&w) => {
                 weapons.first().map_or(SpawnWeapon::Nothing, |&w| SpawnWeapon::Fixed(w))
@@ -338,7 +342,7 @@ weapon 0 0 -3
         kill(&mut g, &mut seq);
         g.drain_events();
         let other = Arc::new(Map::parse(OTHER_MAP).unwrap());
-        g.new_round(other.clone(), vec![Weapon::Rifle, Weapon::Sniper]);
+        g.new_round(other.clone(), vec![Weapon::Rifle, Weapon::Sniper], None);
 
         assert_eq!(g.world.map.name, "other");
         assert_eq!(g.phase(), Phase::Playing);
@@ -367,7 +371,7 @@ weapon 0 0 -3
         assert!(matches!(pickups[1], Some(Weapon::Rifle | Weapon::Sniper)), "{pickups:?}");
 
         // With the pistol back in play, players spawn with it again.
-        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec());
+        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None);
         assert_eq!(g.world.player(0).unwrap().weapons, [Some(Weapon::Pistol), None]);
         assert_eq!(g.world.pickups(), vec![Some(Weapon::Rifle)]);
         assert_eq!(g.weapons().available, Weapon::ALL);
@@ -378,7 +382,7 @@ weapon 0 0 -3
         let mut g = game(10, 10_000);
         g.end_round();
         assert!(!g.world.damage_enabled);
-        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec());
+        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None);
         assert_eq!(g.phase(), Phase::Playing);
         assert!(g.world.damage_enabled);
     }

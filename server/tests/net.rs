@@ -591,7 +591,7 @@ fn admin_ends_round_and_shows_history() {
     let (_, flash) = http(web, "POST", "/end-round", true);
     assert!(flash.contains("already over"), "{flash}");
     let (_, live) = http(web, "GET", "/live", false);
-    assert!(live.contains("intermission, draw"), "{live}");
+    assert!(live.contains("Intermission, draw"), "{live}");
 
     // A 0-0 round between equals is a draw that leaves both at 1000.
     let rounds = wait_for_page(web, "/matches", |b| b.contains("/matches/1"));
@@ -615,14 +615,21 @@ fn admin_starts_a_new_round_on_another_map() {
     let id = a.hello("ada");
     wait_for_page(web, "/live", |b| b.contains("ada"));
 
+    // The live page shows the round's weapons and spawn rule.
+    let live = http(web, "GET", "/live", false).1;
+    assert!(live.contains("<dt>Random spawn weapons</dt><dd><span class=\"badge\">Off</span> spawns with pistol</dd>"), "{live}");
+    assert_eq!(live.matches("In play</span>").count(), 4, "{live}");
+
     // The form lists the maps folder with every weapon checked. The server's
     // map isn't a file there, so nothing is picked yet.
-    let page = http(web, "GET", "/", false).1;
+    let page = http(web, "GET", "/round", false).1;
     for map in ["arena", "duel", "ramps"] {
         assert!(page.contains(&format!(r#"<option value="{map}">"#)), "{page}");
     }
     assert!(page.contains(r#"<option value="">Pick a map</option>"#), "{page}");
-    assert_eq!(page.matches(" checked>").count(), 4, "{page}");
+    assert_eq!(page.matches(r#"name="weapon" value"#).count(), 4, "{page}");
+    assert_eq!(page.matches(r#"name="weapon" value="pistol" checked"#).count(), 1, "{page}");
+    assert!(page.contains(r#"name="spawn" value="pistol" data-weapon checked"#), "{page}");
 
     let form = [("HX-Request", "true"), ("Content-Type", "application/x-www-form-urlencoded")];
     let post = |body: &str| http_with(web, "POST", "/new-round", &form, body).1;
@@ -632,6 +639,8 @@ fn admin_starts_a_new_round_on_another_map() {
     assert!(post("map=duel").contains("Pick at least one weapon."));
     assert!(post("map=..%2Fsecret&weapon=rifle").contains("Pick a map."));
     assert!(post("map=nope&weapon=rifle").contains("Can&#39;t load nope.map"));
+    assert!(post("map=duel&weapon=rifle&spawn=sniper").contains("can&#39;t spawn with the sniper"));
+    assert!(post("map=duel&weapon=rifle&spawn=laser").contains("Pick a spawn weapon."));
 
     let flash = post("map=duel&weapon=rifle");
     // The duel map's sniper and rocket spawners have nothing to hold.
@@ -662,11 +671,22 @@ fn admin_starts_a_new_round_on_another_map() {
 
     // The page shows the new map and weapons, and the form starts from them.
     let live = http(web, "GET", "/live", false).1;
-    assert!(live.contains("<b>duel</b> · deathmatch · rifle ·"), "{live}");
-    let page = http(web, "GET", "/", false).1;
+    assert!(live.contains("<dt>Map</dt><dd>duel</dd>"), "{live}");
+    assert_eq!(live.matches("In play</span>").count(), 1, "{live}");
+    let page = http(web, "GET", "/round", false).1;
     assert!(page.contains(r#"<option value="duel" selected>"#) && !page.contains("Pick a map"), "{page}");
-    assert_eq!(page.matches(" checked>").count(), 1, "{page}");
-    assert!(page.contains(r#"value="rifle" checked>"#), "{page}");
+    assert_eq!(page.matches(r#"name="weapon" value="rifle" checked"#).count(), 1, "{page}");
+    assert_eq!(page.matches(r#"name="weapon" value="pistol" checked"#).count(), 0, "{page}");
+
+    // The admin can turn random spawn weapons on, and they stay on.
+    let flash = post("map=duel&weapon=rifle&weapon=rocket&spawn=random");
+    assert!(flash.contains("Players spawn with a random weapon."), "{flash}");
+    let live = http(web, "GET", "/live", false).1;
+    assert!(live.contains("<dt>Random spawn weapons</dt><dd><span class=\"badge on\">On</span></dd>"), "{live}");
+    assert_eq!(live.matches("random pick").count(), 2, "{live}");
+    assert!(post("map=duel&weapon=pistol").contains("Players spawn with a random weapon."));
+    let page = http(web, "GET", "/round", false).1;
+    assert!(page.contains(r#"name="spawn" value="random" checked"#), "{page}");
 
     // Someone joining now gets the new map.
     let mut b = Client::connect(addr);
@@ -927,7 +947,7 @@ fn bots_fill_the_lobby_and_make_room() {
     ada.wait_until(|c| bots(c).len() == 2);
     let names = bots(&ada);
     assert_ne!(names[0], names[1]);
-    wait_for_page(web, "/live", |b| b.matches("bot, skill 10").count() == 2);
+    wait_for_page(web, "/live", |b| b.matches(r#"<span class="badge">bot</span> skill 10<"#).count() == 2);
     // Bots of skill 10 soon find someone standing still in the open.
     ada.wait_secs(15, |c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Killed { victim, .. } if *victim == ada_id)));
 
@@ -986,7 +1006,7 @@ fn bots_run_on_their_own_get_the_servers_skill() {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     std::thread::spawn(move || bot::run(socket, addr, &std::sync::atomic::AtomicBool::new(false), &NavCache::default()));
     ada.wait_until(|c| bots(c).len() == 1);
-    wait_for_page(web, "/live", |b| b.contains("bot, skill 7"));
+    wait_for_page(web, "/live", |b| b.contains(r#"<span class="badge">bot</span> skill 7<"#));
     // And it plays: walks about and turns.
     let id = ada.inbox.iter().find_map(|m| match m {
         ServerMsg::PlayerJoined { player_id, name, .. } if is_bot_name(name) => Some(*player_id),

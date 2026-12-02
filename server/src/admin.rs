@@ -1,7 +1,8 @@
-//! Web admin on its own thread and tokio runtime. Shows live server status,
-//! with buttons to kick players, end the round, or start a new one on another
-//! map with other weapons, plus the leaderboard and round history from the
-//! database.
+//! Web admin on its own thread and tokio runtime. Shows live server status
+//! (the round, every weapon's stats and whether it's in play, the players)
+//! with buttons to kick players or end the round, a page that starts a new
+//! round with another map, weapons and spawn weapon, and the leaderboard and
+//! round history from the database.
 //!
 //! The game loop stays synchronous. It publishes a `Status` through a watch
 //! channel a few times a second and drains `Command`s each tick, answering
@@ -30,7 +31,8 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use tokio::sync::{oneshot, watch};
 
 use crate::map::{valid_map_name, Map};
-use crate::protocol::Weapon;
+use crate::protocol::{Weapon, TICK_RATE};
+use crate::sim::SpawnWeapon;
 
 const HTMX: &[u8] = include_bytes!("../admin/htmx.min.js");
 const PAGE_SIZE: i64 = 25;
@@ -43,6 +45,8 @@ pub struct Status {
     pub mode: String,
     /// The weapons in play.
     pub weapons: Vec<Weapon>,
+    /// What players hold at every spawn this round.
+    pub spawn_weapon: SpawnWeapon,
     /// The winner's name during intermission, or None for a draw.
     pub intermission: Option<Option<String>>,
     pub secs_left: u32,
@@ -72,8 +76,9 @@ pub struct PlayerStatus {
 pub enum Action {
     Kick(u8),
     EndRound,
-    /// Starts a new round now on `map`, with `weapons` (at least one) in play.
-    NewRound { map: Arc<Map>, weapons: Vec<Weapon> },
+    /// Starts a new round now on `map`, with `weapons` (at least one) in play,
+    /// and `spawn` as the spawn weapon from now on if set.
+    NewRound { map: Arc<Map>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon> },
 }
 
 /// An action plus where to send the outcome: Ok or Err with a message for
@@ -138,6 +143,7 @@ fn router(state: Shared) -> Router {
         .route("/live", get(live))
         .route("/kick/{id}", post(kick))
         .route("/end-round", post(end_round))
+        .route("/round", get(round))
         .route("/new-round", post(new_round))
         .route("/leaderboard", get(leaderboard))
         .route("/matches", get(matches))
@@ -152,13 +158,13 @@ async fn htmx() -> impl IntoResponse {
 }
 
 async fn index(State(s): State<Shared>) -> Html<String> {
-    let maps = map_files(s.maps.clone()).await;
+    // Polling pauses while focus is inside the live view, so a keyboard user's
+    // place on a Kick button isn't swapped away under them.
     let body = format!(
-        r#"<div id="flash" aria-live="polite"></div>
-<div id="live" hx-get="/live" hx-trigger="every 1s, refresh from:body">{}</div>
-{}"#,
-        live_html(&s),
-        round_form(&s, &maps)
+        r#"<h1><span class="pulse" aria-hidden="true"></span>Live</h1>
+<div id="flash" aria-live="polite"></div>
+<div id="live" hx-get="/live" hx-trigger="every 1s [!document.activeElement.closest('#live')], refresh from:body">{}</div>"#,
+        live_html(&s)
     );
     page("Live", &body)
 }
@@ -171,32 +177,52 @@ fn live_html(s: &AppState) -> String {
     let st = s.status.borrow().clone();
     let mut h = String::new();
     let phase = match &st.intermission {
-        None => "playing".to_string(),
-        Some(Some(name)) => format!("intermission, {} won", esc(name)),
-        Some(None) => "intermission, draw".to_string(),
+        None => "Playing".to_string(),
+        Some(Some(name)) => format!("Intermission, {} won", esc(name)),
+        Some(None) => "Intermission, draw".to_string(),
     };
-    let limit = if st.score_limit > 0 { format!(" · first to {}", st.score_limit) } else { String::new() };
+    let limit = if st.score_limit > 0 { format!("First to {}", st.score_limit) } else { "None".into() };
+    let random = match st.spawn_weapon {
+        SpawnWeapon::Random => r#"<span class="badge on">On</span>"#.to_string(),
+        SpawnWeapon::Fixed(w) => format!(r#"<span class="badge">Off</span> spawns with {}"#, w.name()),
+        SpawnWeapon::Nothing => r#"<span class="badge">Off</span> spawns empty-handed"#.into(),
+    };
+    let bots = st.players.iter().filter(|p| p.bot_skill.is_some()).count();
+    let people = st.players.len() - bots;
     let _ = write!(
         h,
-        r#"<p class="summary"><b>{}</b> · {} · {} · {phase} · {} left{limit} · up {}</p>"#,
+        r#"<dl class="stats">
+<div><dt>Map</dt><dd>{}</dd></div>
+<div><dt>Mode</dt><dd>{}</dd></div>
+<div><dt>Phase</dt><dd>{phase}</dd></div>
+<div><dt>Time left</dt><dd>{}</dd></div>
+<div><dt>Score limit</dt><dd>{limit}</dd></div>
+<div><dt>Random spawn weapons</dt><dd>{random}</dd></div>
+<div><dt>Players</dt><dd>{people} + {bots} {}</dd></div>
+<div><dt>Uptime</dt><dd>{}</dd></div>
+</dl>"#,
         esc(&st.map),
         esc(&st.mode),
-        st.weapons.iter().map(|w| w.name()).collect::<Vec<_>>().join(", "),
         clock(st.secs_left as i64),
+        if bots == 1 { "bot" } else { "bots" },
         clock(s.started.elapsed().as_secs() as i64),
     );
     if st.intermission.is_none() {
         h.push_str(
-            r##"<p><button hx-post="/end-round" hx-target="#flash" hx-confirm="End the round now? It's scored as if time ran out.">End round</button></p>"##,
+            r##"<p class="toolbar"><button class="danger" hx-post="/end-round" hx-target="#flash" hx-confirm="End the round now? It's scored as if time ran out.">End round</button> <a class="button" href="/round">New round…</a></p>"##,
         );
+    } else {
+        h.push_str(r#"<p class="toolbar"><a class="button" href="/round">New round…</a></p>"#);
     }
+    h.push_str(&weapons_table(&st));
+    h.push_str("<h2>Players</h2>");
     if st.players.is_empty() {
         h.push_str("<p class=\"muted\">No one is playing.</p>");
         return h;
     }
     h.push_str(
-        "<table><thead><tr><th>#</th><th>Player</th><th class=n>Score</th><th class=n>K</th><th class=n>D</th>\
-         <th class=n>Rating</th><th class=n>Ping</th><th>Address</th><th>State</th><th></th></tr></thead><tbody>",
+        "<div class=\"scroll\"><table><thead><tr><th class=n>#</th><th>Player</th><th class=n>Score</th><th class=n>K</th><th class=n>D</th>\
+         <th class=n>Rating</th><th class=n>Ping</th><th>Address</th><th>State</th><th><span class=\"sr\">Actions</span></th></tr></thead><tbody>",
     );
     for p in &st.players {
         let name = if s.db.is_some() {
@@ -205,41 +231,85 @@ fn live_html(s: &AppState) -> String {
             esc(&p.name)
         };
         let name = format!("{}{name}", swatch(p.colour));
-        let state = if p.alive { format!("{} hp", p.health) } else { "dead".into() };
+        let state = if p.alive { format!("{} hp", p.health) } else { r#"<span class="down">dead</span>"#.into() };
         let rating = p.rating.map_or("-".into(), |r| format!("{r:.0}"));
         let addr = match p.bot_skill {
-            Some(skill) => format!("bot, skill {skill}"),
-            None => p.addr.clone(),
+            Some(skill) => format!(r#"<span class="badge">bot</span> skill {skill}"#),
+            None => esc(&p.addr),
         };
         let _ = write!(
             h,
-            r##"<tr><td>{}</td><td>{name}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{rating}</td><td class=n>{} ms</td><td>{}</td><td>{state}</td><td class="actions"><button class="danger" hx-post="/kick/{}" hx-target="#flash" hx-confirm="Kick {}?">Kick</button></td></tr>"##,
+            r##"<tr><td class=n>{}</td><td>{name}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{rating}</td><td class=n>{} ms</td><td>{addr}</td><td>{state}</td><td class="actions"><button class="danger small" hx-post="/kick/{}" hx-target="#flash" hx-confirm="Kick {name_esc}?" aria-label="Kick {name_esc}">Kick</button></td></tr>"##,
             p.id,
             p.score,
             p.kills,
             p.deaths,
             p.ping_ms,
-            esc(&addr),
             p.id,
-            esc(&p.name),
+            name_esc = esc(&p.name),
         );
     }
-    h.push_str("</tbody></table>");
+    h.push_str("</tbody></table></div>");
     h
 }
 
-/// Picks a map from the maps folder and the weapons for a new round, set to
-/// the ones in play now. It sits outside the live view, whose refresh would
-/// undo the admin's choices.
+/// Every weapon with its stats, whether it's in play this round and whether
+/// players spawn with it.
+fn weapons_table(st: &Status) -> String {
+    let mut h = String::from(
+        "<h2>Weapons</h2><div class=\"scroll\"><table class=\"weapon-table\"><thead><tr><th>Weapon</th><th>This round</th>\
+         <th>Spawn</th><th class=n>Damage</th><th class=n>Headshot</th><th class=n>Shots/s</th><th>Trigger</th>\
+         <th>Shot</th><th class=n>Climb/shot</th></tr></thead><tbody>",
+    );
+    for w in Weapon::ALL {
+        let ws = w.stats();
+        let on = st.weapons.contains(&w);
+        let (row, state) =
+            if on { ("", r#"<span class="badge on">In play</span>"#) } else { (r#" class="off""#, r#"<span class="badge">Off</span>"#) };
+        let spawn = match st.spawn_weapon {
+            SpawnWeapon::Random if on => "random pick",
+            SpawnWeapon::Fixed(f) if f == w => "always",
+            _ => "-",
+        };
+        let climb = if ws.spray > 0.0 { format!("{:.2}°", ws.spray.to_degrees()) } else { "-".into() };
+        let _ = write!(
+            h,
+            r#"<tr{row}><th scope="row">{}</th><td>{state}</td><td>{spawn}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{:.1}</td><td>{}</td><td>{}</td><td class=n>{climb}</td></tr>"#,
+            ws.name,
+            ws.damage,
+            ws.headshot_damage,
+            TICK_RATE as f32 / ws.fire_interval as f32,
+            if ws.automatic { "auto" } else { "semi" },
+            if ws.rocket { "rocket" } else { "hitscan" },
+        );
+    }
+    h.push_str("</tbody></table></div>");
+    h
+}
+
+async fn round(State(s): State<Shared>) -> Html<String> {
+    let maps = map_files(s.maps.clone()).await;
+    page("New round", &round_form(&s, &maps))
+}
+
+/// Picks a map from the maps folder, the weapons and the spawn weapon for a
+/// new round, each set to what's in play now. It has its own page, since the
+/// live view's refresh would undo the admin's choices.
 fn round_form(s: &AppState, maps: &[String]) -> String {
     let st = s.status.borrow().clone();
-    if maps.is_empty() {
-        let dir = s.maps.display().to_string();
-        return format!(r#"<p class="muted round-form">No maps in {}, so there's nothing to switch to.</p>"#, esc(&dir));
-    }
     let mut h = String::from(
+        "<h1>New round</h1><p class=\"lede\">Set up the next round. It starts as soon as you press the button, \
+         and a round in progress ends without being scored. Everything starts out as it is now.</p>",
+    );
+    let dir = esc(&s.maps.display().to_string());
+    if maps.is_empty() {
+        let _ = write!(h, r#"<p class="muted">No maps in {dir}, so there's nothing to switch to.</p>"#);
+        return h;
+    }
+    h.push_str(
         r##"<form class="round-form" hx-post="/new-round" hx-target="#round-flash" hx-confirm="Start a new round? A round in progress ends without being scored.">
-<label>Map <select name="map" required>"##,
+<fieldset><legend>Map</legend>
+<label for="map">Map file</label> <select id="map" name="map" required aria-describedby="map-hint">"##,
     );
     if !maps.contains(&st.map) {
         h.push_str(r#"<option value="">Pick a map</option>"#);
@@ -248,15 +318,80 @@ fn round_form(s: &AppState, maps: &[String]) -> String {
         let selected = if *m == st.map { " selected" } else { "" };
         let _ = write!(h, r#"<option value="{0}"{selected}>{0}</option>"#, esc(m));
     }
-    h.push_str("</select></label>\n<span class=\"weapons\" role=\"group\" aria-label=\"Weapons\">Weapons");
+    let _ = write!(
+        h,
+        r#"</select>
+<p class="hint" id="map-hint">The .map files in {dir}. Now playing: {}.</p>
+</fieldset>
+<fieldset><legend>Weapons in play</legend>
+<p class="hint">Spawners for weapons that are off stay empty.</p>
+<div class="choices">"#,
+        esc(&st.map)
+    );
     for w in Weapon::ALL {
+        let ws = w.stats();
         let checked = if st.weapons.contains(&w) { " checked" } else { "" };
-        let _ = write!(h, r#" <label><input type="checkbox" name="weapon" value="{0}"{checked}> {0}</label>"#, w.name());
+        let _ = write!(
+            h,
+            r#"<label class="choice"><input type="checkbox" name="weapon" value="{0}"{checked}><span class="choice-name">{0}</span><span class="choice-info">{1} damage · {2:.1} shots/s · {3}</span></label>"#,
+            ws.name,
+            ws.damage,
+            TICK_RATE as f32 / ws.fire_interval as f32,
+            if ws.automatic { "auto" } else { "semi" },
+        );
     }
-    h.push_str("</span>\n<button>Start new round</button>\n</form>\n");
-    h.push_str(r#"<div id="round-flash" aria-live="polite"></div>"#);
+    h.push_str(
+        "</div>\n</fieldset>\n<fieldset><legend>Spawn weapon</legend>\n\
+         <p class=\"hint\">What everyone holds each time they spawn. Only weapons in play can be picked.</p>\n<div class=\"choices\">",
+    );
+    let radio = |h: &mut String, value: &str, label: &str, info: &str, checked: bool, weapon: bool| {
+        let checked = if checked { " checked" } else { "" };
+        let data = if weapon { " data-weapon" } else { "" };
+        let _ = write!(
+            h,
+            r#"<label class="choice"><input type="radio" name="spawn" value="{value}"{data}{checked}><span class="choice-name">{label}</span><span class="choice-info">{info}</span></label>"#
+        );
+    };
+    radio(&mut h, "random", "Random", "a different weapon in play each spawn", st.spawn_weapon == SpawnWeapon::Random, false);
+    for w in Weapon::ALL {
+        radio(&mut h, w.name(), w.name(), "every spawn", st.spawn_weapon == SpawnWeapon::Fixed(w), true);
+    }
+    radio(&mut h, "none", "Nothing", "pick weapons up from spawners", st.spawn_weapon == SpawnWeapon::Nothing, false);
+    let _ = write!(
+        h,
+        r#"</div>
+</fieldset>
+<p><button class="primary">Start new round</button></p>
+</form>
+<div id="round-flash" aria-live="polite"></div>
+<script>{ROUND_JS}</script>
+"#
+    );
     h
 }
+
+/// Keeps the spawn weapon to one that's in play, the way `Game::new_round`
+/// falls back: to the first weapon in, or to nothing.
+const ROUND_JS: &str = "
+(() => {
+  const form = document.querySelector('.round-form');
+  const sync = () => {
+    const on = new Set([...form.querySelectorAll('input[name=weapon]:checked')].map(i => i.value));
+    const radios = [...form.querySelectorAll('input[name=spawn]')];
+    let lost = false;
+    for (const r of radios.filter(r => 'weapon' in r.dataset)) {
+      r.disabled = !on.has(r.value);
+      lost ||= r.disabled && r.checked;
+    }
+    if (lost) {
+      const next = radios.find(r => 'weapon' in r.dataset && !r.disabled) || radios.find(r => r.value === 'none');
+      next.checked = true;
+    }
+  };
+  form.addEventListener('change', sync);
+  sync();
+})();
+";
 
 /// The `.map` files in the maps folder, by name and sorted. Names that can't
 /// be a map's are left out, since `new_round` refuses them.
@@ -290,7 +425,8 @@ async fn end_round(State(s): State<Shared>, headers: HeaderMap) -> Response {
 
 /// Reads the chosen map file here, off the game loop, so a missing or broken
 /// one is reported without touching the game, then hands it over with the
-/// checked weapons.
+/// checked weapons and spawn weapon. Leaving the spawn weapon out keeps the
+/// current rule.
 async fn new_round(State(s): State<Shared>, headers: HeaderMap, Form(form): Form<Vec<(String, String)>>) -> Response {
     if !headers.contains_key("hx-request") {
         return forbidden();
@@ -304,9 +440,19 @@ async fn new_round(State(s): State<Shared>, headers: HeaderMap, Form(form): Form
     if weapons.is_empty() {
         return flash("error", "Pick at least one weapon.");
     }
+    let spawn = match form.iter().find(|(k, _)| k == "spawn").map(|(_, v)| v.as_str()) {
+        None => None,
+        Some("random") => Some(SpawnWeapon::Random),
+        Some("none") => Some(SpawnWeapon::Nothing),
+        Some(name) => match Weapon::from_name(name) {
+            Some(w) if weapons.contains(&w) => Some(SpawnWeapon::Fixed(w)),
+            Some(w) => return flash("error", &format!("Players can't spawn with the {}, since it's off.", w.name())),
+            None => return flash("error", "Pick a spawn weapon."),
+        },
+    };
     let path = s.maps.join(format!("{name}.map"));
     match tokio::task::spawn_blocking(move || Map::load(&path).map_err(|e| e.to_string())).await {
-        Ok(Ok(map)) => command(&s, &headers, Action::NewRound { map: Arc::new(map), weapons }).await,
+        Ok(Ok(map)) => command(&s, &headers, Action::NewRound { map: Arc::new(map), weapons, spawn }).await,
         Ok(Err(e)) => flash("error", &format!("Can't load {name}.map: {e}")),
         Err(e) => flash("error", &e.to_string()),
     }
@@ -672,9 +818,18 @@ fn server_error(message: &str) -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, page("Error", &body)).into_response()
 }
 
+/// Where the nav links go, by the title of the page they open.
+const NAV: [(&str, &str); 4] =
+    [("/", "Live"), ("/round", "New round"), ("/leaderboard", "Leaderboard"), ("/matches", "Rounds")];
+
 fn page(title: &str, body: &str) -> Html<String> {
+    let mut nav = String::new();
+    for (href, label) in NAV {
+        let current = if label == title { r#" aria-current="page""# } else { "" };
+        let _ = write!(nav, r#"<a href="{href}"{current}>{label}</a>"#);
+    }
     Html(format!(
-        r#"<!doctype html>
+        r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -684,60 +839,145 @@ fn page(title: &str, body: &str) -> Html<String> {
 <script src="/htmx.min.js"></script>
 </head>
 <body>
-<nav><b>LANsgibbing</b> <a href="/">Live</a> <a href="/leaderboard">Leaderboard</a> <a href="/matches">Rounds</a> <span class="muted version">{version}</span></nav>
-<main>
+<a class="skip" href="#main">Skip to content</a>
+<header><span class="brand">LANsgibbing<span class="brand-sub">admin</span></span>
+<nav aria-label="Admin pages">{nav}</nav>
+<span class="version">{version}</span></header>
+<main id="main" tabindex="-1">
 {body}
 </main>
 <script>{LOCAL_TIME_JS}</script>
 </body>
-</html>"#,
+</html>"##,
         title = esc(title),
         version = esc(crate::VERSION),
     ))
 }
 
+/// Neon on near-black, with a light version for people who ask for it. Every
+/// text colour keeps at least 4.5:1 contrast on the backgrounds it sits on,
+/// state is always spelled out in words as well as colour, and nothing moves
+/// for people who prefer reduced motion.
 const CSS: &str = "
-:root { --bg: #fafaf9; --fg: #1c1917; --muted: #78716c; --line: #e7e5e4; --accent: #2563eb;
-        --danger: #b91c1c; --ok: #15803d; --row: #f5f5f4; }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #1c1917; --fg: #e7e5e4; --muted: #a8a29e; --line: #44403c; --accent: #60a5fa;
-          --danger: #f87171; --ok: #4ade80; --row: #292524; }
+:root { color-scheme: dark;
+        --bg: #07070d; --panel: #10101c; --raised: #191930; --fg: #e8e8f2; --muted: #a3a3c2; --line: #2e2e4d;
+        --cyan: #00e5ff; --pink: #ff4fa3; --ok: #3dffa2; --danger: #ff5c7a; --focus: #f5e000;
+        --primary: #f5e000; --on-primary: #07070d; --grid: rgb(0 229 255 / .045);
+        --glow: 0 0 .5em rgb(0 229 255 / .45); --title-shadow: 2px 0 var(--pink);
+        --mono: ui-monospace, 'JetBrains Mono', 'Cascadia Mono', 'Fira Code', Menlo, Consolas, monospace; }
+@media (prefers-color-scheme: light) {
+  :root { color-scheme: light;
+          --bg: #f2f2f8; --panel: #ffffff; --raised: #e6e6f2; --fg: #12121f; --muted: #4f4f6e; --line: #c2c2d8;
+          --cyan: #00677a; --pink: #b0005c; --ok: #00703f; --danger: #b3002d; --focus: #b0005c;
+          --primary: #12121f; --on-primary: #ffffff; --grid: rgb(0 103 122 / .06);
+          --glow: none; --title-shadow: none; }
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; }
-nav { display: flex; gap: 1.2em; align-items: baseline; padding: .8em 16px; border-bottom: 1px solid var(--line); }
-main { max-width: 64rem; margin: 0 auto; padding: 1em 16px 3em; overflow-x: auto; }
-a { color: var(--accent); text-decoration: none; }
+html { background: var(--bg); }
+body { margin: 0; min-height: 100vh; color: var(--fg); font: 16px/1.5 system-ui, sans-serif;
+       background: linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 100% 32px,
+                   linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 32px 100%, var(--bg); }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.skip { position: absolute; left: 16px; top: -3em; padding: .5em 1em; background: var(--primary); color: var(--on-primary); z-index: 1; }
+.skip:focus { top: .5em; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+header { display: flex; flex-wrap: wrap; align-items: center; gap: .4em 1.6em; padding: .7em 16px;
+         background: var(--panel); border-bottom: 2px solid var(--cyan); box-shadow: var(--glow); }
+.brand { font: 700 1.1em var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--cyan);
+         text-shadow: var(--title-shadow); }
+.brand-sub { margin-left: .6em; color: var(--pink); font-weight: 400; text-shadow: none; }
+.brand-sub::before { content: '// '; }
+nav { display: flex; flex-wrap: wrap; gap: .2em; }
+nav a { font: .9em var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--fg);
+        padding: .45em .8em; border-bottom: 2px solid transparent; }
+nav a:hover { color: var(--cyan); text-decoration: none; border-bottom-color: var(--cyan); }
+nav a[aria-current=page] { color: var(--cyan); border-bottom-color: var(--pink); }
+.version { margin-left: auto; font: .8em var(--mono); color: var(--muted); }
+
+main { max-width: 72rem; margin: 0 auto; padding: 1.2em 16px 4em; overflow-x: auto; }
+main:focus { outline: none; }
+a { color: var(--cyan); text-decoration: none; }
 a:hover { text-decoration: underline; }
-h1 { font-size: 1.4em; margin: .3em 0; }
-h2 { font-size: 1.1em; margin: 1.4em 0 .4em; text-transform: capitalize; }
-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-th, td { text-align: left; padding: .35em .6em; border-bottom: 1px solid var(--line); white-space: nowrap; }
-th { color: var(--muted); font-weight: 600; font-size: .85em; }
-tbody tr:hover { background: var(--row); }
-.n { text-align: right; }
-.muted, .summary { color: var(--muted); }
+h1, h2, legend { font-family: var(--mono); text-transform: uppercase; letter-spacing: .1em; }
+h1 { font-size: 1.6em; margin: .3em 0 .6em; color: var(--cyan); text-shadow: var(--title-shadow); }
+h2 { font-size: 1.05em; margin: 2em 0 .6em; color: var(--pink); }
+h2::before { content: '> '; color: var(--muted); }
+.lede { max-width: 42em; }
+.muted, .summary, .hint { color: var(--muted); }
+.hint { font-size: .9em; margin: .3em 0 .8em; }
 .up { color: var(--ok); }
 .down { color: var(--danger); }
-button { font: inherit; padding: .25em .8em; border: 1px solid var(--line); border-radius: 4px;
-         background: var(--bg); color: var(--fg); cursor: pointer; }
-button:hover { border-color: var(--fg); }
-button.danger { color: var(--danger); }
-.flash { padding: .4em .8em; border-radius: 4px; border: 1px solid var(--line); }
-.flash.ok { color: var(--ok); }
-.flash.error { color: var(--danger); }
+
+.stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .6em; margin: 0; }
+.stats div { background: var(--panel); border: 1px solid var(--line); border-top: 2px solid var(--cyan);
+             padding: .6em .8em; clip-path: polygon(0 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%); }
+.stats dt { font: .75em var(--mono); text-transform: uppercase; letter-spacing: .1em; color: var(--muted); }
+.stats dd { margin: .2em 0 0; font-size: 1.15em; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.badge { display: inline-block; font: 600 .72rem/1 var(--mono); text-transform: uppercase; letter-spacing: .08em;
+         padding: .3em .5em; border: 1px solid currentColor; color: var(--muted); vertical-align: .15em; }
+.badge.on { color: var(--ok); }
+
+.scroll { position: relative; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; background: var(--panel);
+        border: 1px solid var(--line); }
+th, td { text-align: left; padding: .5em .7em; border-bottom: 1px solid var(--line); white-space: nowrap; }
+thead th { font: .75em var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted);
+           background: var(--raised); border-bottom: 1px solid var(--cyan); }
+tbody th { font-weight: 600; text-transform: capitalize; }
+tbody tr:hover { background: var(--raised); }
+tr.off th, tr.off td { color: var(--muted); }
+.n { text-align: right; }
+.actions { text-align: right; }
+.swatch { display: inline-block; width: .8em; height: .8em; margin-right: .5em; border: 1px solid var(--line);
+          vertical-align: -.05em; }
+.pager { margin-top: 1em; }
 .pager a { margin-right: 1em; }
-.actions { display: flex; gap: .4em; }
-.version { margin-left: auto; font-size: .85em; }
-.swatch { display: inline-block; width: .8em; height: .8em; margin-right: .4em; border-radius: 2px;
-          border: 1px solid var(--line); vertical-align: -.05em; }
-.round-form { display: flex; flex-wrap: wrap; align-items: center; gap: .6em 1.4em; margin: 1.5em 0 .6em;
-              padding-top: 1em; border-top: 1px solid var(--line); }
-.round-form label, .weapons { white-space: nowrap; }
-.weapons label { margin-left: .8em; }
-input, select { font: inherit; padding: .25em .5em; border: 1px solid var(--line); border-radius: 4px;
-                background: var(--bg); color: var(--fg); }
-input[type=checkbox] { accent-color: var(--accent); vertical-align: -.1em; }
+
+button, .button { display: inline-block; font: 600 .85em var(--mono); text-transform: uppercase; letter-spacing: .08em;
+                  padding: .6em 1.1em; min-height: 2.6em; border: 1px solid var(--cyan); background: transparent;
+                  color: var(--cyan); cursor: pointer; text-decoration: none; }
+button:hover, .button:hover { background: var(--cyan); color: var(--bg); text-decoration: none; }
+button.small { padding: .35em .8em; min-height: 2.2em; }
+button.danger { border-color: var(--danger); color: var(--danger); }
+button.danger:hover { background: var(--danger); color: var(--bg); }
+button.primary { font-size: 1em; padding: .8em 1.6em; border-color: var(--primary); background: var(--primary);
+                 color: var(--on-primary); clip-path: polygon(0 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%); }
+button.primary:hover { filter: brightness(1.1); }
+.toolbar { display: flex; flex-wrap: wrap; gap: .6em; margin: 1em 0; }
+
+.flash { padding: .6em .9em; border: 1px solid currentColor; border-left-width: 4px; background: var(--panel); }
+.flash.ok { color: var(--ok); }
+.flash.ok::before { content: 'OK  '; font: 600 .85em var(--mono); }
+.flash.error { color: var(--danger); }
+.flash.error::before { content: 'Error  '; font: 600 .85em var(--mono); }
+
+.round-form { max-width: 48rem; }
+fieldset { margin: 0 0 1.2em; padding: .8em 1em 1em; background: var(--panel); border: 1px solid var(--line);
+           border-top: 2px solid var(--pink); }
+legend { padding: 0 .4em; font-size: .9em; color: var(--pink); }
+label[for] { display: block; font-weight: 600; margin-bottom: .3em; }
+select { font: inherit; min-height: 2.6em; min-width: 14rem; padding: .4em .6em; border: 1px solid var(--line);
+         background: var(--bg); color: var(--fg); }
+select:hover { border-color: var(--cyan); }
+.choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: .5em; }
+.choice { display: grid; grid-template-columns: auto 1fr; column-gap: .6em; align-items: center; padding: .6em .8em;
+          border: 1px solid var(--line); background: var(--bg); cursor: pointer; }
+.choice:hover { border-color: var(--cyan); }
+.choice:has(input:checked) { border-color: var(--cyan); background: var(--raised); box-shadow: inset 3px 0 var(--cyan); }
+.choice:has(input:disabled) { cursor: not-allowed; opacity: .55; }
+.choice:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+.choice input { width: 1.15em; height: 1.15em; margin: 0; accent-color: var(--cyan); grid-row: span 2; }
+.choice input:focus-visible { outline: none; }
+.choice-name { font-weight: 600; text-transform: capitalize; }
+.choice-info { grid-column: 2; font-size: .85em; color: var(--muted); }
+
+.pulse { display: inline-block; width: .5em; height: .5em; margin-right: .5em; vertical-align: .15em;
+         background: var(--ok); border-radius: 50%; }
+@media (prefers-reduced-motion: no-preference) {
+  .pulse { animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+}
 ";
 
 /// Rewrites UTC timestamps in the viewer's local time.

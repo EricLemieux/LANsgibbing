@@ -56,8 +56,9 @@ impl Default for WeaponRules {
 }
 
 /// What players hold at every spawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SpawnWeapon {
+    #[default]
     Nothing,
     Fixed(Weapon),
     /// A different one of the game's weapons, picked at random, each spawn.

@@ -20,7 +20,7 @@ use crate::protocol::{
     PHASE_PLAYING, PROTOCOL_VERSION, TICK_RATE,
 };
 use crate::rng::Rng;
-use crate::sim::{GameEvent, World};
+use crate::sim::{GameEvent, SpawnWeapon, World};
 
 /// Extra ENet slots beyond MAX_PLAYERS and MAX_SPECTATORS, so a client on a
 /// full server gets a `Reject(ServerFull)` instead of a silent connection
@@ -577,7 +577,7 @@ impl Server {
                         Err("The round is already over.".to_string())
                     }
                 }
-                Action::NewRound { map, weapons } => Ok(self.new_round(map, weapons)),
+                Action::NewRound { map, weapons, spawn } => Ok(self.new_round(map, weapons, spawn)),
             };
             eprintln!("admin: {}", result.as_ref().unwrap_or_else(|e| e));
             done.push((reply, result));
@@ -592,7 +592,7 @@ impl Server {
 
     /// Starts a round on `map` now and sends everyone its `MapData`, ahead of
     /// this tick's spawns and pickups. Returns the admin's message.
-    fn new_round(&mut self, map: Arc<Map>, weapons: Vec<Weapon>) -> String {
+    fn new_round(&mut self, map: Arc<Map>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon>) -> String {
         let names: Vec<_> = weapons.iter().map(|w| w.name()).collect();
         let mut message = format!("New round on {} with {}.", map.name, names.join(", "));
         match map.weapons.iter().filter(|s| s.weapon.is_some_and(|w| !weapons.contains(&w))).count() {
@@ -600,7 +600,12 @@ impl Server {
             1 => message.push_str(" 1 weapon spawner stays empty, since its weapon is off."),
             n => message.push_str(&format!(" {n} weapon spawners stay empty, since their weapons are off.")),
         }
-        self.game.new_round(map, weapons);
+        self.game.new_round(map, weapons, spawn);
+        match self.game.weapons().spawn_weapon {
+            SpawnWeapon::Random => message.push_str(" Players spawn with a random weapon."),
+            SpawnWeapon::Nothing => message.push_str(" Players spawn empty-handed."),
+            SpawnWeapon::Fixed(w) => message.push_str(&format!(" Players spawn with the {}.", w.name())),
+        }
         self.map_data = map_data(&self.game);
         let msg = self.map_data.clone();
         for peer in self.joined_peers().collect::<Vec<_>>() {
@@ -655,6 +660,7 @@ impl Server {
             map: self.game.world.map.name.clone(),
             mode: self.game.mode_name().into(),
             weapons: self.game.weapons().available.clone(),
+            spawn_weapon: self.game.weapons().spawn_weapon,
             intermission: match self.game.phase() {
                 Phase::Playing => None,
                 Phase::Intermission { winner } => Some(winner.and_then(name_of)),
