@@ -17,7 +17,9 @@ extends RefCounted
 ##
 ## Spectating, the same actions fly the free camera: move to go along the
 ## view, jump to rise, crouch to sink and sprint to go faster. Fire follows
-## the next player and zoom the one before, and interact flies free again.
+## the next player and zoom the one before, going round every player and
+## back to the free camera; interact flies free at once, and swap switches
+## between seeing through the player's eyes and over their shoulder.
 ##
 ## Those are the defaults. The Escape menu rebinds everything in NAMES, and
 ## settings.gd keeps the bindings that differ from them, under [keys] and

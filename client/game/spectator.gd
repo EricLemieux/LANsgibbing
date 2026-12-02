@@ -1,8 +1,8 @@
 extends RefCounted
 ## The view while spectating: a free camera that flies through walls, or
-## following a player from over their shoulder, looking where they look.
-## main.gd turns input into fly() and the follow calls, and place() puts
-## the camera each frame.
+## following a player through their eyes or from over their shoulder,
+## looking where they look. main.gd turns input into fly() and the follow
+## calls, and place() puts the camera each frame.
 
 const P := preload("res://net/protocol.gd")
 const Movement := preload("res://net/movement.gd")
@@ -23,6 +23,8 @@ const START_PITCH := -0.6
 var pos := Vector3.ZERO
 ## The player being followed, or -1 flying free.
 var following := -1
+## Following through the player's eyes, not from over their shoulder.
+var first_person := true
 
 
 ## Puts the free camera over the middle of `map` and returns the pitch to
@@ -46,19 +48,16 @@ func fly(delta: float, move: Vector2, rise: float, fast: bool, yaw: float, pitch
 	pos.y = maxf(pos.y, 0.3)
 
 
-## Follows the next player after the one followed (by ID, wrapping round),
-## or the one before with `step` -1. `ids` are the players in the game.
+## Follows the next player after the one followed (by ID), or the one
+## before with `step` -1. The free camera comes between the last and the
+## first, so stepping goes round every player and back to flying free.
+## `ids` are the players in the game.
 func follow_next(ids: Array, step := 1) -> void:
-	if ids.is_empty():
-		return
-	var sorted := ids.duplicate()
-	sorted.sort()
-	var i := sorted.find(following)
-	if i < 0:
-		i = 0 if step > 0 else sorted.size() - 1
-	else:
-		i = posmod(i + step, sorted.size())
-	following = sorted[i]
+	var order := ids.duplicate()
+	order.sort()
+	order.push_front(-1)
+	var i := order.find(following)
+	following = order[posmod(i + step, order.size())] if i >= 0 else -1
 
 
 ## Stops following and flies free from where `camera` is, returning the
@@ -70,9 +69,9 @@ func fly_free(camera: Camera3D) -> Array:
 	return [atan2(-ahead.x, -ahead.z), asin(clampf(ahead.y, -1.0, 1.0))]
 
 
-## Places `camera` for this frame: over the shoulder of the player being
-## followed, as `interp` draws them (behind their vehicle in one), or at
-## the free camera looking along `yaw` and `pitch`.
+## Places `camera` for this frame: at the eyes or over the shoulder of the
+## player being followed, as `interp` draws them (behind their vehicle in
+## one), or at the free camera looking along `yaw` and `pitch`.
 func place(camera, interp, yaw: float, pitch: float) -> void:
 	var s: Dictionary = interp.sample(following) if following >= 0 else {}
 	if s.is_empty():
@@ -84,6 +83,9 @@ func place(camera, interp, yaw: float, pitch: float) -> void:
 			camera.chase(v, s.yaw, s.pitch)
 			return
 	var eye: Vector3 = s.pos + Vector3.UP * Movement.eye_height(s.crouched)
+	if first_person:
+		camera.first_person(eye, s.yaw, s.pitch)
+		return
 	var back := Basis.from_euler(Vector3(s.pitch, s.yaw, 0.0)) * Vector3.BACK + Vector3.UP * (FOLLOW_UP / FOLLOW_BACK)
 	back = back.normalized()
 	var reach := FOLLOW_BACK * Vector2(1.0, FOLLOW_UP / FOLLOW_BACK).length()
@@ -91,8 +93,23 @@ func place(camera, interp, yaw: float, pitch: float) -> void:
 	camera.first_person(eye + back * maxf(room - 0.3, 0.5), s.yaw, s.pitch)
 
 
+## The player whose eyes the camera is in, whose model shouldn't be drawn
+## round it, or -1.
+func inside() -> int:
+	return following if first_person else -1
+
+
+## The gun to draw in front of the camera: the one the player whose eyes
+## we're in holds, as `interp` draws them, like their own view would.
+func weapon(interp) -> int:
+	var s: Dictionary = interp.sample(inside()) if inside() >= 0 else {}
+	if s.is_empty() or s.vehicle >= 0 or not s.alive or s.sprinting:
+		return P.WEAPON_NONE
+	return s.weapon
+
+
 ## What the HUD says we're watching. `names` are players' names by ID.
 func describe(names: Dictionary) -> String:
 	if following >= 0:
-		return "following %s" % names.get(following, "?")
+		return "%s %s" % ["watching" if first_person else "following", names.get(following, "?")]
 	return "free camera"

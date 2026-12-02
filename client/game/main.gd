@@ -25,7 +25,8 @@ extends Node3D
 ##   godot --path client -- --connect 127.0.0.1:7777 --name ada --colour 3366cc
 ##
 ## A spectator has no player of its own. It flies a free camera, or follows
-## a player (see spectator.gd), and sends no input.
+## a player through their eyes or over their shoulder (see spectator.gd),
+## and sends no input.
 ##
 ## The controls are listed in game/controls.gd.
 
@@ -298,7 +299,7 @@ func _spectate(delta: float) -> void:
         var rise := Input.get_axis("crouch", "jump")
         _spectator.fly(delta, move, rise, Input.is_action_pressed("sprint"), _yaw, _pitch)
     _spectator.place(_camera, _interp, _yaw, _pitch)
-    _camera.update(delta, P.WEAPON_NONE, false)
+    _camera.update(delta, _spectator.weapon(_interp), false)
     _hud.show_scope(0.0)
     _draw_others(delta)
     _hud.update(_last_tick)
@@ -306,12 +307,18 @@ func _spectate(delta: float) -> void:
     _update_stats(delta)
 
 
-## Fire follows the next player and zoom the one before; interact goes back
-## to flying free.
+## Fire follows the next player and zoom the one before, with the free
+## camera between the last and the first; interact goes straight back to
+## flying free, and swap switches between their eyes and over the shoulder.
 func _spectator_input(event: InputEvent) -> void:
+    var was := _spectator.following
     if event.is_action_pressed("fire") or event.is_action_pressed("zoom"):
         _spectator.follow_next(_names.keys(), -1 if event.is_action_pressed("zoom") else 1)
-    elif event.is_action_pressed("interact") and _spectator.following >= 0:
+    elif event.is_action_pressed("interact"):
+        _spectator.following = -1
+    elif event.is_action_pressed("swap"):
+        _spectator.first_person = not _spectator.first_person
+    if was >= 0 and _spectator.following < 0:
         var look: Array = _spectator.fly_free(_camera)
         _yaw = look[0]
         _pitch = look[1]
@@ -324,6 +331,9 @@ func _draw_others(delta: float) -> void:
         if id == Net.player_id:
             continue
         var c: Node3D = _models[id]
+        if id == _spectator.inside():
+            c.visible = false
+            continue
         var s := _interp.sample(id)
         # Players in vehicles are out of sight inside, and the dead leave no body.
         c.visible = not s.is_empty() and s.vehicle < 0 and s.alive

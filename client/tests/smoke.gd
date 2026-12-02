@@ -15,7 +15,7 @@ extends Node
 ## presses Escape to open the menu and again to close it. Then it drops the
 ## connection, joins again, and plays on. Last it joins once more as a
 ## spectator, fakes the events again, and follows the bots one after
-## another. It prints PASS and exits 0, or FAIL and exits 1 if
+## another, through their eyes and over their shoulder. It prints PASS and exits 0, or FAIL and exits 1 if
 ## a step never happens. Godot only logs script errors and carries on, so
 ## `just e2e` also fails if the output has any.
 
@@ -80,9 +80,9 @@ func _run() -> void:
 		return
 	_fake_events()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-	for action in ["fire", "fire", "zoom", "interact"]:
+	for action in ["fire", "fire", "swap", "zoom", "swap", "interact"]:
 		_action(action)
-		await _sleep(PLAY_SECONDS / 4)
+		await _sleep(PLAY_SECONDS / 6)
 	print("PASS")
 	get_tree().quit(0)
 
