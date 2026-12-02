@@ -672,8 +672,8 @@ In a team mode, the server puts each player who joins on the team with the
 fewest players (of those, the one behind, then the lower ID), and picks the
 teams again at the start of every round: strongest first, each player goes
 to the team with the fewest players, or of those, the least total rating
-(a bot counts as a player rated 1000 at `MAX_BOT_SKILL`, 40 less per level
-below). Teammates can't hurt each other: their shots, rockets, barrels,
+(a bot counts as a player rated 1000 at `MAX_BOT_SKILL` and 200 less per
+level below, down to skill 2; skills 0 and 1 count as 2). Teammates can't hurt each other: their shots, rockets, barrels,
 roadkills and attacks on a vehicle with a teammate inside do no damage, and
 a vehicle wrecked by a teammate (by crashing it) kills those inside as if
 nobody were to blame. A player on a team spawns at a spawn for their team or

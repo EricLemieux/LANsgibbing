@@ -4,8 +4,26 @@
 //! team round, each team plays every other as one player rated at its
 //! players' average, and everyone on a team gets the team's change.
 
+use crate::protocol::MAX_BOT_SKILL;
+
 pub const INITIAL_RATING: f64 = 1000.0;
 pub const K: f64 = 32.0;
+/// How much better each bot skill level plays, in rating. `just bot-ladder`
+/// put levels 2 to 10 about 200 apart (175 to 300 after 3000 rounds).
+pub const BOT_RATING_PER_SKILL: f64 = 200.0;
+/// Skills below this never shoot, so they never win, and the ladder gives
+/// them no settled rating.
+const LOWEST_RATED_SKILL: u8 = 2;
+
+/// What a bot at `skill` counts as for picking teams. Bots aren't rated, so
+/// this ties the ladder's ratings to people's: skill MAX_BOT_SKILL plays
+/// about as well as a person, so it counts as a new player, and each level
+/// below as BOT_RATING_PER_SKILL less. Skills that never shoot count as the
+/// lowest that does.
+pub fn bot_rating(skill: u8) -> f64 {
+    let below = MAX_BOT_SKILL - skill.clamp(LOWEST_RATED_SKILL, MAX_BOT_SKILL);
+    INITIAL_RATING - f64::from(below) * BOT_RATING_PER_SKILL
+}
 
 /// Takes (rating, score) per player and returns their new ratings, in order.
 /// With fewer than two players, ratings don't change.
@@ -73,6 +91,15 @@ pub fn team_elo(players: &[(f64, u8)], winner: Option<u8>) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_ratings_step_200_from_a_new_player_at_the_top() {
+        assert_eq!(bot_rating(MAX_BOT_SKILL), INITIAL_RATING);
+        assert_eq!(bot_rating(MAX_BOT_SKILL - 1), INITIAL_RATING - 200.0);
+        assert_eq!(bot_rating(2), INITIAL_RATING - f64::from(MAX_BOT_SKILL - 2) * 200.0);
+        assert_eq!(bot_rating(0), bot_rating(2));
+        assert_eq!(bot_rating(u8::MAX), INITIAL_RATING);
+    }
 
     #[test]
     fn even_teams_winners_gain_half_k_each() {

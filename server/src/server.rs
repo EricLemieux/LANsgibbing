@@ -17,10 +17,10 @@ use crate::mode::{ScoreRow, Side};
 use crate::persist::{unix_now, Job, Persist, Reply, RoundPlayer, RoundRecord};
 use crate::protocol::{
     is_bot_name, valid_name, ClientMsg, RejectReason, DEFAULT_COLOURS, ScoreEntry, ServerMsg, Weapon, CHANNEL_COUNT,
-    CH_UNRELIABLE, HELLO_TIMEOUT_MS, MAX_BOT_SKILL, MAX_CLIENT_PACKET, MAX_PLAYERS, MAX_SPECTATORS,
+    CH_UNRELIABLE, HELLO_TIMEOUT_MS, MAX_CLIENT_PACKET, MAX_PLAYERS, MAX_SPECTATORS,
     PHASE_INTERMISSION, PHASE_PLAYING, PROTOCOL_VERSION, TEAMS, TICK_RATE,
 };
-use crate::rating::INITIAL_RATING;
+use crate::rating::bot_rating;
 use crate::rng::Rng;
 use crate::sim::{GameEvent, SpawnWeapon, World};
 
@@ -43,11 +43,6 @@ const BOT_FAILED_WITHIN: Duration = Duration::from_secs(2);
 const BOT_RETRY_TICKS: u32 = 3 * TICK_RATE as u32;
 /// Bots play somewhere in this range of skill unless told otherwise.
 pub const DEFAULT_BOT_SKILL: (u8, u8) = (3, 8);
-/// For picking even teams, a bot at MAX_BOT_SKILL counts as a new player
-/// (about as good as a person), and each level below as this much weaker.
-/// A guess until bot-ladder ratings replace it.
-const BOT_RATING_PER_SKILL: f64 = 40.0;
-
 /// How the server fills its game with bots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BotSettings {
@@ -570,8 +565,7 @@ impl Server {
 
     fn set_bot_skill(&mut self, player_id: u8, skill: u8) {
         self.bot_skills.insert(player_id, skill);
-        let below = (MAX_BOT_SKILL - skill.min(MAX_BOT_SKILL)) as f64;
-        self.game.set_strength(player_id, INITIAL_RATING - below * BOT_RATING_PER_SKILL);
+        self.game.set_strength(player_id, bot_rating(skill));
     }
 
     fn roll_skill(&mut self) -> u8 {
