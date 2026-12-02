@@ -37,6 +37,7 @@ packet it can't decode.
 | `PROTOCOL_VERSION` | 0 | |
 | `TICK_RATE` | 64 | Server sim and client input rate, in Hz |
 | `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
+| `MAX_SPECTATORS` | 4 | Spectators at once, on top of `MAX_PLAYERS` (see Spectators) |
 | `MAX_NAME_BYTES` | 16 | |
 | `MOVE_SPEED` | 6.0 | m/s on the ground plane |
 | `SPRINT_SPEED` | 9.0 | m/s sprinting |
@@ -632,7 +633,8 @@ The server runs one game mode (`server/src/mode.rs`, `trait GameMode`). The
 mode scores kills, decides when a round ends, and says which weapons are in
 the game and which one players spawn with. The server sets them with
 `--weapons` (default `pistol,rifle,sniper,rocket`) and `--spawn-weapon` (default
-the first of `--weapons`, or `none`). There is one mode so far:
+the first of `--weapons`; `none`, or `random` for a random one of them at
+each spawn). There is one mode so far:
 
 - `deathmatch`: each kill scores 1. The round ends when a player reaches
   the score limit (`--score-limit`, default 20, 0 for none), or at the time
@@ -670,18 +672,34 @@ Skill 0 stands still, 1 walks about without shooting, and 10 is about as
 good as a person.
 
 The server also starts bots of its own (`--lobby`, default 8): while at
-least one player who isn't a bot is in the game, it adds bots until there
-are that many players, counting bots that joined by themselves, and
-drops one of its own whenever someone else joins. A player joining a full
-game takes a bot's place. When the last player who isn't a bot leaves, the
-server's bots leave too. Bots have no rating and aren't saved: a round's
-record leaves them out, and has no winner if a bot won.
+least one player who isn't a bot is in the game, or a spectator is
+watching, it adds bots until there are that many players, counting bots
+that joined by themselves, and drops one of its own whenever someone else
+joins. A player joining a full game takes a bot's place. Once nobody but
+bots is playing and nobody is watching, the server's bots leave too. Bots
+have no rating and aren't saved: a round's record leaves them out, and has
+no winner if a bot won.
+
+## Spectators
+
+A spectator watches the game without being in it. It sets the spectator
+flag in `Hello` and gets `Welcome` with `player_id` 0xff, then every
+message a player gets: `MapData`, `MatchState`, `Pickups`, `PlayerJoined`
+for everyone in the game and a `Scoreboard` straight away, then every
+broadcast and a `Snapshot` each tick with `last_input_seq` 0. It has no
+player ID, so it isn't in snapshots, scoreboards or `PlayerJoined`, and
+players never hear about it. Its name must be valid and mustn't be a
+bot's, but needn't be free, since nobody sees it and the server saves
+nothing for it. The server ignores its `Input`. Spectators don't take
+player slots: up to `MAX_SPECTATORS` can watch however full the game is,
+and one more gets `Reject(ServerFull)`. A `Hello` with both the bot and
+spectator flags gets `Reject(ProtocolError)`.
 
 ## Client → server
 
 | ID | Name | Ch | Fields |
 |---|---|---|---|
-| 0x01 | `Hello` | 1 | `u16 version`, `str name`, `u32 colour`, `u8 flags` (bit 0: bot) |
+| 0x01 | `Hello` | 1 | `u16 version`, `str name`, `u32 colour`, `u8 flags` (bit 0: bot, bit 1: spectator) |
 | 0x10 | `Input` | 0 | `u32 seq`, `f32 move_x`, `f32 move_y`, `f32 yaw`, `f32 pitch`, `u8 buttons`, `u32 view_tick`, `u8 view_frac` |
 
 `Hello` must be the first message. The server answers with `Welcome` or
@@ -692,7 +710,8 @@ or `0xFFFFFFFF` for "no choice". The server saves a chosen colour for the
 name. With no choice it starts the player on a default (a fixed palette
 indexed by player ID), then switches to the saved colour, if there is one,
 with `PlayerColour` once the database answers. `flags` bit 0 says the
-client is a bot (see Bots).
+client is a bot (see Bots), and bit 1 that it only watches (see
+Spectators).
 
 The client sends one `Input` per client tick, with `seq` starting at 1 and
 going up by 1 each time. The server queues them per player and simulates one
@@ -716,7 +735,7 @@ after a frame hitch, stays well inside the allowance.
 
 | ID | Name | Ch | Fields |
 |---|---|---|---|
-| 0x02 | `Welcome` | 1 | `u8 player_id`, `u16 tick_rate`, `u32 server_tick` |
+| 0x02 | `Welcome` | 1 | `u8 player_id` (0xff = spectating), `u16 tick_rate`, `u32 server_tick` |
 | 0x03 | `Reject` | 1 | `u8 reason` |
 | 0x04 | `PlayerJoined` | 1 | `u8 player_id`, `str name`, `u32 colour` |
 | 0x05 | `PlayerLeft` | 1 | `u8 player_id` |

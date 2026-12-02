@@ -8,7 +8,7 @@ use lansgibbing_server::mode::Deathmatch;
 use lansgibbing_server::persist::Persist;
 use lansgibbing_server::protocol::{Weapon, MAX_BOT_SKILL, MAX_PLAYERS, TICK_RATE};
 use lansgibbing_server::server::{BotSettings, Server, DEFAULT_BOT_SKILL};
-use lansgibbing_server::sim::WeaponRules;
+use lansgibbing_server::sim::{SpawnWeapon, WeaponRules};
 
 const USAGE: &str = "\
 usage: lansgibbing-server [options]
@@ -22,7 +22,8 @@ usage: lansgibbing-server [options]
   --weapons LIST       weapons in the game, comma-separated (default
                        pistol,rifle,sniper,rocket). Random weapon spawners pick
                        from these; spawners for other weapons stay empty
-  --spawn-weapon NAME  what players spawn holding: one of --weapons, or none
+  --spawn-weapon NAME  what players spawn holding: one of --weapons, none, or
+                       random for a random one of --weapons each spawn
                        (default the first of --weapons)
   --db PATH            SQLite file for players, ratings and results
                        (default data/lansgibbing.db; created if missing)
@@ -31,9 +32,10 @@ usage: lansgibbing-server [options]
                        no login, so only bind it beyond loopback on a
                        network you trust
   --no-admin           don't start the web admin
-  --lobby N            while at least one person is playing, the server adds
-                       bots until there are N players, and drops one for each
-                       person who joins; 0 for no bots (default 8)
+  --lobby N            while at least one person is playing or watching, the
+                       server adds bots until there are N players, and drops
+                       one for each person who joins; 0 for no bots
+                       (default 8)
   --bot-skill MIN-MAX  each bot plays at a skill picked at random from this
                        range when it joins and every round: 0 stands still,
                        1 walks about, 10 is about as good as a person. One
@@ -48,7 +50,7 @@ fn main() {
     let mut time_limit: u32 = 600;
     let mut intermission: u32 = 10;
     let mut weapons = Weapon::ALL.to_vec();
-    let mut spawn_weapon: Option<Option<Weapon>> = None;
+    let mut spawn_weapon: Option<SpawnWeapon> = None;
     let mut db_path = Some("data/lansgibbing.db".to_string());
     let mut admin_addr = Some("127.0.0.1:7780".to_string());
     let mut bots = BotSettings { lobby: 8, skill: DEFAULT_BOT_SKILL };
@@ -67,8 +69,9 @@ fn main() {
             "--spawn-weapon" => {
                 let name = value();
                 spawn_weapon = Some(match name.as_str() {
-                    "none" => None,
-                    _ => Some(weapon(&name)),
+                    "none" => SpawnWeapon::Nothing,
+                    "random" => SpawnWeapon::Random,
+                    _ => SpawnWeapon::Fixed(weapon(&name)),
                 });
             }
             "--db" => db_path = Some(value()),
@@ -100,11 +103,16 @@ fn main() {
         map.health_packs.len(),
         map.barrels.len()
     );
-    let spawn_weapon = spawn_weapon.unwrap_or(Some(weapons[0]));
-    if let Some(w) = spawn_weapon.filter(|w| !weapons.contains(w)) {
-        fail(&format!("--spawn-weapon {} isn't one of --weapons", w.name()));
-    }
-    eprintln!("weapons: {}; players spawn with {}", names(&weapons), spawn_weapon.map_or("none", Weapon::name));
+    let spawn_weapon = spawn_weapon.unwrap_or(SpawnWeapon::Fixed(weapons[0]));
+    let holding = match spawn_weapon {
+        SpawnWeapon::Fixed(w) if !weapons.contains(&w) => {
+            fail(&format!("--spawn-weapon {} isn't one of --weapons", w.name()))
+        }
+        SpawnWeapon::Fixed(w) => w.name(),
+        SpawnWeapon::Nothing => "none",
+        SpawnWeapon::Random => "a random one",
+    };
+    eprintln!("weapons: {}; players spawn with {holding}", names(&weapons));
     let empty = map.weapons.iter().filter(|s| s.weapon.is_some_and(|w| !weapons.contains(&w))).count();
     if empty > 0 {
         let unused: Vec<_> =

@@ -1,6 +1,6 @@
 extends CanvasLayer
-## The connect screen: server address, name and colour, Connect, Settings
-## and Quit buttons, and a status line. It connects through Net itself,
+## The connect screen: server address, name and colour, Connect, Spectate,
+## Settings and Quit buttons, and a status line. It connects through Net itself,
 ## hides once welcomed, and comes back saying why when the connection ends.
 ## The colour picked here is remembered between runs, and so are the name
 ## and address last connected to by hand.
@@ -22,6 +22,7 @@ var _colour_picker: ColorPickerButton
 var _colour_chosen := false
 var _status: Label
 var _reject_reason := 0
+var _spectate := false
 
 
 func _ready() -> void:
@@ -32,12 +33,16 @@ func _ready() -> void:
 
 
 ## Fills in the form from the command line (--connect HOST:PORT, --name,
-## --colour RRGGBB) and connects straight away if given a server.
+## --colour RRGGBB, --spectate) and connects straight away if given a server.
 func apply_cmdline() -> void:
 	var args := OS.get_cmdline_user_args()
+	_spectate = args.has("--spectate")
 	var i := 0
 	var auto := false
 	while i < args.size() - 1:
+		if args[i] == "--spectate":
+			i += 1
+			continue
 		match args[i]:
 			"--connect":
 				_address.text = args[i + 1]
@@ -76,7 +81,7 @@ func _on_connect_pressed() -> void:
 		port = parts[1].to_int()
 	_reject_reason = 0
 	var colour := Models.rgb(_colour_picker.color) if _colour_chosen else P.NO_COLOUR
-	var err := Net.connect_to_server(host, port, _name.text, colour)
+	var err := Net.connect_to_server(host, port, _name.text, colour, _spectate)
 	_status.text = "connecting to %s:%d..." % [host, port] if err == OK else "connect failed: %s" % error_string(err)
 
 
@@ -101,11 +106,13 @@ func _remember_colour() -> void:
 	settings.write()
 
 
-## Connect pressed by hand, unlike --connect, remembers the name and server.
-func _on_connect_button() -> void:
+## Connect or Spectate pressed by hand, unlike --connect, remembers the name
+## and server.
+func _on_connect_button(spectate: bool) -> void:
 	settings.set_value("player/name", _name.text)
 	settings.set_value("player/address", _address.text)
 	settings.write()
+	_spectate = spectate
 	_on_connect_pressed()
 
 
@@ -157,10 +164,15 @@ func _build() -> void:
 	_colour_picker.color_changed.connect(func(_c: Color) -> void: _remember_colour())
 	colour_row.add_child(_colour_picker)
 	box.add_child(colour_row)
-	var button := Button.new()
-	button.text = "Connect"
-	button.pressed.connect(_on_connect_button)
-	box.add_child(button)
+	var join_row := HBoxContainer.new()
+	box.add_child(join_row)
+	for b in [["Connect", false, "Join the game."], ["Spectate", true, "Watch without playing."]]:
+		var button := Button.new()
+		button.text = b[0]
+		button.tooltip_text = b[2]
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.pressed.connect(_on_connect_button.bind(b[1]))
+		join_row.add_child(button)
 	var row := HBoxContainer.new()
 	box.add_child(row)
 	for b in [["Settings", settings_pressed.emit], ["Quit", _quit]]:

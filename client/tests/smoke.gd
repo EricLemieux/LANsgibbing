@@ -13,7 +13,9 @@ extends Node
 ## also marks some of them as doing so in each snapshot, before the game
 ## sees it (this node is ready, and connects, before the main scene). It
 ## presses Escape to open the menu and again to close it. Then it drops the
-## connection, joins again, and plays on. It prints PASS and exits 0, or FAIL and exits 1 if
+## connection, joins again, and plays on. Last it joins once more as a
+## spectator, fakes the events again, and follows the bots one after
+## another. It prints PASS and exits 0, or FAIL and exits 1 if
 ## a step never happens. Godot only logs script errors and carries on, so
 ## `just e2e` also fails if the output has any.
 
@@ -66,13 +68,29 @@ func _run() -> void:
 		return
 	_fake_events()
 	await _sleep(PLAY_SECONDS)
+
+	# Back as a spectator.
+	Net.close()
+	Net.disconnected.emit()
+	await _sleep(0.5)
+	_tick = 0
+	_others.clear()
+	Net.connect_to_server(host_port[0], host_port[1].to_int(), "smoke", P.NO_COLOUR, true)
+	if not await _until(func() -> bool: return _tick > 0 and not _others.is_empty() and Net.spectating, "spectating"):
+		return
+	_fake_events()
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	for action in ["fire", "fire", "zoom", "interact"]:
+		_action(action)
+		await _sleep(PLAY_SECONDS / 4)
 	print("PASS")
 	get_tree().quit(0)
 
 
 func _fake_events() -> void:
-	var me := Net.player_id
 	var other: int = _others[0]
+	# A spectator has no player, so another stands in for it.
+	var me := Net.player_id if not Net.spectating else _others[-1]
 	var car: Dictionary = _vehicles[0]
 	var here := Vector3(0, 1.5, 0)
 	# Into a wall, into a car and into a player.
@@ -99,6 +117,15 @@ func _press(key: Key) -> void:
 		var ev := InputEventKey.new()
 		ev.keycode = key
 		ev.physical_keycode = key
+		ev.pressed = down
+		Input.parse_input_event(ev)
+
+
+## Presses and lets go of an action.
+func _action(action: String) -> void:
+	for down in [true, false]:
+		var ev := InputEventAction.new()
+		ev.action = action
 		ev.pressed = down
 		Input.parse_input_event(ev)
 

@@ -168,14 +168,16 @@ fn play(
                 EventNoRef::Connect { .. } => {
                     connected = true;
                     let version = PROTOCOL_VERSION;
-                    send(host, peer, &ClientMsg::Hello { version, name: name.into(), colour: Some(colour), bot: true });
+                    let name = name.into();
+                    let hello = ClientMsg::Hello { version, name, colour: Some(colour), bot: true, spectator: false };
+                    send(host, peer, &hello);
                 }
                 EventNoRef::Disconnect { .. } if connected => return Ok(rejected),
                 EventNoRef::Disconnect { .. } => return Err(format!("can't connect to {server}")),
                 EventNoRef::Receive { packet, .. } => {
                     let Ok(msg) = ServerMsg::decode(packet.data()) else { continue };
                     match msg {
-                        ServerMsg::Welcome { player_id, .. } => {
+                        ServerMsg::Welcome { player_id: Some(player_id), .. } => {
                             brain = Some(Brain::new(player_id, skill, rng.next_u64()));
                         }
                         ServerMsg::Reject(reason) => rejected = Some(reason),

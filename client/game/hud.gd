@@ -35,6 +35,15 @@ var kill_feed_only := false:
 	set(value):
 		kill_feed_only = value
 		_overlay.visible = not value
+## Watching rather than playing: no health, weapons or crosshair, the score
+## line has no "you", and what we're watching shows at the bottom. main.gd
+## sets it when welcomed.
+var spectating := false:
+	set(value):
+		spectating = value
+		for label in [_health_label, _weapon_label, _crosshair]:
+			label.visible = not value
+		_watching_label.visible = value
 
 var _scores: Array = []  # rows from the latest Scoreboard
 var _phase := P.PHASE_PLAYING
@@ -61,6 +70,7 @@ var _scope: ColorRect
 var _death_label: Label
 var _kill_feed: VBoxContainer
 var _match_label: Label
+var _watching_label: Label
 var _banner: Label
 var _scoreboard_panel: PanelContainer
 var _scoreboard_grid: GridContainer
@@ -91,8 +101,14 @@ func update(tick: int) -> void:
 		_match_label.text = "next round in %s" % clock
 	else:
 		var limit := " / %d" % _score_limit if _score_limit > 0 else ""
-		_match_label.text = "%s    you %d    best %d%s" % [clock, mine, best, limit]
+		var you := "" if spectating else "    you %d" % mine
+		_match_label.text = "%s%s    best %d%s" % [clock, you, best, limit]
 	_scoreboard_panel.visible = _phase == P.PHASE_INTERMISSION or Input.is_action_pressed("scoreboard")
+
+
+## What a spectator is watching, at the bottom of the screen.
+func set_watching(text: String) -> void:
+	_watching_label.text = text
 
 
 ## Our health, and the death message goes once we're `alive` again.
@@ -332,20 +348,33 @@ func _build() -> void:
 	_match_label.add_theme_font_size_override("font_size", 22)
 	_overlay.add_child(_match_label)
 
-	_banner = _centered_label("")
-	_banner.add_theme_font_size_override("font_size", 40)
-	_banner.add_theme_color_override("font_color", HIGHLIGHT)
-	_banner.position.y -= 160
-	_banner.hide()
-	_overlay.add_child(_banner)
+	_watching_label = Label.new()
+	_watching_label.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_watching_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_watching_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_watching_label.position.y -= 16
+	_watching_label.add_theme_font_size_override("font_size", 22)
+	_watching_label.hide()
+	_overlay.add_child(_watching_label)
 
+	# The banner stacks over the scoreboard, so a full game's doesn't
+	# cover it.
 	var board_center := CenterContainer.new()
 	board_center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	board_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_overlay.add_child(board_center)
+	var board_stack := VBoxContainer.new()
+	board_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	board_center.add_child(board_stack)
+	_banner = Label.new()
+	_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_banner.add_theme_font_size_override("font_size", 40)
+	_banner.add_theme_color_override("font_color", HIGHLIGHT)
+	_banner.hide()
+	board_stack.add_child(_banner)
 	_scoreboard_panel = PanelContainer.new()
 	_scoreboard_panel.hide()
-	board_center.add_child(_scoreboard_panel)
+	board_stack.add_child(_scoreboard_panel)
 	_scoreboard_grid = GridContainer.new()
 	_scoreboard_grid.columns = 5
 	_scoreboard_panel.add_child(_scoreboard_grid)

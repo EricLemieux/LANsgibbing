@@ -4,6 +4,8 @@
 const PROTOCOL_VERSION := 0
 const TICK_RATE := 64
 const MAX_PLAYERS := 16
+## Spectators watch without a player ID, so they don't count toward MAX_PLAYERS.
+const MAX_SPECTATORS := 4
 const MAX_NAME_BYTES := 16
 const MOVE_SPEED := 6.0
 ## Sprinting (held, moving forward, not crouched) and crouched speeds.
@@ -187,6 +189,7 @@ const KILL_BARREL := 4
 const NO_COLOUR := 0xffffffff
 ## Hello flags.
 const HELLO_BOT := 1 << 0
+const HELLO_SPECTATOR := 1 << 1
 
 const REJECT_VERSION_MISMATCH := 1
 const REJECT_SERVER_FULL := 2
@@ -239,14 +242,14 @@ static func vehicle_distance(kind: int, pos: Vector3, rot: Quaternion, p: Vector
 	return best
 
 
-## The game is never a bot, so its Hello flags are always 0.
-static func encode_hello(version: int, player_name: String, colour: int = NO_COLOUR) -> PackedByteArray:
+## The game is never a bot, so `spectator` is the only flag it sets.
+static func encode_hello(version: int, player_name: String, colour: int = NO_COLOUR, spectator := false) -> PackedByteArray:
 	var b := StreamPeerBuffer.new()
 	b.put_u8(ID_HELLO)
 	b.put_u16(version)
 	_put_str(b, player_name)
 	b.put_u32(colour)
-	b.put_u8(0)
+	b.put_u8(HELLO_SPECTATOR if spectator else 0)
 	return b.data_array
 
 
@@ -284,7 +287,9 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 		ID_WELCOME:
 			if n != 8:
 				return {}
-			msg.player_id = b.get_u8()
+			# -1 for a spectator.
+			var player := b.get_u8()
+			msg.player_id = -1 if player == NO_PLAYER else player
 			msg.tick_rate = b.get_u16()
 			msg.server_tick = b.get_u32()
 		ID_REJECT:

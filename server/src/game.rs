@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::map::Map;
 use crate::mode::{GameMode, RoundEnd, ScoreRow, Scores};
 use crate::protocol::{Input, Weapon};
-use crate::sim::{GameEvent, WeaponRules, World};
+use crate::sim::{GameEvent, SpawnWeapon, WeaponRules, World};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -36,7 +36,7 @@ pub struct Game {
     intermission_ticks: u32,
     /// The mode's spawn weapon at startup. Kept so that a round without it
     /// can fall back to another weapon, and a later round with it goes back.
-    spawn_weapon: Option<Weapon>,
+    spawn_weapon: SpawnWeapon,
     events: Vec<MatchEvent>,
 }
 
@@ -125,7 +125,9 @@ impl Game {
     /// them.
     pub fn new_round(&mut self, map: Arc<Map>, weapons: Vec<Weapon>) {
         let spawn_weapon = match self.spawn_weapon {
-            Some(w) if !weapons.contains(&w) => weapons.first().copied(),
+            SpawnWeapon::Fixed(w) if !weapons.contains(&w) => {
+                weapons.first().map_or(SpawnWeapon::Nothing, |&w| SpawnWeapon::Fixed(w))
+            }
             w => w,
         };
         let rules = WeaponRules { available: weapons, spawn_weapon };

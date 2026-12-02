@@ -15,6 +15,10 @@ extends RefCounted
 ## driving, the left stick steers, the right trigger drives, the left
 ## trigger reverses and the right bumper fires.
 ##
+## Spectating, the same actions fly the free camera: move to go along the
+## view, jump to rise, crouch to sink and sprint to go faster. Fire follows
+## the next player and zoom the one before, and interact flies free again.
+##
 ## Those are the defaults. The Escape menu rebinds everything in NAMES, and
 ## settings.gd keeps the bindings that differ from them, under [keys] and
 ## [buttons]. A binding is a string: "key:<physical keycode>",

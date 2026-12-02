@@ -3,6 +3,8 @@
 pub const PROTOCOL_VERSION: u16 = 0;
 pub const TICK_RATE: u16 = 64;
 pub const MAX_PLAYERS: usize = 16;
+/// Spectators watch without a player ID, so they don't count toward MAX_PLAYERS.
+pub const MAX_SPECTATORS: usize = 4;
 pub const MAX_NAME_BYTES: usize = 16;
 pub const MOVE_SPEED: f32 = 6.0;
 /// Sprinting (held, moving forward, not crouched) and crouched speeds.
@@ -330,6 +332,7 @@ impl KillCause {
 
 /// `Hello` flags.
 const HELLO_BOT: u8 = 1 << 0;
+const HELLO_SPECTATOR: u8 = 1 << 1;
 
 /// Colours are 0x00RRGGBB. In `Hello`, NO_COLOUR means "no choice": use the
 /// colour saved for this name, or a default.
@@ -420,8 +423,9 @@ impl Input {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientMsg {
     /// `colour` is None for "no choice" (NO_COLOUR on the wire). `bot` is
-    /// set by bots, whose names must end with BOT_SUFFIX.
-    Hello { version: u16, name: String, colour: Option<u32>, bot: bool },
+    /// set by bots, whose names must end with BOT_SUFFIX. `spectator` watches
+    /// without playing.
+    Hello { version: u16, name: String, colour: Option<u32>, bot: bool, spectator: bool },
     Input(Input),
 }
 
@@ -476,7 +480,8 @@ pub struct ScoreEntry {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServerMsg {
-    Welcome { player_id: u8, tick_rate: u16, server_tick: u32 },
+    /// `player_id` is None for a spectator (NO_PLAYER on the wire).
+    Welcome { player_id: Option<u8>, tick_rate: u16, server_tick: u32 },
     Reject(RejectReason),
     PlayerJoined { player_id: u8, name: String, colour: u32 },
     /// A player's colour changed, e.g. once the server has looked up the
@@ -659,8 +664,9 @@ impl ClientMsg {
         let msg = match r.u8()? {
             ID_HELLO => {
                 let (version, name, colour, flags) = (r.u16()?, r.str()?, r.u32()?, r.u8()?);
-                let (colour, bot) = ((colour <= 0xff_ffff).then_some(colour), flags & HELLO_BOT != 0);
-                ClientMsg::Hello { version, name, colour, bot }
+                let colour = (colour <= 0xff_ffff).then_some(colour);
+                let (bot, spectator) = (flags & HELLO_BOT != 0, flags & HELLO_SPECTATOR != 0);
+                ClientMsg::Hello { version, name, colour, bot, spectator }
             }
             ID_INPUT => ClientMsg::Input(Input {
                 seq: r.u32()?,
@@ -681,12 +687,12 @@ impl ClientMsg {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::default();
         match self {
-            ClientMsg::Hello { version, name, colour, bot } => {
+            ClientMsg::Hello { version, name, colour, bot, spectator } => {
                 w.u8(ID_HELLO);
                 w.u16(*version);
                 w.str(name);
                 w.u32(colour.unwrap_or(NO_COLOUR));
-                w.u8(if *bot { HELLO_BOT } else { 0 });
+                w.u8(flag(*bot, HELLO_BOT) | flag(*spectator, HELLO_SPECTATOR));
             }
             ClientMsg::Input(i) => {
                 w.u8(ID_INPUT);
@@ -716,7 +722,7 @@ impl ServerMsg {
         let mut r = Reader { buf };
         let msg = match r.u8()? {
             ID_WELCOME => ServerMsg::Welcome {
-                player_id: r.u8()?,
+                player_id: r.player()?,
                 tick_rate: r.u16()?,
                 server_tick: r.u32()?,
             },
@@ -832,7 +838,7 @@ impl ServerMsg {
         match self {
             ServerMsg::Welcome { player_id, tick_rate, server_tick } => {
                 w.u8(ID_WELCOME);
-                w.u8(*player_id);
+                w.u8(player_id.unwrap_or(NO_PLAYER));
                 w.u16(*tick_rate);
                 w.u32(*server_tick);
             }
@@ -952,7 +958,6 @@ impl ServerMsg {
                     w.f32(e.yaw);
                     w.f32(e.pitch);
                     w.u8(e.health);
-                    let flag = |on: bool, f: u8| if on { f } else { 0 };
                     w.u8(flag(e.alive, FLAG_ALIVE)
                         | flag(e.active_slot == 1, FLAG_SECOND_SLOT)
                         | flag(e.sprinting, FLAG_SPRINTING)
@@ -976,6 +981,11 @@ impl ServerMsg {
         }
         w.buf
     }
+}
+
+/// `f` if `on`, else no bits.
+fn flag(on: bool, f: u8) -> u8 {
+    if on { f } else { 0 }
 }
 
 /// A name is valid if it is 1..=MAX_NAME_BYTES bytes after trimming and has
@@ -1002,9 +1012,10 @@ mod tests {
     #[test]
     fn client_msgs_round_trip() {
         let msgs = [
-            ClientMsg::Hello { version: 1, name: "ada".into(), colour: None, bot: false },
-            ClientMsg::Hello { version: 1, name: "bob".into(), colour: Some(0x12ab34), bot: false },
-            ClientMsg::Hello { version: 1, name: "Pip (bot)".into(), colour: Some(0x336699), bot: true },
+            ClientMsg::Hello { version: 1, name: "ada".into(), colour: None, bot: false, spectator: false },
+            ClientMsg::Hello { version: 1, name: "bob".into(), colour: Some(0x12ab34), bot: false, spectator: false },
+            ClientMsg::Hello { version: 1, name: "Pip (bot)".into(), colour: Some(0x336699), bot: true, spectator: false },
+            ClientMsg::Hello { version: 1, name: "eye".into(), colour: None, bot: false, spectator: true },
             ClientMsg::Input(Input {
                 seq: 7,
                 move_x: -1.0,
@@ -1024,7 +1035,8 @@ mod tests {
     #[test]
     fn server_msgs_round_trip() {
         let msgs = [
-            ServerMsg::Welcome { player_id: 3, tick_rate: 30, server_tick: 99 },
+            ServerMsg::Welcome { player_id: Some(3), tick_rate: 30, server_tick: 99 },
+            ServerMsg::Welcome { player_id: None, tick_rate: 30, server_tick: 99 },
             ServerMsg::BotSkill { skill: 7 },
             ServerMsg::Reject(RejectReason::ServerFull),
             ServerMsg::PlayerJoined { player_id: 1, name: "bob".into(), colour: 0x4363d8 },
@@ -1143,7 +1155,7 @@ mod tests {
     fn rejects_malformed() {
         assert!(ClientMsg::decode(&[]).is_err());
         assert!(ClientMsg::decode(&[0xff]).is_err());
-        let mut hello = ClientMsg::Hello { version: 1, name: "a".into(), colour: None, bot: false }.encode();
+        let mut hello = ClientMsg::Hello { version: 1, name: "a".into(), colour: None, bot: false, spectator: false }.encode();
         hello.push(0);
         assert!(ClientMsg::decode(&hello).is_err(), "trailing byte");
         hello.truncate(hello.len() - 2);

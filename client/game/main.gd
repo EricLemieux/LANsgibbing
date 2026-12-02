@@ -12,6 +12,7 @@ extends Node3D
 ##   settings.gd    what the player set, saved between runs
 ##   hud.gd         health, weapons, prompts, kill feed, scoreboard
 ##   camera_rig.gd  the camera, zoom, recoil, shake and the gun in hand
+##   spectator.gd   where the camera goes while spectating
 ##   level.gd       the drawn map, weapon pads, health packs and barrels
 ##   rockets.gd     rockets in flight
 ##   effects.gd     tracers, explosions, blood, gibs and sparks
@@ -19,8 +20,12 @@ extends Node3D
 ##   net_stats.gd   frame and network timing for the debug text
 ##   controls.gd    input bindings
 ##
-## Auto-connect from the command line (--colour is optional, RRGGBB hex):
+## Auto-connect from the command line (--colour is optional, RRGGBB hex;
+## --spectate watches instead of playing):
 ##   godot --path client -- --connect 127.0.0.1:7777 --name ada --colour 3366cc
+##
+## A spectator has no player of its own. It flies a free camera, or follows
+## a player (see spectator.gd), and sends no input.
 ##
 ## The controls are listed in game/controls.gd.
 
@@ -38,6 +43,7 @@ const EscapeMenu := preload("res://game/escape_menu.gd")
 const Settings := preload("res://game/settings.gd")
 const Level := preload("res://game/level.gd")
 const CameraRig := preload("res://game/camera_rig.gd")
+const Spectator := preload("res://game/spectator.gd")
 const NetStats := preload("res://game/net_stats.gd")
 
 ## Radians per pixel at a mouse sensitivity of 1.
@@ -55,6 +61,7 @@ const STATS_INTERVAL := 0.25
 var _yaw := 0.0
 var _pitch := 0.0
 var _prediction := Prediction.new()
+var _spectator := Spectator.new()
 var _interp := Interpolation.new()
 var _net_stats := NetStats.new()
 var _health := P.MAX_HEALTH
@@ -156,6 +163,8 @@ func _unhandled_input(event: InputEvent) -> void:
         if event is InputEventMouseButton and event.pressed and not _escape_menu.is_open():
             Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
             get_viewport().set_input_as_handled()
+    elif Net.spectating:
+        _spectator_input(event)
     elif (event is InputEventKey or event is InputEventMouseButton) and event.is_action_pressed("crouch"):
         if _settings.get_value("mouse/toggle_crouch"):
             _crouch_on = not _crouch_on
@@ -190,7 +199,7 @@ func _notification(what: int) -> void:
 
 
 func _physics_process(_delta: float) -> void:
-    if Net.state != Net.State.JOINED or Net.map == null or not _has_snapshot:
+    if Net.state != Net.State.JOINED or Net.map == null or not _has_snapshot or Net.spectating:
         _net_stats.tick(false)
         return
     var move := Vector2.ZERO
@@ -241,6 +250,9 @@ func _process(delta: float) -> void:
         _yaw = wrapf(_yaw - look.x, -PI, PI)
         _pitch = clampf(_pitch - look.y, -P.MAX_PITCH, P.MAX_PITCH)
     _interp.advance(delta)
+    if Net.spectating:
+        _spectate(delta)
+        return
     var mine := _prediction.state
     var riding := _interp.sample_vehicle(mine.vehicle) if mine.vehicle >= 0 else {}
     var driving := not riding.is_empty() and _driving(mine.vehicle)
@@ -264,6 +276,50 @@ func _process(delta: float) -> void:
     var marked: bool = gun != null and gun.turret == null and not _camera.is_position_behind(ahead)
     _hud.show_gun_marker(marked, _camera.unproject_position(ahead) if marked else Vector2.ZERO)
 
+    _draw_others(delta)
+
+    if Net.state == Net.State.JOINED:
+        _hud.update(_last_tick)
+        _hud.set_weapons(mine)
+        _hud.set_prompt(_interact_prompt())
+        # Only guns slower than a shot a second say when they're ready.
+        var reload := -1.0
+        if gun != null and gun.fire_interval >= P.TICK_RATE:
+            var ready_tick: int = _gun_fired_tick + gun.fire_interval if _gun_fired_tick >= 0 else 0
+            reload = maxf(ready_tick - _last_tick, 0) / float(P.TICK_RATE)
+        _hud.set_vehicle(riding, driving, reload)
+        _update_stats(delta)
+
+
+## A spectator's frame: fly or follow, then draw everyone.
+func _spectate(delta: float) -> void:
+    if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+        var move := Input.get_vector("move_left", "move_right", "move_back", "move_forward")
+        var rise := Input.get_axis("crouch", "jump")
+        _spectator.fly(delta, move, rise, Input.is_action_pressed("sprint"), _yaw, _pitch)
+    _spectator.place(_camera, _interp, _yaw, _pitch)
+    _camera.update(delta, P.WEAPON_NONE, false)
+    _hud.show_scope(0.0)
+    _draw_others(delta)
+    _hud.update(_last_tick)
+    _hud.set_watching(_spectator.describe(_names))
+    _update_stats(delta)
+
+
+## Fire follows the next player and zoom the one before; interact goes back
+## to flying free.
+func _spectator_input(event: InputEvent) -> void:
+    if event.is_action_pressed("fire") or event.is_action_pressed("zoom"):
+        _spectator.follow_next(_names.keys(), -1 if event.is_action_pressed("zoom") else 1)
+    elif event.is_action_pressed("interact") and _spectator.following >= 0:
+        var look: Array = _spectator.fly_free(_camera)
+        _yaw = look[0]
+        _pitch = look[1]
+
+
+## Places every other player's model where interpolation draws them, and
+## the vehicles and rockets.
+func _draw_others(delta: float) -> void:
     for id in _models:
         if id == Net.player_id:
             continue
@@ -281,20 +337,12 @@ func _process(delta: float) -> void:
     _update_vehicles(delta)
     _rockets.update(_interp.render_tick)
 
-    if Net.state == Net.State.JOINED:
-        _hud.update(_last_tick)
-        _hud.set_weapons(mine)
-        _hud.set_prompt(_interact_prompt())
-        # Only guns slower than a shot a second say when they're ready.
-        var reload := -1.0
-        if gun != null and gun.fire_interval >= P.TICK_RATE:
-            var ready_tick: int = _gun_fired_tick + gun.fire_interval if _gun_fired_tick >= 0 else 0
-            reload = maxf(ready_tick - _last_tick, 0) / float(P.TICK_RATE)
-        _hud.set_vehicle(riding, driving, reload)
-        _stats_wait -= delta
-        if _stats_wait <= 0.0 and _settings.get_value("display/show_stats"):
-            _stats_wait = STATS_INTERVAL
-            _show_stats()
+
+func _update_stats(delta: float) -> void:
+    _stats_wait -= delta
+    if _stats_wait <= 0.0 and _settings.get_value("display/show_stats"):
+        _stats_wait = STATS_INTERVAL
+        _show_stats()
 
 
 ## The debug text in the top left.
@@ -315,6 +363,7 @@ func _show_stats() -> void:
 func _on_welcomed(_player_id: int) -> void:
     _has_snapshot = false
     _net_stats.reset_snapshots()
+    _hud.spectating = Net.spectating
     if not _escape_menu.is_open():
         Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -346,6 +395,8 @@ func _colour_of(id: int) -> Color:
 
 func _on_player_left(id: int) -> void:
     _names.erase(id)
+    if _spectator.following == id:
+        _spectator.fly_free(_camera)
     if _models.has(id):
         _models[id].queue_free()
         _models.erase(id)
@@ -358,6 +409,8 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
     _net_stats.snapshot(tick)
     _latest_entities = entities
     _find_occupants(entities)
+    # A spectator has no entity of its own to wait for.
+    _has_snapshot = _has_snapshot or Net.spectating
     for e in entities:
         _model(e.player_id)
         if e.player_id != Net.player_id:
@@ -444,6 +497,9 @@ func _on_disconnected() -> void:
 
 func _on_map_loaded(map, mode: String) -> void:
     _prediction.map = map
+    if Net.spectating:
+        _pitch = _spectator.reset(map)
+        _yaw = 0.0
     _vehicle_models.clear()
     _level.build(map, mode)
 

@@ -16,14 +16,15 @@ use crate::map::{fnv1a, Map};
 use crate::persist::{unix_now, Job, Persist, Reply, RoundPlayer, RoundRecord};
 use crate::protocol::{
     is_bot_name, valid_name, ClientMsg, RejectReason, DEFAULT_COLOURS, ScoreEntry, ServerMsg, Weapon, CHANNEL_COUNT,
-    CH_UNRELIABLE, HELLO_TIMEOUT_MS, MAX_CLIENT_PACKET, MAX_PLAYERS, PHASE_INTERMISSION, PHASE_PLAYING,
-    PROTOCOL_VERSION, TICK_RATE,
+    CH_UNRELIABLE, HELLO_TIMEOUT_MS, MAX_CLIENT_PACKET, MAX_PLAYERS, MAX_SPECTATORS, PHASE_INTERMISSION,
+    PHASE_PLAYING, PROTOCOL_VERSION, TICK_RATE,
 };
 use crate::rng::Rng;
 use crate::sim::{GameEvent, World};
 
-/// Extra ENet slots beyond MAX_PLAYERS, so a client on a full server gets a
-/// `Reject(ServerFull)` instead of a silent connection timeout.
+/// Extra ENet slots beyond MAX_PLAYERS and MAX_SPECTATORS, so a client on a
+/// full server gets a `Reject(ServerFull)` instead of a silent connection
+/// timeout.
 const SPARE_PEERS: usize = 4;
 /// Ticks between admin status updates (3 a second).
 const ADMIN_STATUS_TICKS: u32 = TICK_RATE as u32 / 3;
@@ -103,6 +104,8 @@ enum Conn {
     /// Connected, waiting for Hello.
     Pending { since: Instant },
     Joined { player_id: u8 },
+    /// Watching: gets everything a player does, but isn't in the game.
+    Spectating,
     /// Rejected; ignore everything until ENet finishes the disconnect.
     Closing,
 }
@@ -141,7 +144,7 @@ impl Server {
         let host = Host::new(
             socket,
             HostSettings {
-                peer_limit: MAX_PLAYERS + SPARE_PEERS,
+                peer_limit: MAX_PLAYERS + MAX_SPECTATORS + SPARE_PEERS,
                 channel_limit: CHANNEL_COUNT,
                 ..Default::default()
             },
@@ -248,8 +251,8 @@ impl Server {
             return;
         };
         match (self.conns.get(&peer), msg) {
-            (Some(Conn::Pending { .. }), ClientMsg::Hello { version, name, colour, bot }) => {
-                self.on_hello(peer, version, name, colour, bot)
+            (Some(Conn::Pending { .. }), ClientMsg::Hello { version, name, colour, bot, spectator }) => {
+                self.on_hello(peer, version, name, colour, bot, spectator)
             }
             (Some(Conn::Pending { .. }), ClientMsg::Input(_)) => self.reject(peer, RejectReason::ProtocolError),
             (Some(&Conn::Joined { player_id }), ClientMsg::Input(input)) => self.game.push_input(player_id, input),
@@ -257,13 +260,19 @@ impl Server {
         }
     }
 
-    fn on_hello(&mut self, peer: PeerID, version: u16, name: String, colour: Option<u32>, bot: bool) {
+    fn on_hello(&mut self, peer: PeerID, version: u16, name: String, colour: Option<u32>, bot: bool, spectator: bool) {
         if version != PROTOCOL_VERSION {
             return self.reject(peer, RejectReason::VersionMismatch);
+        }
+        if bot && spectator {
+            return self.reject(peer, RejectReason::ProtocolError);
         }
         // "(bot)" on the end of a name means a bot, and only a bot.
         if !valid_name(&name) || is_bot_name(&name) != bot {
             return self.reject(peer, RejectReason::BadName);
+        }
+        if spectator {
+            return self.on_spectate(peer, name);
         }
         // Names are identities in the database, so they must be unique in game.
         if self.game.world.players().any(|(_, p)| p.name.eq_ignore_ascii_case(&name)) {
@@ -294,12 +303,36 @@ impl Server {
             persist.send(Job::Join { slot: player_id, name: name.clone(), mode: self.game.mode_name().into(), colour });
         }
 
-        self.send(peer, &ServerMsg::Welcome { player_id, tick_rate: TICK_RATE, server_tick: self.game.world.tick });
+        self.send(peer, &self.welcome(Some(player_id)));
         if bot {
             let skill = self.roll_skill();
             self.bot_skills.insert(player_id, skill);
             self.send(peer, &ServerMsg::BotSkill { skill });
         }
+        self.send_game(peer);
+        let joined = ServerMsg::PlayerJoined { player_id, name, colour: self.colour(player_id) };
+        for other in self.joined_peers().filter(|&p| p != peer).collect::<Vec<_>>() {
+            self.send(other, &joined);
+        }
+    }
+
+    /// Lets `peer` watch. Spectators take no player ID and their names
+    /// needn't be unique, since they're never shown or saved.
+    fn on_spectate(&mut self, peer: PeerID, name: String) {
+        if self.conns.values().filter(|c| matches!(c, Conn::Spectating)).count() >= MAX_SPECTATORS {
+            return self.reject(peer, RejectReason::ServerFull);
+        }
+        eprintln!("peer {} is spectating as {name:?}", peer.0);
+        self.conns.insert(peer, Conn::Spectating);
+        self.send(peer, &self.welcome(None));
+        self.send_game(peer);
+        // A player gets one on the tick after joining, with their Spawned.
+        self.send(peer, &self.scoreboard());
+    }
+
+    /// What a peer needs once welcomed: the map, the round, the pickups and
+    /// everyone in the game.
+    fn send_game(&mut self, peer: PeerID) {
         self.send(peer, &self.map_data.clone());
         self.send(peer, &self.match_state());
         self.send(peer, &pickups_msg(&self.game.world));
@@ -311,10 +344,6 @@ impl Server {
             .collect();
         for msg in &roster {
             self.send(peer, msg);
-        }
-        let joined = ServerMsg::PlayerJoined { player_id, name, colour: self.colour(player_id) };
-        for other in self.joined_peers().filter(|&p| p != peer).collect::<Vec<_>>() {
-            self.send(other, &joined);
         }
     }
 
@@ -346,7 +375,7 @@ impl Server {
                 self.reject(peer, RejectReason::ProtocolError);
                 self.remove_player(player_id);
             }
-            Some(Conn::Pending { .. }) => {
+            Some(Conn::Pending { .. } | Conn::Spectating) => {
                 eprintln!("peer {} is flooding", peer.0);
                 self.reject(peer, RejectReason::ProtocolError);
             }
@@ -436,8 +465,12 @@ impl Server {
         let entities = self.game.world.snapshot();
         let vehicles = self.game.world.vehicle_states();
         let tick = self.game.world.tick;
-        for (peer, player_id) in self.joined().collect::<Vec<_>>() {
-            let last_input_seq = self.game.world.player(player_id).map_or(0, |p| p.last_input_seq);
+        for peer in self.joined_peers().collect::<Vec<_>>() {
+            let player = match self.conns.get(&peer) {
+                Some(&Conn::Joined { player_id }) => self.game.world.player(player_id),
+                _ => None,
+            };
+            let last_input_seq = player.map_or(0, |p| p.last_input_seq);
             let snapshot =
                 ServerMsg::Snapshot { tick, last_input_seq, entities: entities.clone(), vehicles: vehicles.clone() };
             self.send(peer, &snapshot);
@@ -448,10 +481,10 @@ impl Server {
         self.host.flush();
     }
 
-    /// Starts or drops bots so that, while at least one person is playing,
-    /// there are `lobby` players. Bots that joined by themselves count as
-    /// players; only the server's own come and go. With no people left, the
-    /// server's bots all leave.
+    /// Starts or drops bots so that, while at least one person is playing or
+    /// watching, there are `lobby` players. Bots that joined by themselves
+    /// count as players; only the server's own come and go. With no people
+    /// left, the server's bots all leave.
     fn manage_bots(&mut self) {
         let tick = self.game.world.tick;
         let (finished, running): (Vec<_>, Vec<_>) = self.own_bots.drain(..).partition(|b| b.finished());
@@ -461,6 +494,7 @@ impl Server {
         }
 
         let (mut people, mut guests) = (0, 0);
+        let watching = self.conns.values().any(|c| matches!(c, Conn::Spectating));
         for (peer, id) in self.joined() {
             if !self.bot_skills.contains_key(&id) {
                 people += 1;
@@ -469,7 +503,7 @@ impl Server {
             }
         }
         let lobby = self.bot_settings.lobby.min(MAX_PLAYERS);
-        let want = if people == 0 { 0 } else { lobby.saturating_sub(people + guests) };
+        let want = if people == 0 && !watching { 0 } else { lobby.saturating_sub(people + guests) };
         while self.own_bots.len() > want {
             // One in the game, if any, or else one still joining.
             match self.joined().filter(|&(peer, _)| self.own_bot(peer).is_some()).map(|(_, id)| id).max() {
@@ -631,6 +665,10 @@ impl Server {
         });
     }
 
+    fn welcome(&self, player_id: Option<u8>) -> ServerMsg {
+        ServerMsg::Welcome { player_id, tick_rate: TICK_RATE, server_tick: self.game.world.tick }
+    }
+
     fn match_state(&self) -> ServerMsg {
         let (phase, winner) = match self.game.phase() {
             Phase::Playing => (PHASE_PLAYING, None),
@@ -728,6 +766,7 @@ impl Server {
         self.colours.get(&player_id).map_or(DEFAULT_COLOURS[player_id as usize], |&(c, _)| c)
     }
 
+    /// Every player's connection, with their ID.
     fn joined(&self) -> impl Iterator<Item = (PeerID, u8)> + '_ {
         self.conns.iter().filter_map(|(&peer, c)| match c {
             Conn::Joined { player_id } => Some((peer, *player_id)),
@@ -735,8 +774,9 @@ impl Server {
         })
     }
 
+    /// Everyone who gets the game's messages: players and spectators.
     fn joined_peers(&self) -> impl Iterator<Item = PeerID> + '_ {
-        self.joined().map(|(peer, _)| peer)
+        self.conns.iter().filter(|(_, c)| matches!(c, Conn::Joined { .. } | Conn::Spectating)).map(|(&peer, _)| peer)
     }
 
     fn send(&mut self, peer: PeerID, msg: &ServerMsg) {

@@ -5,6 +5,7 @@ extends Node
 const P := preload("res://net/protocol.gd")
 const GameMap := preload("res://net/map.gd")
 
+## `player_id` is -1 when spectating.
 signal welcomed(player_id: int)
 signal rejected(reason: int)
 signal player_joined(player_id: int, player_name: String, colour: int)
@@ -48,7 +49,10 @@ signal disconnected
 enum State { DISCONNECTED, CONNECTING, JOINED }
 
 var state := State.DISCONNECTED
+## -1 until welcomed as a player, and while spectating.
 var player_id := -1
+## Watching rather than playing: in the game, but with no player of our own.
+var spectating := false
 ## Sent in Hello. Tests override it to exercise the server's version check.
 var hello_version := P.PROTOCOL_VERSION
 ## Set when MapData arrives, before `map_loaded` fires.
@@ -60,12 +64,14 @@ var _conn: ENetConnection
 var _peer: ENetPacketPeer
 var _name := ""
 var _colour := P.NO_COLOUR
+var _spectate := false
 var _input_seq := 0
 
 
 ## `colour` is 0xRRGGBB, or P.NO_COLOUR to let the server pick (the colour
-## it saved for this name last time, or a default).
-func connect_to_server(address: String, port: int, player_name: String, colour: int = P.NO_COLOUR) -> Error:
+## it saved for this name last time, or a default). With `spectate`, joins
+## to watch instead of play.
+func connect_to_server(address: String, port: int, player_name: String, colour: int = P.NO_COLOUR, spectate := false) -> Error:
 	close()
 	_conn = ENetConnection.new()
 	var err := _conn.create_host(1, P.CHANNEL_COUNT)
@@ -78,6 +84,7 @@ func connect_to_server(address: String, port: int, player_name: String, colour: 
 		return ERR_CANT_CONNECT
 	_name = player_name
 	_colour = colour
+	_spectate = spectate
 	error = ""
 	state = State.CONNECTING
 	return OK
@@ -104,7 +111,7 @@ func leave() -> void:
 ## players are drawn at (Interpolation.render_tick); the server rewinds them
 ## to it when tracing this input's shot.
 func send_input(move: Vector2, yaw: float, pitch: float, buttons: int = 0, view_tick: float = 0.0) -> int:
-	if state != State.JOINED:
+	if state != State.JOINED or spectating:
 		return 0
 	_input_seq += 1
 	_peer.send(P.CH_UNRELIABLE, P.encode_input(_input_seq, move, yaw, pitch, buttons, view_tick), 0)
@@ -132,7 +139,7 @@ func _process(_delta: float) -> void:
 			ENetConnection.EVENT_NONE:
 				return
 			ENetConnection.EVENT_CONNECT:
-				_peer.send(P.CH_RELIABLE, P.encode_hello(hello_version, _name, _colour), ENetPacketPeer.FLAG_RELIABLE)
+				_peer.send(P.CH_RELIABLE, P.encode_hello(hello_version, _name, _colour, _spectate), ENetPacketPeer.FLAG_RELIABLE)
 			ENetConnection.EVENT_RECEIVE:
 				_on_packet(_peer.get_packet())
 			ENetConnection.EVENT_DISCONNECT, ENetConnection.EVENT_ERROR:
@@ -150,6 +157,7 @@ func _on_packet(data: PackedByteArray) -> void:
 	match msg.type:
 		P.ID_WELCOME:
 			player_id = msg.player_id
+			spectating = player_id < 0
 			state = State.JOINED
 			welcomed.emit(player_id)
 		P.ID_REJECT:
@@ -216,6 +224,7 @@ func _reset() -> void:
 	_peer = null
 	state = State.DISCONNECTED
 	player_id = -1
+	spectating = false
 	_input_seq = 0
 	map = null
 

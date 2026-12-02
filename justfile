@@ -221,6 +221,31 @@ demo out="dist/demo.mp4":
         -map "[v]" -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -movflags +faststart "$out"
     echo "$out"
 
+# PLAYERS AI bots play one round on maps/MAP.map while a spectator's camera
+# circles the map (client/demo/record_map.gd). Extra args go to the server,
+# after the recipe's own, e.g. `just record-map vale 16 dist/vale.mp4
+# --spawn-weapon random`. Needs xvfb-run and ffmpeg, like `just demo`.
+# Record a round of bots on a map off screen to OUT (default dist/MAP.mp4)
+record-map map players="8" out="" *server_args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ -f 'maps/{{map}}.map' ]] || { echo "no maps/{{map}}.map" >&2; exit 1; }
+    cargo build -q --manifest-path server/Cargo.toml
+    out=$(realpath -m '{{ if out == "" { "dist/" + map + ".mp4" } else { out } }}')
+    work=$(mktemp -d)
+    server/target/debug/lansgibbing-server --bind 127.0.0.1:7787 --map 'maps/{{map}}.map' --lobby {{players}} \
+        --no-db --no-admin {{server_args}} 2>/dev/null & server=$!
+    trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
+    sleep 0.3
+    xvfb-run -a -s "-screen 0 1280x720x24" godot --path client --rendering-driver vulkan --resolution 1280x720 \
+        --position 0,0 --scene res://demo/record_map.tscn -- --connect 127.0.0.1:7787 --spectate --name camera \
+        --players {{players}} --record "$work/take.mkv"
+    mkdir -p "$(dirname "$out")"
+    # Cut most of the black it starts with.
+    ffmpeg -loglevel error -y -ss 0.8 -i "$work/take.mkv" -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p \
+        -movflags +faststart "$out"
+    echo "$out"
+
 # Godot release version; export templates must match it exactly
 godot_version := "4.7.2"
 

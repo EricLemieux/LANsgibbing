@@ -45,14 +45,23 @@ const BLAST_STANDOFF: f32 = 0.05;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeaponRules {
     pub available: Vec<Weapon>,
-    /// In the first slot at every spawn. None spawns players empty-handed.
-    pub spawn_weapon: Option<Weapon>,
+    /// In the first slot at every spawn.
+    pub spawn_weapon: SpawnWeapon,
 }
 
 impl Default for WeaponRules {
     fn default() -> Self {
-        Self { available: Weapon::ALL.to_vec(), spawn_weapon: Some(Weapon::Pistol) }
+        Self { available: Weapon::ALL.to_vec(), spawn_weapon: SpawnWeapon::Fixed(Weapon::Pistol) }
     }
+}
+
+/// What players hold at every spawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpawnWeapon {
+    Nothing,
+    Fixed(Weapon),
+    /// A different one of the game's weapons, picked at random, each spawn.
+    Random,
 }
 
 pub struct Player {
@@ -316,7 +325,7 @@ pub struct World {
     vehicles: Vec<VehicleSlot>,
     rockets: Vec<Rocket>,
     next_rocket: u16,
-    /// For random weapon spawners.
+    /// For random weapon spawners and spawn weapons.
     rng: Rng,
 }
 
@@ -443,7 +452,8 @@ impl World {
 
     pub fn add_player(&mut self, id: u8, name: String) {
         let spawn = self.pick_spawn(id);
-        let mut p = Player::new(name, spawn, self.rules.spawn_weapon);
+        let weapon = self.spawn_weapon();
+        let mut p = Player::new(name, spawn, weapon);
         p.colour = DEFAULT_COLOURS[id as usize];
         self.players[id as usize] = Some(p);
         self.events.push(GameEvent::Spawned { player: id, pos: spawn.pos, yaw: spawn.yaw });
@@ -1095,13 +1105,14 @@ impl World {
     fn respawn(&mut self, id: u8) {
         self.leave_seat(id);
         let spawn = self.pick_spawn(id);
+        let weapon = self.spawn_weapon();
         let p = self.players[id as usize].as_mut().unwrap();
         p.pos = spawn.pos;
         p.yaw = spawn.yaw;
         p.vel_y = 0.0;
         p.health = MAX_HEALTH;
         p.alive = true;
-        p.weapons = [self.rules.spawn_weapon, None];
+        p.weapons = [weapon, None];
         p.active_slot = 0;
         p.cooldowns = [0; 2];
         self.events.push(GameEvent::Spawned { player: id, pos: spawn.pos, yaw: spawn.yaw });
@@ -1112,13 +1123,27 @@ impl World {
     fn fill(&mut self, i: usize) {
         let weapon = match self.map.weapons[i].weapon {
             Some(w) => Some(w).filter(|w| self.rules.available.contains(w)),
-            None if self.rules.available.is_empty() => None,
-            None => {
-                let n = self.rng.next_u64() % self.rules.available.len() as u64;
-                Some(self.rules.available[n as usize])
-            }
+            None => self.random_weapon(),
         };
         self.pickups[i] = Pickup { weapon, refill_tick: None };
+    }
+
+    /// What a player spawning now starts with.
+    fn spawn_weapon(&mut self) -> Option<Weapon> {
+        match self.rules.spawn_weapon {
+            SpawnWeapon::Nothing => None,
+            SpawnWeapon::Fixed(w) => Some(w),
+            SpawnWeapon::Random => self.random_weapon(),
+        }
+    }
+
+    /// One of the game's weapons at random, or None if it has none.
+    fn random_weapon(&mut self) -> Option<Weapon> {
+        if self.rules.available.is_empty() {
+            return None;
+        }
+        let n = self.rng.next_u64() % self.rules.available.len() as u64;
+        Some(self.rules.available[n as usize])
     }
 
     /// Every hurt player on foot takes a health pack they touch, if there's
@@ -2516,7 +2541,7 @@ weapon 10 0 10
     #[test]
     fn rules_pick_the_weapons_in_play() {
         use Weapon::*;
-        let mut w = armory(WeaponRules { available: vec![Sniper], spawn_weapon: None });
+        let mut w = armory(WeaponRules { available: vec![Sniper], spawn_weapon: SpawnWeapon::Nothing });
         // Rifle and pistol spawners stay empty; the random one is a sniper.
         assert_eq!(w.pickups(), vec![None, Some(Sniper), None, Some(Sniper)]);
         assert_eq!(held(&w), ([None, None], 0));
@@ -2529,7 +2554,7 @@ weapon 10 0 10
     #[test]
     fn random_spawners_pick_from_the_available_weapons() {
         use Weapon::*;
-        let mut w = armory(WeaponRules { available: vec![Pistol, Rifle], spawn_weapon: Some(Pistol) });
+        let mut w = armory(WeaponRules { available: vec![Pistol, Rifle], spawn_weapon: SpawnWeapon::Fixed(Pistol) });
         let mut seen = Vec::new();
         for _ in 0..50 {
             w.reset_pickups();
@@ -2539,6 +2564,22 @@ weapon 10 0 10
             }
         }
         assert!(seen.len() == 2 && !seen.contains(&Sniper), "{seen:?}");
+    }
+
+    #[test]
+    fn random_spawn_weapons_pick_from_the_available_weapons() {
+        use Weapon::*;
+        let mut w = armory(WeaponRules { available: vec![Rifle, Rocket], spawn_weapon: SpawnWeapon::Random });
+        let mut seen = vec![held(&w).0[0].unwrap()];
+        for _ in 0..50 {
+            w.respawn(0);
+            let (weapons, _) = held(&w);
+            assert_eq!(weapons[1], None);
+            if !seen.contains(&weapons[0].unwrap()) {
+                seen.push(weapons[0].unwrap());
+            }
+        }
+        assert!(seen.len() == 2 && seen.iter().all(|w| [Rifle, Rocket].contains(w)), "{seen:?}");
     }
 
     /// A spawn at the origin, a health pack 2 m along X and another out of
