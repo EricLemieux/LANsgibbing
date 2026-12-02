@@ -158,8 +158,7 @@ func shake(damage: int) -> void:
 ## The end of the gun's barrel, as if it held `weapon`, relative to the
 ## camera's position and unrotated aim.
 func muzzle(weapon: int) -> Vector3:
-	var look: Dictionary = Models.WEAPON_LOOKS[weapon]
-	return _viewmodel.transform * Vector3(0, 0, Models.GRIP_BACK - look.size.z)
+	return _viewmodel.transform * Models.muzzle(weapon)
 
 
 func reset() -> void:
@@ -188,7 +187,7 @@ func _aim_gun() -> void:
 	if weapon == P.WEAPON_NONE:
 		return
 	var zoom := clampf(inverse_lerp(base_fov, ZOOM_FOV, fov), 0.0, 1.0) if base_fov > ZOOM_FOV else 0.0
-	var sights := Vector3(0.0, -Models.WEAPON_LOOKS[weapon].size.y / 2 * VIEWMODEL_SCALE - ADS_DROP, ADS_GRIP_Z)
+	var sights := Vector3(0.0, -Models.sights(weapon).y * VIEWMODEL_SCALE - ADS_DROP, ADS_GRIP_Z)
 	var grip := VIEWMODEL_GRIP.lerp(sights, zoom) + Vector3.BACK * _recoil * RECOIL_KICK * lerpf(1.0, ADS_KICK, zoom)
 	var hip := Transform3D(Basis(Vector3.RIGHT, _recoil * RECOIL_RISE).scaled_local(Vector3.ONE * VIEWMODEL_SCALE), grip)
 	# Squeezing camera space across but not in depth undoes the zoom on

@@ -4,18 +4,21 @@ extends RefCounted
 ## returns new nodes for the caller to place; nothing here keeps state.
 
 const P := preload("res://net/protocol.gd")
-## How each weapon looks: a box `size` across, up and along the barrel, its
-## colour, and its tracer's colour and how long that lasts. Rockets draw
-## themselves instead of a tracer. `recoil` is how hard it kicks, from 0 to
-## 1 (see camera_rig.gd's RECOIL_KICK).
+## How each weapon looks apart from its model: its tracer's colour and how
+## long that lasts, and how hard it kicks, from 0 to 1 (see camera_rig.gd's
+## RECOIL_KICK). Rockets draw themselves instead of a tracer.
 const WEAPON_LOOKS := {
-	P.WEAPON_PISTOL: {"size": Vector3(0.07, 0.14, 0.28), "colour": Color(0.25, 0.25, 0.28), "tracer": Color(1.0, 0.85, 0.4), "tracer_seconds": 0.12, "recoil": 0.6},
-	P.WEAPON_RIFLE: {"size": Vector3(0.08, 0.14, 0.75), "colour": Color(0.3, 0.38, 0.22), "tracer": Color(1.0, 0.6, 0.25), "tracer_seconds": 0.12, "recoil": 0.4},
-	P.WEAPON_SNIPER: {"size": Vector3(0.07, 0.12, 1.15), "colour": Color(0.2, 0.25, 0.42), "tracer": Color(0.55, 0.9, 1.0), "tracer_seconds": 0.5, "recoil": 1.0},
-	P.WEAPON_ROCKET: {"size": Vector3(0.16, 0.16, 0.95), "colour": Color(0.4, 0.33, 0.2), "recoil": 0.9},
+	P.WEAPON_PISTOL: {"tracer": Color(1.0, 0.85, 0.4), "tracer_seconds": 0.12, "recoil": 0.6},
+	P.WEAPON_RIFLE: {"tracer": Color(1.0, 0.6, 0.25), "tracer_seconds": 0.12, "recoil": 0.4},
+	P.WEAPON_SNIPER: {"tracer": Color(0.55, 0.9, 1.0), "tracer_seconds": 0.5, "recoil": 1.0},
+	P.WEAPON_ROCKET: {"recoil": 0.9},
 }
-## A gun's grip is this far from the back of its box.
-const GRIP_BACK := 0.08
+## Each weapon's model is models/NAME.glb (NAME from P.WEAPONS), exported from
+## models_src/NAME.blend by `just export-models`. It has the grip at its
+## origin and the barrel pointing forward (-Z), with a "Muzzle" node at the
+## end of the barrel and a "Sights" node where aiming down the sights looks
+## along the top of the gun.
+const GUN_MODELS := "res://models/%s.glb"
 const TYRE_WIDTH := 0.3
 ## Space between a tyre's inner face and the side of the car's body.
 const TYRE_GAP := 0.03
@@ -58,33 +61,90 @@ static func rgb(c: Color) -> int:
 	return (c.r8 << 16) | (c.g8 << 8) | c.b8
 
 
-## A gun: an empty node at the grip with a box running forward (-Z) from
-## it. Hidden until show_gun gives it a weapon.
+## Each weapon's model as loaded by _gun_model, by weapon.
+static var _gun_models := {}
+
+
+## A gun: an empty node at the grip for show_gun to put a weapon's model
+## in. Hidden until show_gun gives it a weapon.
 static func gun() -> Node3D:
 	var grip := Node3D.new()
-	var mesh := MeshInstance3D.new()
-	mesh.name = "Mesh"
-	mesh.mesh = BoxMesh.new()
-	mesh.material_override = StandardMaterial3D.new()
-	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	grip.add_child(mesh)
 	grip.set_meta("weapon", P.WEAPON_NONE)
 	grip.visible = false
 	return grip
 
 
-## Shapes a gun from gun() as `weapon`, or hides it for P.WEAPON_NONE.
-## `centred` turns it about its middle rather than the grip.
+## Shows `weapon`'s model in a gun from gun(), or hides it for
+## P.WEAPON_NONE. `centred` turns it about its middle rather than the grip.
 static func show_gun(grip: Node3D, weapon: int, centred := false) -> void:
 	grip.visible = weapon != P.WEAPON_NONE
 	if not grip.visible or grip.get_meta("weapon") == weapon:
 		return
 	grip.set_meta("weapon", weapon)
-	var look: Dictionary = WEAPON_LOOKS[weapon]
-	var mesh: MeshInstance3D = grip.get_node("Mesh")
-	mesh.mesh.size = look.size
-	mesh.position.z = 0.0 if centred else GRIP_BACK - look.size.z / 2
-	mesh.material_override.albedo_color = look.colour
+	var old := grip.get_node_or_null("Model")
+	if old != null:
+		grip.remove_child(old)
+		old.queue_free()
+	var loaded := _gun_model(weapon)
+	var model: Node3D = loaded.scene.instantiate()
+	model.name = "Model"
+	if centred:
+		model.position = -loaded.middle
+	grip.add_child(model)
+
+
+## The end of `weapon`'s barrel, from its grip.
+static func muzzle(weapon: int) -> Vector3:
+	return _gun_model(weapon).muzzle
+
+
+## Where `weapon`'s sights are, from its grip.
+static func sights(weapon: int) -> Vector3:
+	return _gun_model(weapon).sights
+
+
+## `weapon`'s model, loaded from GUN_MODELS the first time: {"scene": a
+## PackedScene, "muzzle" and "sights": where its Muzzle and Sights nodes
+## are, "middle": the middle of its meshes' bounds}. The file is read at run
+## time with GLTFDocument rather than imported, so nothing has to run
+## Godot's importer first; its .import file keeps the editor from importing
+## it, and exports carry it as it is.
+static func _gun_model(weapon: int) -> Dictionary:
+	if _gun_models.has(weapon):
+		return _gun_models[weapon]
+	var path: String = GUN_MODELS % P.WEAPONS[weapon].name
+	var doc := GLTFDocument.new()
+	var state := GLTFState.new()
+	var err := doc.append_from_file(path, state)
+	if err != OK:
+		push_error("can't load %s: %s" % [path, error_string(err)])
+		return {"scene": PackedScene.new(), "muzzle": Vector3.ZERO, "sights": Vector3.ZERO, "middle": Vector3.ZERO}
+	var root: Node3D = doc.generate_scene(state)
+	var bounds := AABB()
+	var first := true
+	for mesh: MeshInstance3D in root.find_children("*", "MeshInstance3D", true, false):
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var box := _from_root(mesh) * mesh.get_aabb()
+		bounds = box if first else bounds.merge(box)
+		first = false
+	var loaded := {"scene": PackedScene.new(), "middle": bounds.get_center()}
+	for marker in ["Muzzle", "Sights"]:
+		var node: Node3D = root.find_child(marker, true, false)
+		loaded[marker.to_lower()] = _from_root(node).origin if node != null else Vector3.ZERO
+	loaded.scene.pack(root)
+	root.free()
+	_gun_models[weapon] = loaded
+	return loaded
+
+
+## Where `node` is in the model it was loaded in, before it's in the tree.
+static func _from_root(node: Node3D) -> Transform3D:
+	var t := node.transform
+	var up := node.get_parent() as Node3D
+	while up != null and up.get_parent() != null:
+		t = up.transform * t
+		up = up.get_parent() as Node3D
+	return t
 
 
 ## Colours a player(): the body and arms in the player's colour, the head a

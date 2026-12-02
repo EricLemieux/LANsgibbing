@@ -348,3 +348,14 @@ export-templates:
 # Re-export a map scene from client/maps_src to maps/
 export-map name="arena":
     godot --headless --path client --script res://tools/export_map.gd -- res://maps_src/{{name}}.tscn {{justfile_directory()}}/maps/{{name}}.map
+
+# Re-export models from client/models_src/NAME.blend to client/models/NAME.glb;
+# every model when no names are given, e.g. `just export-models pistol rifle`
+export-models *names:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    names=({{names}})
+    (( ${#names[@]} )) || names=($(cd client/models_src && ls *.blend | sed 's/\.blend$//'))
+    for n in "${names[@]}"; do
+        blender -b -q client/models_src/$n.blend --python client/tools/export_model.py -- client/models/$n.glb
+    done
