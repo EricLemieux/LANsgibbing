@@ -87,7 +87,7 @@ packet it can't decode.
 | 1 | `pistol` | 50 | 100 | once per press | 17 (3.76 shots/s) |
 | 2 | `rifle` | 20 | 40 | while held | 7 (9.14 shots/s) |
 | 3 | `sniper` | 100 | 200 | once per press | 128 (2 s) |
-| 4 | `rocket` | 500 | 500 | while held | 64 (1 s) |
+| 4 | `rocket` | 500 | 500 | while held | 96 (1.5 s) |
 
 Body and Head are damage per hit. The rocket launcher fires rockets rather
 than hitscan shots (see Rockets); its damage is what a direct hit does,
