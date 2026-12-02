@@ -63,6 +63,8 @@ pub const BARREL_RESPAWN_TICKS: u32 = 30 * TICK_RATE as u32;
 pub const MAX_REWIND_TICKS: u32 = TICK_RATE as u32 / 3;
 /// Server ticks from death to respawn (3 s).
 pub const RESPAWN_TICKS: u32 = 3 * TICK_RATE as u32;
+/// How long players wait, frozen, before a round's fighting starts.
+pub const COUNTDOWN_TICKS: u32 = 10 * TICK_RATE as u32;
 /// A player can get into a vehicle from this close to it: the distance from
 /// the middle of their collision box to the nearest point of its boxes.
 pub const VEHICLE_REACH: f32 = 1.5;
@@ -96,6 +98,9 @@ pub const FLAG_ALIVE: u8 = 1 << 0;
 pub const FLAG_SECOND_SLOT: u8 = 1 << 1;
 pub const FLAG_SPRINTING: u8 = 1 << 2;
 pub const FLAG_CROUCHED: u8 = 1 << 3;
+/// The round is counting down: the player can look around but not move,
+/// shoot or interact.
+pub const FLAG_FROZEN: u8 = 1 << 4;
 const NO_PLAYER: u8 = 0xff;
 const NO_WEAPON: u8 = 0;
 const NO_VEHICLE: u8 = 0xff;
@@ -360,6 +365,7 @@ pub fn team_from_name(name: &str) -> Option<u8> {
 
 pub const PHASE_PLAYING: u8 = 1;
 pub const PHASE_INTERMISSION: u8 = 2;
+pub const PHASE_COUNTDOWN: u8 = 3;
 pub const MAX_CLIENT_PACKET: usize = 256;
 
 pub const CH_UNRELIABLE: u8 = 0;
@@ -456,6 +462,7 @@ pub struct EntityState {
     /// As their last simulated input left them.
     pub sprinting: bool,
     pub crouched: bool,
+    pub frozen: bool,
     /// What's in the player's two weapon slots, and which one is in hand.
     pub weapons: [Option<Weapon>; 2],
     pub active_slot: u8,
@@ -843,6 +850,7 @@ impl ServerMsg {
                         alive: flags & FLAG_ALIVE != 0,
                         sprinting: flags & FLAG_SPRINTING != 0,
                         crouched: flags & FLAG_CROUCHED != 0,
+                        frozen: flags & FLAG_FROZEN != 0,
                         weapons: [r.weapon()?, r.weapon()?],
                         active_slot: (flags & FLAG_SECOND_SLOT != 0) as u8,
                         cooldowns: [r.u8()?, r.u8()?],
@@ -1004,7 +1012,8 @@ impl ServerMsg {
                     w.u8(flag(e.alive, FLAG_ALIVE)
                         | flag(e.active_slot == 1, FLAG_SECOND_SLOT)
                         | flag(e.sprinting, FLAG_SPRINTING)
-                        | flag(e.crouched, FLAG_CROUCHED));
+                        | flag(e.crouched, FLAG_CROUCHED)
+                        | flag(e.frozen, FLAG_FROZEN));
                     e.weapons.iter().for_each(|&v| w.weapon(v));
                     e.cooldowns.iter().for_each(|&c| w.u8(c));
                     w.u8(e.spray);
@@ -1173,6 +1182,7 @@ mod tests {
                         alive: true,
                         sprinting: true,
                         crouched: false,
+                        frozen: true,
                         weapons: [Some(Weapon::Pistol), Some(Weapon::Sniper)],
                         active_slot: 1,
                         cooldowns: [0, 42],
@@ -1190,6 +1200,7 @@ mod tests {
                         alive: false,
                         sprinting: false,
                         crouched: true,
+                        frozen: false,
                         weapons: [None; 2],
                         active_slot: 0,
                         cooldowns: [0; 2],

@@ -6,12 +6,14 @@ use std::sync::Arc;
 
 use crate::map::Map;
 use crate::mode::{self, GameMode, RoundEnd, ScoreRow, Scores, Side};
-use crate::protocol::{Input, Weapon};
+use crate::protocol::{COUNTDOWN_TICKS, Input, Weapon};
 use crate::rating::INITIAL_RATING;
 use crate::sim::{GameEvent, SpawnWeapon, WeaponRules, World};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
+    /// Before a round's fighting starts: everyone is frozen at their spawn.
+    Countdown,
     Playing,
     /// Between rounds. Players can move and shoot, but shots do no damage.
     Intermission { winner: Option<Side> },
@@ -42,6 +44,8 @@ pub struct Game {
     phase: Phase,
     phase_started: u32,
     intermission_ticks: u32,
+    /// How long `Phase::Countdown` lasts; 0 starts rounds without one.
+    pub countdown_ticks: u32,
     /// What players spawn holding, primary and secondary, before leaving
     /// out weapons that aren't in play. Kept so that a round without one
     /// can fall back, and a later round with it goes back.
@@ -61,6 +65,7 @@ impl Game {
             phase: Phase::Playing,
             phase_started: 0,
             intermission_ticks,
+            countdown_ticks: COUNTDOWN_TICKS,
             events: Vec::new(),
         }
     }
@@ -114,6 +119,7 @@ impl Game {
     /// Server tick when the current round or intermission ends.
     pub fn phase_ends_at(&self) -> u32 {
         let length = match self.phase {
+            Phase::Countdown => self.countdown_ticks,
             Phase::Playing => self.mode.rules().time_limit_ticks,
             Phase::Intermission { .. } => self.intermission_ticks,
         };
@@ -154,6 +160,11 @@ impl Game {
 
         let elapsed = self.world.tick.wrapping_sub(self.phase_started);
         match self.phase {
+            Phase::Countdown => {
+                if elapsed >= self.countdown_ticks {
+                    self.fight();
+                }
+            }
             Phase::Playing => {
                 if let Some(end) = self.mode.round_end(&self.scores, &self.team_scores, elapsed) {
                     self.finish_round(end);
@@ -202,7 +213,8 @@ impl Game {
     }
 
     /// Scores back to zero, teams picked again, everyone respawned, every
-    /// spawner filled and every vehicle back at its spawner.
+    /// spawner filled and every vehicle back at its spawner, then the
+    /// countdown.
     fn start_round(&mut self) {
         self.scores.values_mut().for_each(|row| *row = ScoreRow::default());
         self.team_scores = vec![0; self.mode.teams()];
@@ -212,6 +224,18 @@ impl Game {
         self.world.reset_pickups();
         self.world.reset_vehicles();
         self.forward_world_events();
+        if self.countdown_ticks == 0 {
+            self.fight();
+        } else {
+            (self.world.frozen, self.world.damage_enabled) = (true, false);
+            self.set_phase(Phase::Countdown);
+        }
+    }
+
+    /// Ends the countdown: everyone can move and hurt each other, and the
+    /// time limit starts.
+    fn fight(&mut self) {
+        self.world.frozen = false;
         self.world.damage_enabled = true;
         self.set_phase(Phase::Playing);
     }
@@ -244,10 +268,10 @@ impl Game {
         }
     }
 
-    /// Ends the current round now, scored as if the time limit had run out.
-    /// Does nothing during intermission.
+    /// Ends the current round now, scored as if the time limit had run out
+    /// (a draw during the countdown). Does nothing during intermission.
     pub fn end_round(&mut self) {
-        if self.phase == Phase::Playing {
+        if !matches!(self.phase, Phase::Intermission { .. }) {
             let end = self.mode.round_end(&self.scores, &self.team_scores, u32::MAX).unwrap_or(RoundEnd::Draw);
             self.finish_round(end);
         }
@@ -265,7 +289,7 @@ impl Game {
             .collect();
         self.events.push(MatchEvent::RoundOver { winner, rows });
         self.set_phase(Phase::Intermission { winner });
-        self.world.damage_enabled = false;
+        (self.world.frozen, self.world.damage_enabled) = (false, false);
     }
 
     fn set_phase(&mut self, phase: Phase) {
@@ -402,12 +426,34 @@ weapon 0 0 4 rifle
         assert!(matches!(g.phase(), Phase::Intermission { .. }));
         g.drain_events();
         g.step();
-        assert_eq!(g.phase(), Phase::Playing);
+        assert_eq!(g.phase(), Phase::Countdown);
         assert!(g.scores.values().all(|r| *r == ScoreRow::default()));
         let events = g.drain_events();
         let spawned = events.iter().filter(|e| matches!(e, MatchEvent::World(GameEvent::Spawned { .. }))).count();
         assert_eq!(spawned, 2);
-        assert!(g.world.damage_enabled);
+    }
+
+    #[test]
+    fn countdown_freezes_everyone_then_starts_the_clock() {
+        let mut g = game(10, 10_000);
+        g.end_round();
+        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None, None);
+        assert_eq!(g.phase(), Phase::Countdown);
+        assert_eq!(g.phase_ends_at(), g.world.tick + COUNTDOWN_TICKS);
+        assert!(g.world.frozen && !g.world.damage_enabled);
+        let start = g.world.player(0).unwrap().pos;
+        let mut seq = 0;
+        while g.phase() == Phase::Countdown {
+            seq += 1;
+            let buttons = if seq % 2 == 0 { BTN_FIRE } else { 0 };
+            g.push_input(0, Input { seq, move_y: 1.0, yaw: 1.0, buttons, ..Default::default() });
+            g.step();
+            assert!(!g.drain_events().iter().any(|e| matches!(e, MatchEvent::World(GameEvent::Shot { .. }))));
+        }
+        let p = g.world.player(0).unwrap();
+        assert_eq!((p.pos, p.yaw), (start, 1.0), "turns but doesn't move");
+        assert!(!g.world.frozen && g.world.damage_enabled);
+        assert_eq!(g.phase_ends_at(), g.world.tick + 10_000);
     }
 
     #[test]
@@ -447,8 +493,7 @@ weapon 0 0 -3
         g.new_round(other.clone(), vec![Weapon::Rifle, Weapon::Sniper], None, None);
 
         assert_eq!(g.world.map.name, "other");
-        assert_eq!(g.phase(), Phase::Playing);
-        assert_eq!(g.phase_ends_at(), g.world.tick + 10_000);
+        assert_eq!(g.phase(), Phase::Countdown);
         assert!(g.scores.values().all(|r| *r == ScoreRow::default()));
         let events = g.drain_events();
         assert!(!events.iter().any(|e| matches!(e, MatchEvent::RoundOver { .. })), "{events:?}");
@@ -485,8 +530,7 @@ weapon 0 0 -3
         g.end_round();
         assert!(!g.world.damage_enabled);
         g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None, None);
-        assert_eq!(g.phase(), Phase::Playing);
-        assert!(g.world.damage_enabled);
+        assert_eq!(g.phase(), Phase::Countdown);
     }
 
     fn team_game(players: u8) -> Game {

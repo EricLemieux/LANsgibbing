@@ -19,7 +19,7 @@ var state := Movement.State.new()
 var prev_state := Movement.State.new()
 ## How far the prediction for the newest acked input was from the server, in
 ## metres. Zero while the GDScript and Rust movement code agree. Inputs where
-## either side had the player dead or in a vehicle don't count.
+## either side had the player dead, in a vehicle or frozen don't count.
 var last_error := 0.0
 var max_error := 0.0
 var mispredictions := 0
@@ -59,7 +59,7 @@ func reconcile(e: Dictionary, ack: int) -> void:
 			_acked_buttons = done.buttons
 			# Respawning, and getting in or out, move the player in ways we
 			# don't predict. The server respawns before running the input.
-			if done.walking and e.alive and e.vehicle < 0:
+			if done.walking and e.alive and e.vehicle < 0 and not e.frozen:
 				last_error = e.pos.distance_to(done.pos)
 				max_error = maxf(max_error, last_error)
 				if last_error > 0.001:
@@ -93,7 +93,7 @@ func render_eye() -> Vector3:
 
 
 static func _walking(s: Movement.State) -> bool:
-	return s.alive and s.vehicle < 0
+	return s.alive and s.vehicle < 0 and not s.frozen
 
 
 static func _from_snapshot(e: Dictionary) -> Movement.State:
@@ -108,4 +108,5 @@ static func _from_snapshot(e: Dictionary) -> Movement.State:
 	s.cooldowns.assign(e.cooldowns)
 	s.spray = e.spray
 	s.vehicle = e.vehicle
+	s.frozen = e.frozen
 	return s

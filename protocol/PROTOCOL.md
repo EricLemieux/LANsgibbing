@@ -67,6 +67,7 @@ packet it can't decode.
 | `BARREL_HEALTH` | 50 | Damage a barrel takes before it blows up |
 | `BARREL_RESPAWN_TICKS` | 1920 | Server ticks from a barrel blowing up to it coming back (30 s) |
 | `RESPAWN_TICKS` | 192 | Server ticks from death to respawn (3 s) |
+| `COUNTDOWN_TICKS` | 640 | Server ticks a round counts down, everyone frozen, before the fighting starts (10 s) |
 | `MAX_REWIND_TICKS` | 21 | Lag compensation rewinds at most this far (~330 ms) |
 | `VEHICLE_REACH` | 1.5 | m from the middle of a player's collision box to the nearest point of a vehicle they can get into |
 | `ROADKILL_SPEED` | 6.0 | m/s; a vehicle this fast kills anyone on foot it touches |
@@ -692,6 +693,15 @@ zero, everyone respawns with the spawn loadout, every weapon spawner fills,
 every health pack and barrel comes back, and the next round starts on the
 same map.
 
+Every round but the server's first starts with a countdown of
+`COUNTDOWN_TICKS`, with `MatchState` phase 3 and `ends_at_tick` when the
+fighting starts. Players are frozen, with snapshot flag bit 4 set: each
+input sets their yaw and pitch and nothing else, not even the buttons the
+next input tells presses by. Nothing does damage. Joining during the
+countdown, a player is frozen too. When it's over the server sends phase 1,
+and the time limit counts from then. Ending the round from the web admin
+during the countdown scores it as a draw.
+
 The web admin can also start a new round straight away, on any map in the
 server's maps folder (`--maps`, default `maps`), in any mode, and with any
 set of the weapons (at least one). Ratings are per mode, so switching modes
@@ -798,7 +808,7 @@ after a frame hitch, stays well inside the allowance.
 | 0x08 | `MapData` | 1 | `str map_name`, `str mode`, `u32 hash`, `u32 length`, then `length` bytes of map text |
 | 0x09 | `Spawned` | 1 | `u8 player_id`, `f32×3 pos`, `f32 yaw` |
 | 0x0A | `Scoreboard` | 1 | `u8 count`, then `count` × (`u8 player_id`, `i16 score`, `u16 kills`, `u16 deaths`, `u16 rating`, `u8 team` (0xff = none)), then `u8 team_count` and `team_count` × `i16 team_score` |
-| 0x0B | `MatchState` | 1 | `u8 phase` (1 playing, 2 intermission), `u32 ends_at_tick`, `i16 score_limit`, `u8 winner` (0xff = none or draw), `u8 winning_team` (0xff = none or draw) |
+| 0x0B | `MatchState` | 1 | `u8 phase` (1 playing, 2 intermission, 3 countdown), `u32 ends_at_tick`, `i16 score_limit`, `u8 winner` (0xff = none or draw), `u8 winning_team` (0xff = none or draw) |
 | 0x0C | `PlayerColour` | 1 | `u8 player_id`, `u32 colour` |
 | 0x0D | `Pickups` | 1 | `u8 count`, then `count` × `u8 weapon` (0 = empty), then `u8 health_count` and `health_count` × `u8` (1 = there, 0 = taken), then `u8 barrel_count` and `barrel_count` × `u8` (1 = there, 0 = blown up) |
 | 0x0E | `VehicleDestroyed` | 1 | `u8 vehicle`, `f32×3 pos` |
@@ -809,7 +819,8 @@ after a frame hitch, stays well inside the allowance.
 | 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 spray`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`, `f32×2 aim`) |
 
 Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand,
-bit 2 sprinting, bit 3 crouched (both as the last simulated input left them).
+bit 2 sprinting, bit 3 crouched (both as the last simulated input left them),
+bit 4 frozen by the round's countdown.
 `weapons` are the two slots' weapon IDs (0 = empty) and `cooldowns` each
 slot's inputs left before it can fire. `spray` is the shots fired since fire
 was last let go (see Weapons). A player's `vehicle` is the one

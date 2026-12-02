@@ -107,6 +107,7 @@ func _fake_events() -> void:
 	for cause in [P.KILL_SHOT, P.KILL_ROADKILL, P.KILL_EXPLOSION, P.KILL_ROCKET, P.KILL_BARREL]:
 		Net.killed.emit(me, other, cause)
 	Net.match_state.emit(P.PHASE_INTERMISSION, _tick + 30, 20, other, -1)
+	Net.match_state.emit(P.PHASE_COUNTDOWN, _tick + P.COUNTDOWN_TICKS, 20, -1, -1)
 	Net.match_state.emit(P.PHASE_PLAYING, _tick + 3000, 20, -1, -1)
 	# A team round: both of us on teams, then blue winning it.
 	Net.map_loaded.emit(Net.map, "team-deathmatch")

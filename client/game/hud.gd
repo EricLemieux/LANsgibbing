@@ -118,6 +118,10 @@ func update(tick: int) -> void:
 		best = maxi(best, row.score)
 	if _phase == P.PHASE_INTERMISSION:
 		_match_label.text = "next round in %s" % clock
+	elif _phase == P.PHASE_COUNTDOWN:
+		_match_label.text = "round starts in %s" % clock
+		# Counts 10 down to 1, with 1 showing for the last second.
+		_banner.text = str(ceili(maxi(_phase_ends_at - tick, 0) / float(P.TICK_RATE)))
 	elif not _team_scores.is_empty():
 		var limit := " / %d" % _score_limit if _score_limit > 0 else ""
 		var teams := PackedStringArray()
@@ -327,6 +331,9 @@ func _on_match_state(phase: int, ends_at_tick: int, score_limit: int, winner: in
 			_banner.text = "%s team wins the round" % P.TEAMS[winning_team].name
 		else:
 			_banner.text = "draw" if winner < 0 else "%s wins the round" % names.get(winner, "?")
+		_banner.show()
+	elif phase == P.PHASE_COUNTDOWN:
+		_banner.text = ""
 		_banner.show()
 	else:
 		_banner.hide()

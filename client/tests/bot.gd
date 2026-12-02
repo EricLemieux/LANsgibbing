@@ -107,6 +107,7 @@ var my_colour := -1
 var shots := 0
 var died := false
 var spawn_yaw = null
+var saw_frozen := false
 var phase_seen := []  # MatchState phases received, in order
 var won_round := false
 var my_rating := 0
@@ -412,6 +413,8 @@ func _check_walk() -> void:
 	if not opts.new_map.is_empty() and walk_from == 0:
 		print("waiting for map %s" % opts.new_map)
 		phase = "awaiting_map"
+		# The new round counts down before anyone can walk.
+		deadline += P.COUNTDOWN_TICKS / float(P.TICK_RATE)
 	elif (opts.drive or opts.ride) and not boarded:
 		boarded = true
 		fetch_yaw = spawn_yaw
@@ -424,10 +427,16 @@ func _check_walk() -> void:
 
 
 ## Once a snapshot has us standing where we spawned on the new map, with its
-## weapon spawners known, walks again from there.
+## weapon spawners known, and the countdown is over, walks again from there.
 func _await_new_map() -> void:
 	var me: Dictionary = latest.get(net.player_id, {})
 	if new_spawn == null or me.is_empty() or me.pos != new_spawn or pickups.size() != prediction.map.weapons.size():
+		return
+	if me.frozen:
+		saw_frozen = true
+		return
+	if not saw_frozen:
+		_finish("the round on %s started without a countdown" % opts.new_map)
 		return
 	if not opts.new_weapon.is_empty() and me.weapons != [P.weapon_id(opts.new_weapon), P.WEAPON_NONE]:
 		_finish("spawned on %s holding %s, expected %s" % [opts.new_map, me.weapons, opts.new_weapon])

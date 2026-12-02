@@ -18,7 +18,7 @@ use crate::persist::{unix_now, Job, Persist, Reply, RoundPlayer, RoundRecord};
 use crate::protocol::{
     is_bot_name, valid_name, ClientMsg, RejectReason, DEFAULT_COLOURS, ScoreEntry, ServerMsg, Weapon, CHANNEL_COUNT,
     CH_UNRELIABLE, HELLO_TIMEOUT_MS, MAX_CLIENT_PACKET, MAX_PLAYERS, MAX_SPECTATORS,
-    PHASE_INTERMISSION, PHASE_PLAYING, PROTOCOL_VERSION, TEAMS, TICK_RATE,
+    PHASE_COUNTDOWN, PHASE_INTERMISSION, PHASE_PLAYING, PROTOCOL_VERSION, TEAMS, TICK_RATE,
 };
 use crate::rating::bot_rating;
 use crate::rng::Rng;
@@ -582,7 +582,7 @@ impl Server {
             let result = match action {
                 Action::Kick(player_id) => self.kick(player_id, RejectReason::Kicked).map(|name| format!("Kicked {name}.")),
                 Action::EndRound => {
-                    if self.game.phase() == Phase::Playing {
+                    if !matches!(self.game.phase(), Phase::Intermission { .. }) {
                         self.game.end_round();
                         Ok("Round ended.".to_string())
                     } else {
@@ -727,7 +727,7 @@ impl Server {
             spawn_weapon: self.game.weapons().spawn_weapon,
             secondary: self.game.weapons().secondary,
             intermission: match self.game.phase() {
-                Phase::Playing => None,
+                Phase::Countdown | Phase::Playing => None,
                 Phase::Intermission { winner } => Some(winner.and_then(winner_name)),
             },
             secs_left: self.game.phase_ends_at().saturating_sub(tick) / TICK_RATE as u32,
@@ -750,6 +750,7 @@ impl Server {
 
     fn match_state(&self) -> ServerMsg {
         let (phase, winner) = match self.game.phase() {
+            Phase::Countdown => (PHASE_COUNTDOWN, None),
             Phase::Playing => (PHASE_PLAYING, None),
             Phase::Intermission { winner } => (PHASE_INTERMISSION, winner),
         };

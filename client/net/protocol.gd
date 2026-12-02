@@ -50,6 +50,8 @@ const BARREL_HEIGHT := 1.0
 const BARREL_HEALTH := 50
 const BARREL_RESPAWN_TICKS := 30 * TICK_RATE
 const RESPAWN_TICKS := 3 * TICK_RATE
+## How long players wait, frozen, before a round's fighting starts.
+const COUNTDOWN_TICKS := 10 * TICK_RATE
 ## Vehicles; see protocol.rs. Players get in from VEHICLE_REACH of one, and
 ## one going ROADKILL_SPEED (m/s) kills anyone on foot it touches.
 const VEHICLE_REACH := 1.5
@@ -79,6 +81,9 @@ const FLAG_ALIVE := 1 << 0
 const FLAG_SECOND_SLOT := 1 << 1
 const FLAG_SPRINTING := 1 << 2
 const FLAG_CROUCHED := 1 << 3
+## The round is counting down: the player can look around but not move,
+## shoot or interact.
+const FLAG_FROZEN := 1 << 4
 const NO_PLAYER := 0xff
 const NO_TEAM := 0xff
 ## Teams by ID, as in maps' spawns and the scoreboard: their name and the
@@ -87,6 +92,7 @@ const TEAMS := [{"name": "red", "colour": 0xe6194b}, {"name": "blue", "colour": 
 const NO_VEHICLE := 0xff
 const PHASE_PLAYING := 1
 const PHASE_INTERMISSION := 2
+const PHASE_COUNTDOWN := 3
 const DEFAULT_PORT := 7777
 
 const CH_UNRELIABLE := 0
@@ -482,6 +488,7 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				e.active_slot = 1 if flags & FLAG_SECOND_SLOT else 0
 				e.sprinting = flags & FLAG_SPRINTING != 0
 				e.crouched = flags & FLAG_CROUCHED != 0
+				e.frozen = flags & FLAG_FROZEN != 0
 				e.weapons = [b.get_u8(), b.get_u8()]
 				e.cooldowns = [b.get_u8(), b.get_u8()]
 				e.spray = b.get_u8()

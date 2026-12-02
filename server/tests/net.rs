@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use lansgibbing_server::protocol::{
     is_bot_name, ClientMsg, Input, KillCause, RejectReason, ServerMsg, Weapon, BTN_FIRE, CHANNEL_COUNT,
-    DEFAULT_COLOURS, CH_RELIABLE, CH_UNRELIABLE, MAX_SPECTATORS, MOVE_SPEED, PROTOCOL_VERSION, TICK_RATE,
+    DEFAULT_COLOURS, CH_RELIABLE, CH_UNRELIABLE, MAX_SPECTATORS, MOVE_SPEED, PHASE_COUNTDOWN, PROTOCOL_VERSION, TICK_RATE,
 };
 use lansgibbing_server::bot::{self, NavCache};
 use lansgibbing_server::game::Game;
@@ -660,7 +660,7 @@ fn admin_starts_a_new_round_on_another_map() {
         round[0],
         ServerMsg::MapData { name: "duel".into(), mode: "free-for-all".into(), hash: fnv1a(&duel), source: duel.clone() }
     );
-    assert!(round.iter().any(|m| matches!(m, ServerMsg::MatchState { phase: 1, .. })), "{round:?}");
+    assert!(round.iter().any(|m| matches!(m, ServerMsg::MatchState { phase: PHASE_COUNTDOWN, .. })), "{round:?}");
     let pickups =
         ServerMsg::Pickups { weapons: vec![Some(Weapon::Rifle), None, None], health: vec![], barrels: vec![] };
     assert!(round.contains(&pickups), "{round:?}");

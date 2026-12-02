@@ -27,6 +27,8 @@ class State:
 	var crouched := false
 	## The vehicle they're in, or -1 on foot.
 	var vehicle := -1
+	## During a round's countdown: inputs only turn and look.
+	var frozen := false
 
 	func copy() -> State:
 		var s := State.new()
@@ -41,6 +43,7 @@ class State:
 		s.sprinting = sprinting
 		s.crouched = crouched
 		s.vehicle = vehicle
+		s.frozen = frozen
 		return s
 
 	## The weapon in hand, or P.WEAPON_NONE.
@@ -50,6 +53,9 @@ class State:
 
 ## Runs one input. Returns the weapon it fired, or P.WEAPON_NONE.
 static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
+	# Frozen, nothing else changes, not even the buttons a press is told by.
+	if s.frozen:
+		return P.WEAPON_NONE
 	for i in 2:
 		s.cooldowns[i] = maxi(s.cooldowns[i] - 1, 0)
 	var pressed := buttons & ~s.prev_buttons

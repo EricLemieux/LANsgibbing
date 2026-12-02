@@ -326,6 +326,8 @@ pub struct World {
     pub map: Arc<Map>,
     /// Off during intermission: shots still fire but do no damage.
     pub damage_enabled: bool,
+    /// On during a round's countdown: players only turn and look.
+    pub frozen: bool,
     players: [Option<Player>; MAX_PLAYERS],
     events: Vec<GameEvent>,
     /// The last MAX_REWIND_TICKS frames, oldest first.
@@ -355,6 +357,7 @@ impl World {
             tick: 0,
             map,
             damage_enabled: true,
+            frozen: false,
             players: Default::default(),
             events: Vec::new(),
             history: VecDeque::new(),
@@ -597,7 +600,7 @@ impl World {
             let Some(p) = slot else { continue };
             let Some(input) = p.queue.pop_front() else { continue };
             p.last_input_seq = input.seq;
-            let action = step_player(p, &input, &self.map);
+            let action = step_player(p, &input, &self.map, self.frozen);
             if let Some(car) = p.vehicle.map(|v| &mut self.vehicles[v]).filter(|c| c.driver() == Some(id as u8)) {
                 car.controls = Controls {
                     steer: input.move_x.clamp(-1.0, 1.0),
@@ -1098,6 +1101,7 @@ impl World {
                 alive: p.alive,
                 sprinting: p.sprinting,
                 crouched: p.crouched,
+                frozen: self.frozen,
                 weapons: p.weapons,
                 active_slot: p.active_slot as u8,
                 cooldowns: p.cooldowns,
@@ -1428,9 +1432,13 @@ pub fn touches_health_pack(pos: Vec3, crouched: bool, pack: Vec3) -> bool {
 /// Movement and weapon rules from PROTOCOL.md; the client mirrors this in
 /// net/movement.gd for prediction. Interacting and driving need the world,
 /// so they're left to the caller.
-fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
+fn step_player(p: &mut Player, input: &Input, map: &Map, frozen: bool) -> Action {
     p.yaw = input.yaw.rem_euclid(std::f32::consts::TAU);
     p.pitch = input.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+    // Frozen, nothing else changes, not even the buttons a press is told by.
+    if frozen {
+        return Action::default();
+    }
     p.cooldowns = p.cooldowns.map(|c| c.saturating_sub(1));
     let pressed = input.buttons & !p.prev_buttons;
     p.prev_buttons = input.buttons;
