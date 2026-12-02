@@ -772,6 +772,7 @@ func _build_ui() -> void:
     _hud = Hud.new()
     _hud.name = "Hud"
     _hud.names = _names
+    _hud.colour_of = _colour_of
     add_child(_hud)
 
     # The connect screen, over the HUD.

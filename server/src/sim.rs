@@ -1190,7 +1190,8 @@ impl World {
     }
 
     /// What a player spawning now starts with, primary and secondary. A
-    /// random pick avoids the other slot's weapon when there's another one.
+    /// random primary avoids the secondary when there's another weapon, and
+    /// a secondary that matches the primary is left out.
     fn spawn_weapons(&mut self) -> [Option<Weapon>; 2] {
         let secondary = match self.rules.secondary {
             SpawnWeapon::Random => self.random_weapon(),
@@ -1207,7 +1208,8 @@ impl World {
             }
             other => self.fixed(other),
         };
-        [primary, secondary]
+        // The same weapon twice is just the one.
+        [primary, secondary.filter(|&w| Some(w) != primary)]
     }
 
     fn fixed(&self, spawn: SpawnWeapon) -> Option<Weapon> {

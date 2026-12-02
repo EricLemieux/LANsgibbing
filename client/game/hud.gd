@@ -36,6 +36,9 @@ void fragment() {
 
 ## Player names by ID. main.gd owns and fills this; it's shared, not copied.
 var names := {}
+## A player's colour by ID (main.gd `_colour_of`), for the kill feed's
+## accents. Unset, the feed keeps the theme's.
+var colour_of: Callable
 ## Hides everything but the kill feed. The demo turns it on.
 var kill_feed_only := false:
 	set(value):
@@ -259,6 +262,14 @@ func _on_killed(killer: int, victim: int, cause: int) -> void:
 		chip.theme_type_variation = "HudChipHot"
 	chip.add_child(line)
 	_kill_feed.add_child(chip)
+	# The accent is the killer's colour (the victim's for a death of their
+	# own), so a run of kills shows as a run of one colour.
+	if colour_of.is_valid():
+		# Only in the tree does the chip see the HUD's theme.
+		var style := chip.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
+		if style:
+			style.border_color = colour_of.call(victim if killer == victim or killer < 0 else killer)
+			chip.add_theme_stylebox_override("panel", style)
 	get_tree().create_timer(KILL_FEED_SECONDS).timeout.connect(chip.queue_free)
 	if victim != Net.player_id:
 		return
