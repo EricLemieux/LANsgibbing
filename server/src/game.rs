@@ -42,9 +42,10 @@ pub struct Game {
     phase: Phase,
     phase_started: u32,
     intermission_ticks: u32,
-    /// The mode's spawn weapon at startup. Kept so that a round without it
-    /// can fall back to another weapon, and a later round with it goes back.
-    spawn_weapon: SpawnWeapon,
+    /// What players spawn holding, primary and secondary, before leaving
+    /// out weapons that aren't in play. Kept so that a round without one
+    /// can fall back, and a later round with it goes back.
+    loadout: [SpawnWeapon; 2],
     events: Vec<MatchEvent>,
 }
 
@@ -55,7 +56,7 @@ impl Game {
             scores: Scores::new(),
             team_scores: vec![0; mode.teams()],
             strengths: HashMap::new(),
-            spawn_weapon: mode.rules().weapons.spawn_weapon,
+            loadout: [mode.rules().weapons.spawn_weapon, mode.rules().weapons.secondary],
             mode,
             phase: Phase::Playing,
             phase_started: 0,
@@ -168,24 +169,30 @@ impl Game {
 
     /// Starts a new round on `map` with `weapons` in play, straight away. A
     /// round in progress ends there and isn't scored. `spawn`, if set,
-    /// replaces the startup spawn weapon for this round and later ones.
+    /// replaces the primary spawn weapon for this round and later ones.
     /// Players spawn with that weapon if it's one of `weapons`, or else the
-    /// first of them. `mode`, if it names one in `mode::MODES`, switches to
-    /// that mode with the same limits from this round on.
+    /// first of them, and with a secondary only if it's one of them. `mode`,
+    /// if it names one in `mode::MODES`, switches to that mode with the same
+    /// limits and its own `mode::loadout` from this round on.
     pub fn new_round(&mut self, map: Arc<Map>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon>, mode: Option<&str>) {
         if let Some(mode) = mode.and_then(|name| mode::new(name, self.mode.rules().clone())) {
+            self.loadout = mode::loadout(mode.name());
             self.mode = mode;
         }
         if let Some(spawn) = spawn {
-            self.spawn_weapon = spawn;
+            self.loadout[0] = spawn;
         }
-        let spawn_weapon = match self.spawn_weapon {
+        let spawn_weapon = match self.loadout[0] {
             SpawnWeapon::Fixed(w) if !weapons.contains(&w) => {
                 weapons.first().map_or(SpawnWeapon::Nothing, |&w| SpawnWeapon::Fixed(w))
             }
             w => w,
         };
-        let rules = WeaponRules { available: weapons, spawn_weapon };
+        let secondary = match self.loadout[1] {
+            SpawnWeapon::Fixed(w) if !weapons.contains(&w) => SpawnWeapon::Nothing,
+            w => w,
+        };
+        let rules = WeaponRules { available: weapons, spawn_weapon, secondary };
         self.mode.rules_mut().weapons = rules.clone();
         self.world.change_map(map, rules);
         self.start_round();
@@ -294,7 +301,7 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mode::{self, Deathmatch, Rules};
+    use crate::mode::{self, FreeForAll, Rules};
     use crate::protocol::{Input, Weapon, BTN_FIRE, BTN_INTERACT, MAX_HEALTH, RESPAWN_TICKS};
     use crate::sim::WeaponRules;
 
@@ -312,7 +319,7 @@ weapon 0 0 4 rifle
     /// Intermission outlasts RESPAWN_TICKS so tests can respawn inside it.
     fn game(score_limit: i16, time_limit_ticks: u32) -> Game {
         let map = Arc::new(Map::parse(DUEL_MAP).unwrap());
-        let mode = Deathmatch(Rules { score_limit, time_limit_ticks, weapons: WeaponRules::default() });
+        let mode = FreeForAll(Rules { score_limit, time_limit_ticks, weapons: WeaponRules::default() });
         let mut g = Game::new(map, Box::new(mode), RESPAWN_TICKS * 2);
         g.add_player(0, "a".into());
         g.add_player(1, "b".into());
@@ -548,7 +555,7 @@ weapon 0 0 -3
         assert_eq!((g.score_limit(), g.time_limit_ticks()), (10, 10_000));
         assert_eq!(teams(&g), [Some(0), Some(1)]);
         assert!(!g.world.teammates(0, 0) && !g.world.teammates(0, 1));
-        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None, Some("deathmatch"));
+        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None, Some("free-for-all"));
         assert_eq!(teams(&g), [None, None]);
         assert!(g.team_scores().is_empty());
     }

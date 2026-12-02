@@ -571,7 +571,7 @@ mod tests {
     fn round(map: &str, ended_at: i64, winner: &str, players: Vec<RoundPlayer>) -> RoundRecord {
         RoundRecord {
             map: map.into(),
-            mode: "deathmatch".into(),
+            mode: "free-for-all".into(),
             started_at: ended_at - 300,
             ended_at,
             winner: Some(winner.into()),

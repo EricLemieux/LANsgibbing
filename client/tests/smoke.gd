@@ -120,7 +120,7 @@ func _fake_events() -> void:
 	for row in rows:
 		row.team = -1
 	Net.scoreboard.emit(rows, [])
-	Net.map_loaded.emit(Net.map, "deathmatch")
+	Net.map_loaded.emit(Net.map, "free-for-all")
 
 
 ## Presses and lets go of a key.

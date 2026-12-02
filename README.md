@@ -302,7 +302,7 @@ goes for the head.
 
 ### Rating the bots
 
-`just bot-ladder` plays rounds of deathmatch between bots only and rates
+`just bot-ladder` plays rounds of free-for-all between bots only and rates
 each skill level by Elo, the same way the server rates people. The rounds
 run in memory with no network, eight or so at a time, so 1000 rounds of 4
 bots take under a minute on 8 cores. Each round picks 4 different skills

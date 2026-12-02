@@ -11,7 +11,7 @@ use lansgibbing_server::protocol::{
 use lansgibbing_server::bot::{self, NavCache};
 use lansgibbing_server::game::Game;
 use lansgibbing_server::map::{fnv1a, Map};
-use lansgibbing_server::mode::{Deathmatch, Rules};
+use lansgibbing_server::mode::{FreeForAll, Rules};
 use lansgibbing_server::server::{BotSettings, Server};
 use lansgibbing_server::sim::{SpawnWeapon, WeaponRules};
 use rusty_enet::{Event, Host, HostSettings, Packet, PeerID};
@@ -72,7 +72,7 @@ fn start_full(
     bots: BotSettings,
 ) -> (SocketAddr, Option<SocketAddr>) {
     let map = std::sync::Arc::new(Map::parse(map).unwrap());
-    let mode = Deathmatch(Rules { score_limit, time_limit_ticks: 600 * TICK_RATE as u32, weapons });
+    let mode = FreeForAll(Rules { score_limit, time_limit_ticks: 600 * TICK_RATE as u32, weapons });
     let game = Game::new(map, Box::new(mode), 10 * TICK_RATE as u32);
     let persist = db.map(|path| lansgibbing_server::persist::Persist::open(path).unwrap());
     let mut server = Server::bind("127.0.0.1:0", game, persist).unwrap();
@@ -196,7 +196,7 @@ fn join_move_and_snapshot() {
     assert!(
         msgs.contains(&ServerMsg::MapData {
             name: "open".into(),
-            mode: "deathmatch".into(),
+            mode: "free-for-all".into(),
             hash: fnv1a(OPEN_MAP),
             source: OPEN_MAP.into()
         }),
@@ -622,7 +622,7 @@ fn admin_starts_a_new_round_on_another_map() {
 
     // The live page shows the round's weapons and spawn rule.
     let live = http(web, "GET", "/live", false).1;
-    assert!(live.contains("<dt>Random spawn weapons</dt><dd><span class=\"badge\">Off</span> spawns with pistol</dd>"), "{live}");
+    assert!(live.contains("<dt>Primary weapon</dt><dd>pistol</dd>"), "{live}");
     assert_eq!(live.matches("In play</span>").count(), 4, "{live}");
 
     // The form lists the maps folder with every weapon checked. The server's
@@ -658,7 +658,7 @@ fn admin_starts_a_new_round_on_another_map() {
     let round = &msgs[msgs.iter().rposition(|m| matches!(m, ServerMsg::MapData { .. })).unwrap()..];
     assert_eq!(
         round[0],
-        ServerMsg::MapData { name: "duel".into(), mode: "deathmatch".into(), hash: fnv1a(&duel), source: duel.clone() }
+        ServerMsg::MapData { name: "duel".into(), mode: "free-for-all".into(), hash: fnv1a(&duel), source: duel.clone() }
     );
     assert!(round.iter().any(|m| matches!(m, ServerMsg::MatchState { phase: 1, .. })), "{round:?}");
     let pickups =
@@ -687,8 +687,8 @@ fn admin_starts_a_new_round_on_another_map() {
     let flash = post("map=duel&weapon=rifle&weapon=rocket&spawn=random");
     assert!(flash.contains("Players spawn with a random weapon."), "{flash}");
     let live = http(web, "GET", "/live", false).1;
-    assert!(live.contains("<dt>Random spawn weapons</dt><dd><span class=\"badge on\">On</span></dd>"), "{live}");
-    assert_eq!(live.matches("random pick").count(), 2, "{live}");
+    assert!(live.contains("<dt>Primary weapon</dt><dd><span class=\"badge on\">Random</span></dd>"), "{live}");
+    assert_eq!(live.matches("random primary").count(), 2, "{live}");
     assert!(post("map=duel&weapon=pistol").contains("Players spawn with a random weapon."));
     let page = http(web, "GET", "/round", false).1;
     assert!(page.contains(r#"name="spawn" value="random" checked"#), "{page}");
@@ -699,7 +699,7 @@ fn admin_starts_a_new_round_on_another_map() {
     b.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::MapData { name, .. } if name == "duel")));
 
     // The form lists every mode, and switching puts the two on opposite teams.
-    assert!(page.contains(r#"name="mode" value="deathmatch" checked"#), "{page}");
+    assert!(page.contains(r#"name="mode" value="free-for-all" checked"#), "{page}");
     assert!(post("map=duel&weapon=rifle&mode=capture").contains("Pick a mode."));
     let flash = post("map=duel&weapon=rifle&mode=team-deathmatch");
     assert!(flash.contains("The mode is now team-deathmatch."), "{flash}");
@@ -831,7 +831,7 @@ fn weapon_rules_pickups_and_swaps() {
     use Weapon::*;
     // The lone player spawns at (12, 0, 0), a metre from the rifle.
     let map = format!("{OPEN_MAP}weapon 12 0 1 rifle\nweapon 0 0 0 sniper\nweapon 0 0 5\n");
-    let rules = WeaponRules { available: vec![Rifle, Pistol], spawn_weapon: SpawnWeapon::Fixed(Pistol) };
+    let rules = WeaponRules { available: vec![Rifle, Pistol], spawn_weapon: SpawnWeapon::Fixed(Pistol), secondary: SpawnWeapon::Nothing };
     let (addr, _) = start_with_rules(&map, 20, None, false, rules);
     let mut c = Client::connect(addr);
     let id = c.hello("ada");

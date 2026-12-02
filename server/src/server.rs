@@ -628,6 +628,9 @@ impl Server {
             SpawnWeapon::Nothing => message.push_str(" Players spawn empty-handed."),
             SpawnWeapon::Fixed(w) => message.push_str(&format!(" Players spawn with the {}.", w.name())),
         }
+        if let SpawnWeapon::Fixed(w) = self.game.weapons().secondary {
+            message.push_str(&format!(" Their secondary is the {}.", w.name()));
+        }
         self.map_data = map_data(&self.game);
         let msg = self.map_data.clone();
         for peer in self.joined_peers().collect::<Vec<_>>() {
@@ -722,6 +725,7 @@ impl Server {
             mode: self.game.mode_name().into(),
             weapons: self.game.weapons().available.clone(),
             spawn_weapon: self.game.weapons().spawn_weapon,
+            secondary: self.game.weapons().secondary,
             intermission: match self.game.phase() {
                 Phase::Playing => None,
                 Phase::Intermission { winner } => Some(winner.and_then(winner_name)),

@@ -48,8 +48,10 @@ pub struct Status {
     pub mode: String,
     /// The weapons in play.
     pub weapons: Vec<Weapon>,
-    /// What players hold at every spawn this round.
+    /// What players hold at every spawn this round, in the first slot and
+    /// the second.
     pub spawn_weapon: SpawnWeapon,
+    pub secondary: SpawnWeapon,
     /// The winner's name during intermission, or None for a draw.
     pub intermission: Option<Option<String>>,
     pub secs_left: u32,
@@ -212,11 +214,12 @@ fn live_html(s: &AppState) -> String {
         Some(None) => "Intermission, draw".to_string(),
     };
     let limit = if st.score_limit > 0 { format!("First to {}", st.score_limit) } else { "None".into() };
-    let random = match st.spawn_weapon {
-        SpawnWeapon::Random => r#"<span class="badge on">On</span>"#.to_string(),
-        SpawnWeapon::Fixed(w) => format!(r#"<span class="badge">Off</span> spawns with {}"#, w.name()),
-        SpawnWeapon::Nothing => r#"<span class="badge">Off</span> spawns empty-handed"#.into(),
+    let spawn = |w| match w {
+        SpawnWeapon::Random => r#"<span class="badge on">Random</span>"#,
+        SpawnWeapon::Fixed(w) => w.name(),
+        SpawnWeapon::Nothing => "None",
     };
+    let (primary, secondary) = (spawn(st.spawn_weapon), spawn(st.secondary));
     let bots = st.players.iter().filter(|p| p.bot_skill.is_some()).count();
     let people = st.players.len() - bots;
     let lobby = match st.settings.lobby {
@@ -238,7 +241,8 @@ fn live_html(s: &AppState) -> String {
 <div><dt>Time left</dt><dd>{}</dd></div>
 <div><dt>Score limit</dt><dd>{limit}</dd></div>
 {teams}
-<div><dt>Random spawn weapons</dt><dd>{random}</dd></div>
+<div><dt>Primary weapon</dt><dd>{primary}</dd></div>
+<div><dt>Secondary weapon</dt><dd>{secondary}</dd></div>
 <div><dt>Players</dt><dd>{people} + {bots} {}</dd></div>
 <div><dt>Bots</dt><dd>{lobby}</dd></div>
 <div><dt>Uptime</dt><dd>{}</dd></div>
@@ -318,9 +322,11 @@ fn weapons_table(st: &Status) -> String {
         let on = st.weapons.contains(&w);
         let (row, state) =
             if on { ("", r#"<span class="badge on">In play</span>"#) } else { (r#" class="off""#, r#"<span class="badge">Off</span>"#) };
-        let spawn = match st.spawn_weapon {
-            SpawnWeapon::Random if on => "random pick",
-            SpawnWeapon::Fixed(f) if f == w => "always",
+        let spawn = match (st.spawn_weapon, st.secondary) {
+            (SpawnWeapon::Fixed(f), _) if f == w => "primary",
+            (_, SpawnWeapon::Fixed(f)) if f == w => "secondary",
+            (SpawnWeapon::Random, _) if on => "random primary",
+            (_, SpawnWeapon::Random) if on => "random secondary",
             _ => "-",
         };
         let climb = if ws.spray > 0.0 { format!("{:.2}°", ws.spray.to_degrees()) } else { "-".into() };

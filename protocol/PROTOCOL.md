@@ -645,15 +645,19 @@ move and aren't rewound. Rockets aren't rewound either (see Rockets).
 ## Rounds
 
 The server runs one game mode at a time (`server/src/mode.rs`, `trait
-GameMode`), set with `--mode` (default `deathmatch`). The mode scores kills,
+GameMode`), set with `--mode` (default `free-for-all`). The mode scores kills,
 decides when a round ends, and says whether players play in teams. Every
 mode has the same limits and weapons: which weapons are in the game and
-which one players spawn with. The server sets them with `--weapons` (default
-`pistol,rifle,sniper,rocket`) and `--spawn-weapon` (default the first of
-`--weapons`; `none`, or `random` for a random one of them at each spawn).
+which ones players spawn with, a primary in the first slot (in hand) and a
+secondary in the second. Each mode has its own pair: `free-for-all` a random
+primary and a pistol, `team-deathmatch` a rifle and a pistol. A weapon not in
+the game is left out. The server sets them with `--weapons` (default
+`pistol,rifle,sniper,rocket`) and `--spawn-weapon`, which replaces the primary
+(`none`, or `random` for a random one of them at each spawn).
 `MapData.mode` names the mode. The modes:
 
-- `deathmatch`: free-for-all. Each kill scores 1. The round ends when a
+- `free-for-all`: everyone for themselves. Each kill scores 1. The round
+  ends when a
   player reaches the score limit (`--score-limit`, default 20, 0 for none),
   or at the time limit (`--time-limit`, default 600 s) with the leader
   winning, or a draw on a tie.

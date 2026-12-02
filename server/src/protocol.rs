@@ -1119,7 +1119,7 @@ mod tests {
             },
             ServerMsg::RocketExploded { rocket: 65535, pos: [1.0, 7.6, -10.0], hit: true },
             ServerMsg::BarrelExploded { barrel: 63, pos: [4.0, 0.5, -2.0] },
-            ServerMsg::MapData { name: "arena".into(), mode: "deathmatch".into(), hash: 7, source: "x\n".repeat(40_000) },
+            ServerMsg::MapData { name: "arena".into(), mode: "free-for-all".into(), hash: 7, source: "x\n".repeat(40_000) },
             ServerMsg::Spawned { player_id: 3, pos: [1.0, 0.0, 2.0], yaw: 1.5 },
             ServerMsg::Scoreboard {
                 rows: vec![

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{Nav, Offline};
 use crate::game::Game;
 use crate::map::{Map, Vec3};
-use crate::mode::{Deathmatch, Rules};
+use crate::mode::{FreeForAll, Rules};
 use crate::protocol::{ServerMsg, Weapon, MAX_HEALTH, TICK_RATE};
 use crate::sim::WeaponRules;
 
@@ -23,7 +23,7 @@ struct Played {
     stances: Vec<[u32; 2]>,
 }
 
-/// Bots of the given skills play `secs` of deathmatch on `map`.
+/// Bots of the given skills play `secs` of free-for-all on `map`.
 fn play(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32) -> Played {
     play_after(map, rules, skills, secs, |_| {})
 }
@@ -31,7 +31,7 @@ fn play(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32) -> Played {
 /// As `play`, with `setup` run on the game once the bots are in.
 fn play_after(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32, setup: impl FnOnce(&mut Game)) -> Played {
     let nav = Arc::new(Nav::build(&map));
-    let mode = Deathmatch(Rules { score_limit: 0, time_limit_ticks: u32::MAX / 2, weapons: rules });
+    let mode = FreeForAll(Rules { score_limit: 0, time_limit_ticks: u32::MAX / 2, weapons: rules });
     let bots: Vec<_> = skills.iter().enumerate().map(|(i, &skill)| (format!("b{i} (bot)"), skill)).collect();
     let mut offline = Offline::new(Game::new(map, Box::new(mode), 300), nav, &bots, 1000);
     setup(&mut offline.game);

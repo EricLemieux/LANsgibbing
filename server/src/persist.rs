@@ -69,6 +69,9 @@ const MIGRATIONS: &[&str] = &["
 ", "
     ALTER TABLE matches ADD COLUMN winning_team INTEGER;
     ALTER TABLE match_players ADD COLUMN team INTEGER;
+", "
+    UPDATE ratings SET mode = 'free-for-all' WHERE mode = 'deathmatch';
+    UPDATE matches SET mode = 'free-for-all' WHERE mode = 'deathmatch';
 "];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -329,7 +332,7 @@ pub(crate) mod tests {
     fn round(winner: &str, players: &[(&str, i16)]) -> RoundRecord {
         RoundRecord {
             map: "arena".into(),
-            mode: "deathmatch".into(),
+            mode: "free-for-all".into(),
             started_at: 100,
             ended_at: 200,
             winner: Some(winner.into()),
@@ -354,7 +357,7 @@ pub(crate) mod tests {
     fn new_player_starts_at_initial_rating() {
         let db = TempDb::new("join");
         let p = Persist::open(&db.0).unwrap();
-        p.send(Job::Join { slot: 3, name: "ada".into(), mode: "deathmatch".into(), colour: None });
+        p.send(Job::Join { slot: 3, name: "ada".into(), mode: "free-for-all".into(), colour: None });
         assert_eq!(wait(&p), Reply::Joined { slot: 3, name: "ada".into(), rating: INITIAL_RATING, colour: None });
     }
 
@@ -368,7 +371,7 @@ pub(crate) mod tests {
         }
         // Names match case-insensitively, and the data is still there after reopening.
         let p = Persist::open(&db.0).unwrap();
-        p.send(Job::Join { slot: 0, name: "ADA".into(), mode: "deathmatch".into(), colour: None });
+        p.send(Job::Join { slot: 0, name: "ADA".into(), mode: "free-for-all".into(), colour: None });
         assert_eq!(wait(&p), Reply::Joined { slot: 0, name: "ADA".into(), rating: 1016.0, colour: None });
 
         let conn = Connection::open(&db.0).unwrap();
@@ -444,7 +447,7 @@ pub(crate) mod tests {
     fn colour_is_saved_and_returned_when_not_chosen() {
         let db = TempDb::new("colour");
         let p = Persist::open(&db.0).unwrap();
-        let join = |colour| Job::Join { slot: 1, name: "ada".into(), mode: "deathmatch".into(), colour };
+        let join = |colour| Job::Join { slot: 1, name: "ada".into(), mode: "free-for-all".into(), colour };
         p.send(join(Some(0x123456)));
         assert!(matches!(wait(&p), Reply::Joined { colour: Some(0x123456), .. }));
         p.send(join(None));

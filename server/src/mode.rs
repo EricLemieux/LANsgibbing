@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 use crate::protocol::TEAMS;
-use crate::sim::WeaponRules;
+use crate::protocol::Weapon;
+use crate::sim::{SpawnWeapon, WeaponRules};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScoreRow {
@@ -48,7 +49,7 @@ pub struct Rules {
 
 /// Every mode by name, with a line about it for the web admin.
 pub const MODES: [(&str, &str); 2] = [
-    ("deathmatch", "Free-for-all. Each kill scores 1, and the first to the score limit wins."),
+    ("free-for-all", "Everyone for themselves, spawning with a random weapon. Each kill scores 1, and the first to the score limit wins."),
     (
         "team-deathmatch",
         "Red against blue. Each kill scores 1 for the killer's team, and the first team to the score limit wins. \
@@ -59,10 +60,21 @@ pub const MODES: [(&str, &str); 2] = [
 /// The mode called `name`, playing by `rules`.
 pub fn new(name: &str, rules: Rules) -> Option<Box<dyn GameMode>> {
     Some(match name {
-        "deathmatch" => Box::new(Deathmatch(rules)),
+        "free-for-all" => Box::new(FreeForAll(rules)),
         "team-deathmatch" => Box::new(TeamDeathmatch(rules)),
         _ => return None,
     })
+}
+
+/// What players in the mode called `name` spawn holding, primary and
+/// secondary, unless `--spawn-weapon` or the admin's new-round form picks
+/// another primary. A `Fixed` weapon that isn't in play is left out.
+pub fn loadout(name: &str) -> [SpawnWeapon; 2] {
+    match name {
+        "free-for-all" => [SpawnWeapon::Random, SpawnWeapon::Fixed(Weapon::Pistol)],
+        "team-deathmatch" => [SpawnWeapon::Fixed(Weapon::Rifle), SpawnWeapon::Fixed(Weapon::Pistol)],
+        _ => [SpawnWeapon::Nothing; 2],
+    }
 }
 
 pub trait GameMode: Send {
@@ -82,14 +94,15 @@ pub trait GameMode: Send {
     fn round_end(&self, scores: &Scores, teams: &[i16], elapsed_ticks: u32) -> Option<RoundEnd>;
 }
 
-/// Free-for-all: a kill scores 1. The round ends when someone reaches the
+/// Free-for-all: a kill scores 1, and players spawn with a random weapon
+/// unless `--spawn-weapon` says otherwise. The round ends when someone reaches the
 /// score limit, or at the time limit with the leader winning (a tie is a
 /// draw).
-pub struct Deathmatch(pub Rules);
+pub struct FreeForAll(pub Rules);
 
-impl GameMode for Deathmatch {
+impl GameMode for FreeForAll {
     fn name(&self) -> &'static str {
-        "deathmatch"
+        "free-for-all"
     }
 
     fn rules(&self) -> &Rules {
@@ -190,8 +203,8 @@ mod tests {
         Rules { score_limit: 3, time_limit_ticks: 100, weapons: WeaponRules::default() }
     }
 
-    fn dm() -> Deathmatch {
-        Deathmatch(rules())
+    fn ffa() -> FreeForAll {
+        FreeForAll(rules())
     }
 
     fn winner(id: u8) -> Option<RoundEnd> {
@@ -200,7 +213,7 @@ mod tests {
 
     #[test]
     fn kill_scores_one() {
-        let mut dm = dm();
+        let mut dm = ffa();
         let mut s = scores(&[(0, 0), (1, 0)]);
         dm.on_kill(&mut s, &mut [], 0, 1);
         assert_eq!(s[&0].score, 1);
@@ -209,15 +222,15 @@ mod tests {
 
     #[test]
     fn score_limit_ends_round() {
-        assert_eq!(dm().round_end(&scores(&[(0, 2), (1, 1)]), &[], 10), None);
-        assert_eq!(dm().round_end(&scores(&[(0, 2), (1, 3)]), &[], 10), winner(1));
+        assert_eq!(ffa().round_end(&scores(&[(0, 2), (1, 1)]), &[], 10), None);
+        assert_eq!(ffa().round_end(&scores(&[(0, 2), (1, 3)]), &[], 10), winner(1));
     }
 
     #[test]
     fn time_limit_picks_leader_or_draw() {
-        assert_eq!(dm().round_end(&scores(&[(0, 2), (1, 1)]), &[], 100), winner(0));
-        assert_eq!(dm().round_end(&scores(&[(0, 1), (1, 1)]), &[], 100), Some(RoundEnd::Draw));
-        assert_eq!(dm().round_end(&Scores::new(), &[], 100), Some(RoundEnd::Draw));
+        assert_eq!(ffa().round_end(&scores(&[(0, 2), (1, 1)]), &[], 100), winner(0));
+        assert_eq!(ffa().round_end(&scores(&[(0, 1), (1, 1)]), &[], 100), Some(RoundEnd::Draw));
+        assert_eq!(ffa().round_end(&Scores::new(), &[], 100), Some(RoundEnd::Draw));
     }
 
     #[test]

@@ -29,7 +29,7 @@ usage: lansgibbing-ladder [options]
   --out DIR            where the CSV files go (default dist/bot-ladder)
   -V, --version        print the version
 
-Rounds of deathmatch between bots, played in memory as fast as the CPU
+Rounds of free-for-all between bots, played in memory as fast as the CPU
 allows, each rated by Elo as the server rates people. The bot for skill N is
 the player \"skill N (bot)\". After the rounds, DIR gets rounds.csv (each
 player's score, shots, hits, headshots and rating in every round), elo.csv

@@ -15,7 +15,7 @@ use rusqlite::Connection;
 use super::{Nav, Offline};
 use crate::game::{Game, Phase};
 use crate::map::Map;
-use crate::mode::{Deathmatch, Rules, Side};
+use crate::mode::{FreeForAll, Rules, Side};
 use crate::persist::{unix_now, RoundPlayer, RoundRecord};
 use crate::protocol::TICK_RATE;
 use crate::rating::INITIAL_RATING;
@@ -32,7 +32,7 @@ pub fn skill_of(name: &str) -> Option<u8> {
 }
 
 /// One bot per skill in `skills` (no repeats, since each is one player in
-/// the database) plays a round of deathmatch on `map` until someone reaches
+/// the database) plays a round of free-for-all on `map` until someone reaches
 /// `score_limit` or the time runs out. A round's `ended_at` is when it
 /// finished and its `started_at` that minus the time played in the game, so
 /// their difference is the round's length.
@@ -44,7 +44,7 @@ pub fn play(
     time_limit_ticks: u32,
     seed: u64,
 ) -> RoundRecord {
-    let mode = Deathmatch(Rules { score_limit, time_limit_ticks, weapons: WeaponRules::default() });
+    let mode = FreeForAll(Rules { score_limit, time_limit_ticks, weapons: WeaponRules::default() });
     let bots: Vec<_> = skills.iter().map(|&s| (bot_name(s), s)).collect();
     let mut offline = Offline::new(Game::new(map.clone(), Box::new(mode), 0), nav, &bots, seed);
     let winner = loop {
@@ -113,12 +113,12 @@ fn ratio(a: i64, b: i64) -> f64 {
     if b == 0 { 0.0 } else { a as f64 / b as f64 }
 }
 
-/// Everyone with a deathmatch rating, by skill and then name, people (no
+/// Everyone with a free-for-all rating, by skill and then name, people (no
 /// skill) last.
 pub fn standings(conn: &Connection) -> rusqlite::Result<Vec<Standing>> {
     let mut stmt = conn.prepare(
         "SELECT p.name, r.rating, r.rounds, r.wins, r.kills, r.deaths, r.shots, r.hits, r.headshots
-         FROM ratings r JOIN players p ON p.id = r.player_id WHERE r.mode = 'deathmatch'",
+         FROM ratings r JOIN players p ON p.id = r.player_id WHERE r.mode = 'free-for-all'",
     )?;
     let mut rows = stmt
         .query_map([], |r| {
@@ -141,7 +141,7 @@ pub fn standings(conn: &Connection) -> rusqlite::Result<Vec<Standing>> {
     Ok(rows)
 }
 
-/// Writes three CSV files to `dir`, from every deathmatch round in the
+/// Writes three CSV files to `dir`, from every free-for-all round in the
 /// database, in the order they were saved:
 /// - `rounds.csv`: a row per player per round, with their score, shots and
 ///   rating before and after.
@@ -158,7 +158,7 @@ pub fn export(conn: &Connection, dir: &Path) -> Result<(), Box<dyn Error>> {
                 mp.deaths, mp.shots, mp.hits, mp.headshots, mp.rating_before, mp.rating_after,
                 (SELECT count(*) FROM match_players o WHERE o.match_id = m.id)
          FROM match_players mp JOIN matches m ON m.id = mp.match_id JOIN players p ON p.id = mp.player_id
-         WHERE m.mode = 'deathmatch'
+         WHERE m.mode = 'free-for-all'
          ORDER BY m.id, mp.score DESC, p.name",
     )?;
     let mut rounds = String::from(concat!(

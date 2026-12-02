@@ -16,8 +16,9 @@ usage: lansgibbing-server [options]
   --map PATH           map file (default maps/arena.map)
   --maps DIR           folder of .map files the web admin can switch to
                        (default maps)
-  --mode NAME          game mode: deathmatch (free-for-all) or
-                       team-deathmatch (red against blue) (default deathmatch)
+  --mode NAME          game mode: free-for-all (random spawn weapons) or
+                       team-deathmatch (red against blue) (default
+                       free-for-all)
   --score-limit N      kills to win a round, a team's in team modes, 0 for
                        none (default 20)
   --time-limit SECS    round length (default 600)
@@ -27,7 +28,9 @@ usage: lansgibbing-server [options]
                        from these; spawners for other weapons stay empty
   --spawn-weapon NAME  what players spawn holding: one of --weapons, none, or
                        random for a random one of --weapons each spawn
-                       (default the first of --weapons)
+                       (default the mode's: random in
+                       free-for-all, rifle in team-deathmatch). Each mode
+                       also gives a pistol as a secondary weapon
   --db PATH            SQLite file for players, ratings and results
                        (default data/lansgibbing.db; created if missing)
   --no-db              run without a database: no ratings, nothing saved
@@ -53,7 +56,7 @@ fn main() {
     let mut bind = "0.0.0.0:7777".to_string();
     let mut map_path = "maps/arena.map".to_string();
     let mut maps_dir = "maps".to_string();
-    let mut mode_name = "deathmatch".to_string();
+    let mut mode_name = "free-for-all".to_string();
     let mut score_limit: i16 = 20;
     let mut time_limit: u32 = 600;
     let mut intermission: u32 = 10;
@@ -112,7 +115,15 @@ fn main() {
         map.health_packs.len(),
         map.barrels.len()
     );
-    let spawn_weapon = spawn_weapon.unwrap_or(SpawnWeapon::Fixed(weapons[0]));
+    let [default_spawn, secondary] = mode::loadout(&mode_name);
+    let spawn_weapon = spawn_weapon.unwrap_or(match default_spawn {
+        SpawnWeapon::Fixed(w) if !weapons.contains(&w) => SpawnWeapon::Fixed(weapons[0]),
+        w => w,
+    });
+    let secondary = match secondary {
+        SpawnWeapon::Fixed(w) if !weapons.contains(&w) => SpawnWeapon::Nothing,
+        w => w,
+    };
     let holding = match spawn_weapon {
         SpawnWeapon::Fixed(w) if !weapons.contains(&w) => {
             fail(&format!("--spawn-weapon {} isn't one of --weapons", w.name()))
@@ -121,6 +132,11 @@ fn main() {
         SpawnWeapon::Nothing => "none",
         SpawnWeapon::Random => "a random one",
     };
+    let holding = match secondary {
+        SpawnWeapon::Fixed(w) if w.name() != holding => format!("{holding} and {}", w.name()),
+        SpawnWeapon::Random => format!("{holding} and a random one"),
+        _ => holding.to_string(),
+    };
     eprintln!("weapons: {}; players spawn with {holding}", names(&weapons));
     let empty = map.weapons.iter().filter(|s| s.weapon.is_some_and(|w| !weapons.contains(&w))).count();
     if empty > 0 {
@@ -128,7 +144,7 @@ fn main() {
             Weapon::ALL.into_iter().filter(|&w| !weapons.contains(&w) && map.weapons.iter().any(|s| s.weapon == Some(w))).collect();
         eprintln!("warning: {empty} weapon spawners stay empty: {} not in --weapons", names(&unused));
     }
-    let weapons = WeaponRules { available: weapons, spawn_weapon };
+    let weapons = WeaponRules { available: weapons, spawn_weapon, secondary };
     let rules = Rules { score_limit, time_limit_ticks: time_limit * TICK_RATE as u32, weapons };
     let mode = mode::new(&mode_name, rules).unwrap_or_else(|| fail(&format!("unknown mode {mode_name}")));
     eprintln!("mode: {}", mode.name());
