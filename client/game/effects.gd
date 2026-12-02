@@ -14,24 +14,37 @@ const ROCKET_BLAST_SIZE := 0.6
 const VEHICLE_BLAST_SIZE := 1.6
 
 
-## A line from `from` to `to` that fades out over `seconds`.
-func tracer(from: Vector3, to: Vector3, color: Color, seconds: float) -> void:
+## A bright streak `length` long that flies from `from` to `to` at `speed`
+## (m/s), so it's clear which way the shot went. It grows out of `from` and
+## shrinks into `to` rather than poking past either end.
+func tracer(from: Vector3, to: Vector3, color: Color, speed: float, length: float) -> void:
+	var dist := from.distance_to(to)
+	if dist < 0.01:
+		return
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.albedo_color = color
-	var im := ImmediateMesh.new()
-	im.surface_begin(Mesh.PRIMITIVE_LINES, mat)
-	im.surface_add_vertex(from)
-	im.surface_add_vertex(to)
-	im.surface_end()
-	var line := MeshInstance3D.new()
-	line.mesh = im
-	line.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(line)
+	var box := BoxMesh.new()
+	box.size = Vector3(0.03, 0.03, 1.0)
+	box.material = mat
+	var streak := MeshInstance3D.new()
+	streak.mesh = box
+	streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var node := Node3D.new()
+	add_child(node)
+	node.look_at_from_position(from, to, Vector3.UP if absf((to - from).normalized().y) < 0.99 else Vector3.RIGHT)
+	node.add_child(streak)
+	streak.visible = false
+	# `head` is how far along the path the front of the streak is; -Z is forward.
+	var place := func(head: float) -> void:
+		var front := minf(head, dist)
+		var back := clampf(head - length, 0.0, dist)
+		streak.visible = front - back > 0.001
+		streak.scale = Vector3(1, 1, maxf(front - back, 0.001))
+		streak.position = Vector3(0, 0, -(front + back) * 0.5)
 	var tween := create_tween()
-	tween.tween_property(mat, "albedo_color:a", 0.0, seconds)
-	tween.tween_callback(line.queue_free)
+	tween.tween_method(place, 0.0, dist + length, (dist + length) / speed)
+	tween.tween_callback(node.queue_free)
 
 
 ## A fireball, smoke and flying bits, lit by a flash. `size` 1 is a

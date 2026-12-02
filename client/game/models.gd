@@ -4,13 +4,13 @@ extends RefCounted
 ## returns new nodes for the caller to place; nothing here keeps state.
 
 const P := preload("res://net/protocol.gd")
-## How each weapon looks apart from its model: its tracer's colour and how
-## long that lasts, and how hard it kicks, from 0 to 1 (see camera_rig.gd's
+## How each weapon looks apart from its model: its tracer's colour, speed
+## (m/s) and length (m), and how hard it kicks, from 0 to 1 (see camera_rig.gd's
 ## RECOIL_KICK). Rockets draw themselves instead of a tracer.
 const WEAPON_LOOKS := {
-	P.WEAPON_PISTOL: {"tracer": Color(1.0, 0.85, 0.4), "tracer_seconds": 0.12, "recoil": 0.6},
-	P.WEAPON_RIFLE: {"tracer": Color(1.0, 0.6, 0.25), "tracer_seconds": 0.12, "recoil": 0.4},
-	P.WEAPON_SNIPER: {"tracer": Color(0.55, 0.9, 1.0), "tracer_seconds": 0.5, "recoil": 1.0},
+	P.WEAPON_PISTOL: {"tracer": Color(1.0, 0.85, 0.4), "tracer_speed": 180.0, "tracer_length": 1.5, "recoil": 0.6},
+	P.WEAPON_RIFLE: {"tracer": Color(1.0, 0.6, 0.25), "tracer_speed": 220.0, "tracer_length": 2.0, "recoil": 0.4},
+	P.WEAPON_SNIPER: {"tracer": Color(0.55, 0.9, 1.0), "tracer_speed": 350.0, "tracer_length": 4.0, "recoil": 1.0},
 	P.WEAPON_ROCKET: {"recoil": 0.9},
 }
 ## Each weapon's model is models/NAME.glb (NAME from P.WEAPONS), exported from

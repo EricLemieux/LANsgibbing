@@ -464,7 +464,7 @@ func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, _head
     if shooter == Net.player_id and _prediction.state.vehicle < 0:
         return
     var look: Dictionary = Models.WEAPON_LOOKS[weapon]
-    _effects.tracer(origin, end, look.tracer, look.tracer_seconds)
+    _effects.tracer(origin, end, look.tracer, look.tracer_speed, look.tracer_length)
 
 
 func _on_rocket_fired(_rocket: int, shooter: int, tick: int, _origin: Vector3, _dir: Vector3, _speed: float) -> void:
@@ -529,7 +529,7 @@ func _local_tracer(weapon: int) -> void:
     var aim := Basis.from_euler(Vector3(_pitch, _yaw, 0.0))
     var look: Dictionary = Models.WEAPON_LOOKS[weapon]
     # From the end of the gun in hand, so it isn't a dot.
-    _effects.tracer(eye + aim * _camera.muzzle(weapon), eye + dir * dist, look.tracer.lightened(0.3), look.tracer_seconds)
+    _effects.tracer(eye + aim * _camera.muzzle(weapon), eye + dir * dist, look.tracer.lightened(0.3), look.tracer_speed, look.tracer_length)
 
 
 ## What an interact press would do, the way the server decides
