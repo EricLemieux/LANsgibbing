@@ -1,18 +1,20 @@
-//! Rounds and scoring on top of the World. Owns the World and the active
-//! GameMode.
+//! Rounds, scoring and teams on top of the World. Owns the World and the
+//! active GameMode.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::map::Map;
-use crate::mode::{GameMode, RoundEnd, ScoreRow, Scores};
+use crate::mode::{self, GameMode, RoundEnd, ScoreRow, Scores, Side};
 use crate::protocol::{Input, Weapon};
+use crate::rating::INITIAL_RATING;
 use crate::sim::{GameEvent, SpawnWeapon, WeaponRules, World};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Playing,
     /// Between rounds. Players can move and shoot, but shots do no damage.
-    Intermission { winner: Option<u8> },
+    Intermission { winner: Option<Side> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -24,12 +26,18 @@ pub enum MatchEvent {
     Phase,
     /// A round just ended. Rows are everyone present at the end, with their
     /// final scores, by player ID.
-    RoundOver { winner: Option<u8>, rows: Vec<(u8, String, ScoreRow)> },
+    RoundOver { winner: Option<Side>, rows: Vec<(u8, String, ScoreRow)> },
 }
 
 pub struct Game {
     pub world: World,
+    /// Rows for every player, their team included.
     pub scores: Scores,
+    /// Each team's score, by team ID; empty outside team modes.
+    team_scores: Vec<i16>,
+    /// How good each player is, as a rating, for picking even teams.
+    /// Players without one count as `INITIAL_RATING`.
+    strengths: HashMap<u8, f64>,
     mode: Box<dyn GameMode>,
     phase: Phase,
     phase_started: u32,
@@ -43,9 +51,11 @@ pub struct Game {
 impl Game {
     pub fn new(map: Arc<Map>, mode: Box<dyn GameMode>, intermission_ticks: u32) -> Self {
         Self {
-            world: World::new(map, mode.weapons().clone()),
+            world: World::new(map, mode.rules().weapons.clone()),
             scores: Scores::new(),
-            spawn_weapon: mode.weapons().spawn_weapon,
+            team_scores: vec![0; mode.teams()],
+            strengths: HashMap::new(),
+            spawn_weapon: mode.rules().weapons.spawn_weapon,
             mode,
             phase: Phase::Playing,
             phase_started: 0,
@@ -59,15 +69,26 @@ impl Game {
     }
 
     pub fn weapons(&self) -> &WeaponRules {
-        self.mode.weapons()
+        &self.mode.rules().weapons
     }
 
     pub fn score_limit(&self) -> i16 {
-        self.mode.score_limit()
+        self.mode.rules().score_limit
     }
 
     pub fn time_limit_ticks(&self) -> u32 {
-        self.mode.time_limit_ticks()
+        self.mode.rules().time_limit_ticks
+    }
+
+    /// Each team's score, by team ID; empty outside team modes.
+    pub fn team_scores(&self) -> &[i16] {
+        &self.team_scores
+    }
+
+    /// Records how good a player is, as a rating, for the next time teams
+    /// are picked.
+    pub fn set_strength(&mut self, id: u8, rating: f64) {
+        self.strengths.insert(id, rating);
     }
 
     pub fn intermission_ticks(&self) -> u32 {
@@ -78,10 +99,11 @@ impl Game {
     /// included. Returns true if the round is already past them, in which
     /// case it ends, scored, on the next step.
     pub fn set_limits(&mut self, score_limit: i16, time_limit_ticks: u32, intermission_ticks: u32) -> bool {
-        self.mode.set_limits(score_limit, time_limit_ticks);
+        let rules = self.mode.rules_mut();
+        (rules.score_limit, rules.time_limit_ticks) = (score_limit, time_limit_ticks);
         self.intermission_ticks = intermission_ticks;
         let elapsed = self.world.tick.wrapping_sub(self.phase_started);
-        self.phase == Phase::Playing && self.mode.round_end(&self.scores, elapsed).is_some()
+        self.phase == Phase::Playing && self.mode.round_end(&self.scores, &self.team_scores, elapsed).is_some()
     }
 
     pub fn phase(&self) -> Phase {
@@ -91,15 +113,21 @@ impl Game {
     /// Server tick when the current round or intermission ends.
     pub fn phase_ends_at(&self) -> u32 {
         let length = match self.phase {
-            Phase::Playing => self.mode.time_limit_ticks(),
+            Phase::Playing => self.mode.rules().time_limit_ticks,
             Phase::Intermission { .. } => self.intermission_ticks,
         };
         self.phase_started.wrapping_add(length)
     }
 
+    /// Adds a player, in a team mode to the team with the fewest players
+    /// (or of those, the one behind).
     pub fn add_player(&mut self, id: u8, name: String) {
-        self.world.add_player(id, name);
-        self.scores.insert(id, ScoreRow::default());
+        let team = (0..self.team_scores.len() as u8).min_by_key(|&t| {
+            let size = self.scores.values().filter(|r| r.team == Some(t)).count();
+            (size, self.team_scores[t as usize])
+        });
+        self.world.add_player_on(id, name, team);
+        self.scores.insert(id, ScoreRow { team, ..ScoreRow::default() });
         self.forward_world_events();
         self.events.push(MatchEvent::Scores);
     }
@@ -107,6 +135,7 @@ impl Game {
     pub fn remove_player(&mut self, id: u8) {
         self.world.remove_player(id);
         self.scores.remove(&id);
+        self.strengths.remove(&id);
         self.events.push(MatchEvent::Scores);
     }
 
@@ -125,7 +154,7 @@ impl Game {
         let elapsed = self.world.tick.wrapping_sub(self.phase_started);
         match self.phase {
             Phase::Playing => {
-                if let Some(end) = self.mode.round_end(&self.scores, elapsed) {
+                if let Some(end) = self.mode.round_end(&self.scores, &self.team_scores, elapsed) {
                     self.finish_round(end);
                 }
             }
@@ -141,8 +170,12 @@ impl Game {
     /// round in progress ends there and isn't scored. `spawn`, if set,
     /// replaces the startup spawn weapon for this round and later ones.
     /// Players spawn with that weapon if it's one of `weapons`, or else the
-    /// first of them.
-    pub fn new_round(&mut self, map: Arc<Map>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon>) {
+    /// first of them. `mode`, if it names one in `mode::MODES`, switches to
+    /// that mode with the same limits from this round on.
+    pub fn new_round(&mut self, map: Arc<Map>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon>, mode: Option<&str>) {
+        if let Some(mode) = mode.and_then(|name| mode::new(name, self.mode.rules().clone())) {
+            self.mode = mode;
+        }
         if let Some(spawn) = spawn {
             self.spawn_weapon = spawn;
         }
@@ -153,15 +186,17 @@ impl Game {
             w => w,
         };
         let rules = WeaponRules { available: weapons, spawn_weapon };
-        self.mode.set_weapons(rules.clone());
+        self.mode.rules_mut().weapons = rules.clone();
         self.world.change_map(map, rules);
         self.start_round();
     }
 
-    /// Scores back to zero, everyone respawned, every spawner filled and
-    /// every vehicle back at its spawner.
+    /// Scores back to zero, teams picked again, everyone respawned, every
+    /// spawner filled and every vehicle back at its spawner.
     fn start_round(&mut self) {
         self.scores.values_mut().for_each(|row| *row = ScoreRow::default());
+        self.team_scores = vec![0; self.mode.teams()];
+        self.pick_teams();
         self.events.push(MatchEvent::Scores);
         self.world.respawn_all();
         self.world.reset_pickups();
@@ -171,18 +206,46 @@ impl Game {
         self.set_phase(Phase::Playing);
     }
 
+    /// Splits everyone into the mode's teams, or none, as evenly as it can:
+    /// strongest first, each to the team with the fewest players, or of
+    /// those, the least strength so far. Ties go to the lower player ID and
+    /// team ID, so the same players and ratings always make the same teams.
+    fn pick_teams(&mut self) {
+        let mut players: Vec<(u8, f64)> = self
+            .scores
+            .keys()
+            .map(|&id| (id, self.strengths.get(&id).copied().unwrap_or(INITIAL_RATING)))
+            .collect();
+        players.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let teams = self.mode.teams();
+        let mut picked = vec![(0usize, 0.0f64); teams];
+        for (id, strength) in players {
+            let team = (0..teams).min_by(|&a, &b| {
+                let (a, b) = (picked[a], picked[b]);
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+            });
+            if let Some(t) = team {
+                picked[t].0 += 1;
+                picked[t].1 += strength;
+            }
+            let team = team.map(|t| t as u8);
+            self.scores.get_mut(&id).unwrap().team = team;
+            self.world.set_team(id, team);
+        }
+    }
+
     /// Ends the current round now, scored as if the time limit had run out.
     /// Does nothing during intermission.
     pub fn end_round(&mut self) {
         if self.phase == Phase::Playing {
-            let end = self.mode.round_end(&self.scores, u32::MAX).unwrap_or(RoundEnd::Draw);
+            let end = self.mode.round_end(&self.scores, &self.team_scores, u32::MAX).unwrap_or(RoundEnd::Draw);
             self.finish_round(end);
         }
     }
 
     fn finish_round(&mut self, end: RoundEnd) {
         let winner = match end {
-            RoundEnd::Winner(id) => Some(id),
+            RoundEnd::Winner(side) => Some(side),
             RoundEnd::Draw => None,
         };
         let rows = self
@@ -220,7 +283,7 @@ impl Game {
                 if killer != victim && let Some(row) = self.scores.get_mut(&killer) {
                     row.kills = row.kills.saturating_add(1);
                 }
-                self.mode.on_kill(&mut self.scores, killer, victim);
+                self.mode.on_kill(&mut self.scores, &mut self.team_scores, killer, victim);
                 self.events.push(MatchEvent::Scores);
             }
             self.events.push(MatchEvent::World(event));
@@ -231,7 +294,7 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mode::Deathmatch;
+    use crate::mode::{self, Deathmatch, Rules};
     use crate::protocol::{Input, Weapon, BTN_FIRE, BTN_INTERACT, MAX_HEALTH, RESPAWN_TICKS};
     use crate::sim::WeaponRules;
 
@@ -249,7 +312,7 @@ weapon 0 0 4 rifle
     /// Intermission outlasts RESPAWN_TICKS so tests can respawn inside it.
     fn game(score_limit: i16, time_limit_ticks: u32) -> Game {
         let map = Arc::new(Map::parse(DUEL_MAP).unwrap());
-        let mode = Deathmatch { score_limit, time_limit_ticks, weapons: WeaponRules::default() };
+        let mode = Deathmatch(Rules { score_limit, time_limit_ticks, weapons: WeaponRules::default() });
         let mut g = Game::new(map, Box::new(mode), RESPAWN_TICKS * 2);
         g.add_player(0, "a".into());
         g.add_player(1, "b".into());
@@ -282,26 +345,26 @@ weapon 0 0 4 rifle
         let mut g = game(2, 10_000);
         let mut seq = 0;
         kill(&mut g, &mut seq);
-        assert_eq!(g.scores[&0], ScoreRow { kills: 1, deaths: 0, score: 1, shots: 1, hits: 1, headshots: 1 });
+        assert_eq!(g.scores[&0], ScoreRow { team: None, kills: 1, deaths: 0, score: 1, shots: 1, hits: 1, headshots: 1 });
         assert_eq!(g.scores[&1], ScoreRow { kills: 0, deaths: 1, ..Default::default() });
         assert_eq!(g.phase(), Phase::Playing);
 
         wait_for_respawn(&mut g);
         kill(&mut g, &mut seq);
-        assert_eq!(g.phase(), Phase::Intermission { winner: Some(0) });
+        assert_eq!(g.phase(), Phase::Intermission { winner: Some(Side::Player(0)) });
         let events = g.drain_events();
         assert!(events.contains(&MatchEvent::Phase));
         assert!(events.contains(&MatchEvent::RoundOver {
-            winner: Some(0),
+            winner: Some(Side::Player(0)),
             rows: vec![
-                (0, "a".into(), ScoreRow { kills: 2, deaths: 0, score: 2, shots: 2, hits: 2, headshots: 2 }),
+                (0, "a".into(), ScoreRow { team: None, kills: 2, deaths: 0, score: 2, shots: 2, hits: 2, headshots: 2 }),
                 (1, "b".into(), ScoreRow { kills: 0, deaths: 2, ..Default::default() }),
             ],
         }));
 
         // No damage during intermission.
         wait_for_respawn(&mut g);
-        assert_eq!(g.phase(), Phase::Intermission { winner: Some(0) }, "intermission ended before the respawn");
+        assert_eq!(g.phase(), Phase::Intermission { winner: Some(Side::Player(0)) }, "intermission ended before the respawn");
         // Click until the pistol is done waiting after the last kill.
         let mut shot = false;
         for i in 0..=Weapon::Pistol.stats().fire_interval {
@@ -371,7 +434,7 @@ weapon 0 0 -3
         kill(&mut g, &mut seq);
         g.drain_events();
         let other = Arc::new(Map::parse(OTHER_MAP).unwrap());
-        g.new_round(other.clone(), vec![Weapon::Rifle, Weapon::Sniper], None);
+        g.new_round(other.clone(), vec![Weapon::Rifle, Weapon::Sniper], None, None);
 
         assert_eq!(g.world.map.name, "other");
         assert_eq!(g.phase(), Phase::Playing);
@@ -400,7 +463,7 @@ weapon 0 0 -3
         assert!(matches!(pickups[1], Some(Weapon::Rifle | Weapon::Sniper)), "{pickups:?}");
 
         // With the pistol back in play, players spawn with it again.
-        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None);
+        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None, None);
         assert_eq!(g.world.player(0).unwrap().weapons, [Some(Weapon::Pistol), None]);
         assert_eq!(g.world.pickups(), vec![Some(Weapon::Rifle)]);
         assert_eq!(g.weapons().available, Weapon::ALL);
@@ -411,9 +474,83 @@ weapon 0 0 -3
         let mut g = game(10, 10_000);
         g.end_round();
         assert!(!g.world.damage_enabled);
-        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None);
+        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None, None);
         assert_eq!(g.phase(), Phase::Playing);
         assert!(g.world.damage_enabled);
+    }
+
+    fn team_game(players: u8) -> Game {
+        let map = Arc::new(Map::parse(OTHER_MAP).unwrap());
+        let rules = Rules { score_limit: 2, time_limit_ticks: 10_000, weapons: WeaponRules::default() };
+        let mut g = Game::new(map, mode::new("team-deathmatch", rules).unwrap(), RESPAWN_TICKS * 2);
+        for id in 0..players {
+            g.add_player(id, format!("p{id}"));
+        }
+        g.drain_events();
+        g
+    }
+
+    fn teams(g: &Game) -> Vec<Option<u8>> {
+        g.scores.values().map(|r| r.team).collect()
+    }
+
+    #[test]
+    fn joiners_go_to_the_smaller_team() {
+        let mut g = team_game(3);
+        assert_eq!(teams(&g), [Some(0), Some(1), Some(0)]);
+        g.remove_player(1);
+        g.add_player(5, "late".into());
+        assert_eq!(g.scores[&5].team, Some(1));
+        assert_eq!(g.world.player(5).unwrap().team, Some(1));
+    }
+
+    #[test]
+    fn rounds_pick_even_teams_by_strength() {
+        let mut g = team_game(4);
+        for (id, rating) in [(0, 1400.0), (1, 1300.0), (2, 900.0), (3, 800.0)] {
+            g.set_strength(id, rating);
+        }
+        g.end_round();
+        while matches!(g.phase(), Phase::Intermission { .. }) {
+            g.step();
+        }
+        // 1400 and 800 against 1300 and 900.
+        assert_eq!(teams(&g), [Some(0), Some(1), Some(1), Some(0)]);
+        assert_eq!(g.team_scores(), [0, 0]);
+    }
+
+    #[test]
+    fn team_kills_score_for_the_team_and_win_the_round() {
+        let mut g = team_game(2);
+        // Players 0 and 1 are on opposite teams; put them face to face.
+        g.world.change_map(Arc::new(Map::parse(DUEL_MAP).unwrap()), WeaponRules::default());
+        g.world.respawn_all();
+        g.drain_events();
+        let mut seq = 0;
+        kill(&mut g, &mut seq);
+        assert_eq!(g.team_scores(), [1, 0]);
+        wait_for_respawn(&mut g);
+        kill(&mut g, &mut seq);
+        assert_eq!(g.phase(), Phase::Intermission { winner: Some(Side::Team(0)) });
+        let events = g.drain_events();
+        let rows = events.iter().find_map(|e| match e {
+            MatchEvent::RoundOver { winner: Some(Side::Team(0)), rows } => Some(rows),
+            _ => None,
+        });
+        assert_eq!(rows.unwrap().iter().map(|r| r.2.team).collect::<Vec<_>>(), [Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn new_round_switches_mode_and_back() {
+        let mut g = game(10, 10_000);
+        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None, Some("team-deathmatch"));
+        assert_eq!(g.mode_name(), "team-deathmatch");
+        assert_eq!((g.score_limit(), g.time_limit_ticks()), (10, 10_000));
+        assert_eq!(teams(&g), [Some(0), Some(1)]);
+        assert!(!g.world.teammates(0, 0) && !g.world.teammates(0, 1));
+        g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None, Some("deathmatch"));
+        assert_eq!(teams(&g), [None, None]);
+        assert!(g.team_scores().is_empty());
     }
 
     #[test]
@@ -435,7 +572,7 @@ weapon 0 0 -3
         // Player 0 already has the 1 kill a limit of 1 asks for.
         assert!(g.set_limits(1, 20_000, 64));
         g.step();
-        assert_eq!(g.phase(), Phase::Intermission { winner: Some(0) });
+        assert_eq!(g.phase(), Phase::Intermission { winner: Some(Side::Player(0)) });
         assert_eq!(g.phase_ends_at(), g.world.tick + 64);
     }
 
@@ -446,9 +583,9 @@ weapon 0 0 -3
         kill(&mut g, &mut seq);
         g.drain_events();
         g.end_round();
-        assert_eq!(g.phase(), Phase::Intermission { winner: Some(0) });
+        assert_eq!(g.phase(), Phase::Intermission { winner: Some(Side::Player(0)) });
         let events = g.drain_events();
-        assert!(events.iter().any(|e| matches!(e, MatchEvent::RoundOver { winner: Some(0), .. })));
+        assert!(events.iter().any(|e| matches!(e, MatchEvent::RoundOver { winner: Some(Side::Player(0)), .. })));
         g.end_round();
         assert!(g.drain_events().is_empty());
     }

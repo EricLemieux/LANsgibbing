@@ -4,7 +4,7 @@ use std::sync::Arc;
 use lansgibbing_server::admin;
 use lansgibbing_server::game::Game;
 use lansgibbing_server::map::Map;
-use lansgibbing_server::mode::Deathmatch;
+use lansgibbing_server::mode::{self, Rules};
 use lansgibbing_server::persist::Persist;
 use lansgibbing_server::protocol::{Weapon, MAX_BOT_SKILL, MAX_PLAYERS, TICK_RATE};
 use lansgibbing_server::server::{BotSettings, Server, DEFAULT_BOT_SKILL};
@@ -16,7 +16,10 @@ usage: lansgibbing-server [options]
   --map PATH           map file (default maps/arena.map)
   --maps DIR           folder of .map files the web admin can switch to
                        (default maps)
-  --score-limit N      kills to win a round, 0 for none (default 20)
+  --mode NAME          game mode: deathmatch (free-for-all) or
+                       team-deathmatch (red against blue) (default deathmatch)
+  --score-limit N      kills to win a round, a team's in team modes, 0 for
+                       none (default 20)
   --time-limit SECS    round length (default 600)
   --intermission SECS  pause between rounds (default 10)
   --weapons LIST       weapons in the game, comma-separated (default
@@ -44,12 +47,13 @@ usage: lansgibbing-server [options]
 
 The web admin can change --lobby, --bot-skill, --score-limit, --time-limit
 and --intermission while the server runs, and start a round on another map
-with other --weapons and --spawn-weapon.";
+in another --mode with other --weapons and --spawn-weapon.";
 
 fn main() {
     let mut bind = "0.0.0.0:7777".to_string();
     let mut map_path = "maps/arena.map".to_string();
     let mut maps_dir = "maps".to_string();
+    let mut mode_name = "deathmatch".to_string();
     let mut score_limit: i16 = 20;
     let mut time_limit: u32 = 600;
     let mut intermission: u32 = 10;
@@ -66,6 +70,7 @@ fn main() {
             "--bind" => bind = value(),
             "--map" => map_path = value(),
             "--maps" => maps_dir = value(),
+            "--mode" => mode_name = value(),
             "--score-limit" => score_limit = parse(&flag, &value()),
             "--time-limit" => time_limit = parse(&flag, &value()),
             "--intermission" => intermission = parse(&flag, &value()),
@@ -124,8 +129,10 @@ fn main() {
         eprintln!("warning: {empty} weapon spawners stay empty: {} not in --weapons", names(&unused));
     }
     let weapons = WeaponRules { available: weapons, spawn_weapon };
-    let mode = Deathmatch { score_limit, time_limit_ticks: time_limit * TICK_RATE as u32, weapons };
-    let game = Game::new(Arc::new(map), Box::new(mode), intermission * TICK_RATE as u32);
+    let rules = Rules { score_limit, time_limit_ticks: time_limit * TICK_RATE as u32, weapons };
+    let mode = mode::new(&mode_name, rules).unwrap_or_else(|| fail(&format!("unknown mode {mode_name}")));
+    eprintln!("mode: {}", mode.name());
+    let game = Game::new(Arc::new(map), mode, intermission * TICK_RATE as u32);
     let persist = db_path.clone().map(|path| {
         let path = std::path::PathBuf::from(path);
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {

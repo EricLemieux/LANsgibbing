@@ -2,12 +2,13 @@
 //! the server would send them, built the same way, so a minute of play
 //! takes a moment. The bot tests and `ladder` use it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::{Brain, Nav};
 use crate::game::{Game, MatchEvent};
 use crate::protocol::{Input, ServerMsg};
-use crate::server::{event_msg, pickups_msg};
+use crate::server::{event_msg, pickups_msg, scoreboard_msg};
 
 pub struct Offline {
     pub game: Game,
@@ -38,14 +39,24 @@ impl Offline {
     pub fn step(&mut self) -> Vec<ServerMsg> {
         let game = &mut self.game;
         game.step();
+        let mut scores = false;
         let mut msgs: Vec<_> = game
             .drain_events()
             .into_iter()
             .filter_map(|e| match e {
                 MatchEvent::World(e) => event_msg(e),
+                MatchEvent::Scores => {
+                    scores = true;
+                    None
+                }
                 _ => None,
             })
             .collect();
+        // Like the server, one Scoreboard for all of a tick's changes. Bots
+        // have no ratings.
+        if scores {
+            msgs.push(scoreboard_msg(game, &HashMap::new()));
+        }
         let events = msgs.len();
         msgs.push(pickups_msg(&game.world));
         let (entities, vehicles) = (game.world.snapshot(), game.world.vehicle_states());

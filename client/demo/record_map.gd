@@ -60,9 +60,10 @@ func _ready() -> void:
     _curtain.set_anchors_preset(Control.PRESET_FULL_RECT)
     _curtain.mouse_filter = Control.MOUSE_FILTER_IGNORE
     layer.add_child(_curtain)
-    Net.match_state.connect(func(phase: int, _ends: int, _limit: int, winner: int) -> void:
+    Net.match_state.connect(func(phase: int, _ends: int, _limit: int, winner: int, team: int) -> void:
         if phase == P.PHASE_INTERMISSION and _started >= 0.0 and not _round_over:
-            print("round over, won by %s" % _names.get(winner, "nobody"))
+            var by: String = "the %s team" % P.TEAMS[team].name if team >= 0 else _names.get(winner, "nobody")
+            print("round over, won by %s" % by)
             _round_over = true)
     Net.killed.connect(func(killer: int, victim: int, _cause: int) -> void:
         print("%s killed %s" % [_names.get(killer, "?"), _names.get(victim, "?")]))

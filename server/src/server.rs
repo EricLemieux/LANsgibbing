@@ -13,12 +13,14 @@ use crate::admin::{self, Action, Command};
 use crate::bot::{self, NavCache};
 use crate::game::{Game, MatchEvent, Phase};
 use crate::map::{fnv1a, Map};
+use crate::mode::{ScoreRow, Side};
 use crate::persist::{unix_now, Job, Persist, Reply, RoundPlayer, RoundRecord};
 use crate::protocol::{
     is_bot_name, valid_name, ClientMsg, RejectReason, DEFAULT_COLOURS, ScoreEntry, ServerMsg, Weapon, CHANNEL_COUNT,
-    CH_UNRELIABLE, HELLO_TIMEOUT_MS, MAX_CLIENT_PACKET, MAX_PLAYERS, MAX_SPECTATORS, PHASE_INTERMISSION,
-    PHASE_PLAYING, PROTOCOL_VERSION, TICK_RATE,
+    CH_UNRELIABLE, HELLO_TIMEOUT_MS, MAX_BOT_SKILL, MAX_CLIENT_PACKET, MAX_PLAYERS, MAX_SPECTATORS,
+    PHASE_INTERMISSION, PHASE_PLAYING, PROTOCOL_VERSION, TEAMS, TICK_RATE,
 };
+use crate::rating::INITIAL_RATING;
 use crate::rng::Rng;
 use crate::sim::{GameEvent, SpawnWeapon, World};
 
@@ -41,6 +43,10 @@ const BOT_FAILED_WITHIN: Duration = Duration::from_secs(2);
 const BOT_RETRY_TICKS: u32 = 3 * TICK_RATE as u32;
 /// Bots play somewhere in this range of skill unless told otherwise.
 pub const DEFAULT_BOT_SKILL: (u8, u8) = (3, 8);
+/// For picking even teams, a bot at MAX_BOT_SKILL counts as a new player
+/// (about as good as a person), and each level below as this much weaker.
+/// A guess until bot-ladder ratings replace it.
+const BOT_RATING_PER_SKILL: f64 = 40.0;
 
 /// How the server fills its game with bots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,7 +312,7 @@ impl Server {
         self.send(peer, &self.welcome(Some(player_id)));
         if bot {
             let skill = self.roll_skill();
-            self.bot_skills.insert(player_id, skill);
+            self.set_bot_skill(player_id, skill);
             self.send(peer, &ServerMsg::BotSkill { skill });
         }
         self.send_game(peer);
@@ -552,13 +558,20 @@ impl Server {
         let _ = self.kick(player_id, RejectReason::Kicked);
     }
 
-    /// Sends every bot in the game a new skill.
+    /// Sends every bot in the game a new skill. Teams were already picked
+    /// for the round with the old ones.
     fn reroll_bot_skills(&mut self) {
         for (peer, id) in self.joined().filter(|(_, id)| self.bot_skills.contains_key(id)).collect::<Vec<_>>() {
             let skill = self.roll_skill();
-            self.bot_skills.insert(id, skill);
+            self.set_bot_skill(id, skill);
             self.send(peer, &ServerMsg::BotSkill { skill });
         }
+    }
+
+    fn set_bot_skill(&mut self, player_id: u8, skill: u8) {
+        self.bot_skills.insert(player_id, skill);
+        let below = (MAX_BOT_SKILL - skill.min(MAX_BOT_SKILL)) as f64;
+        self.game.set_strength(player_id, INITIAL_RATING - below * BOT_RATING_PER_SKILL);
     }
 
     fn roll_skill(&mut self) -> u8 {
@@ -582,7 +595,7 @@ impl Server {
                         Err("The round is already over.".to_string())
                     }
                 }
-                Action::NewRound { map, weapons, spawn } => Ok(self.new_round(map, weapons, spawn)),
+                Action::NewRound { map, mode, weapons, spawn } => Ok(self.new_round(map, mode, weapons, spawn)),
                 Action::Settings(settings) => Ok(self.apply_settings(settings)),
             };
             eprintln!("admin: {}", result.as_ref().unwrap_or_else(|e| e));
@@ -597,16 +610,25 @@ impl Server {
     }
 
     /// Starts a round on `map` now and sends everyone its `MapData`, ahead of
-    /// this tick's spawns and pickups. Returns the admin's message.
-    fn new_round(&mut self, map: Arc<Map>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon>) -> String {
+    /// this tick's spawns and pickups. In another mode, everyone's rating is
+    /// that mode's, so it's looked up again. Returns the admin's message.
+    fn new_round(&mut self, map: Arc<Map>, mode: Option<&str>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon>) -> String {
         let names: Vec<_> = weapons.iter().map(|w| w.name()).collect();
         let mut message = format!("New round on {} with {}.", map.name, names.join(", "));
+        let switching = mode.is_some_and(|m| m != self.game.mode_name());
+        if let Some(mode) = mode.filter(|_| switching) {
+            message.push_str(&format!(" The mode is now {mode}."));
+        }
         match map.weapons.iter().filter(|s| s.weapon.is_some_and(|w| !weapons.contains(&w))).count() {
             0 => {}
             1 => message.push_str(" 1 weapon spawner stays empty, since its weapon is off."),
             n => message.push_str(&format!(" {n} weapon spawners stay empty, since their weapons are off.")),
         }
-        self.game.new_round(map, weapons, spawn);
+        self.game.new_round(map, weapons, spawn, mode);
+        if switching {
+            self.ratings.clear();
+            self.lookup_ratings();
+        }
         match self.game.weapons().spawn_weapon {
             SpawnWeapon::Random => message.push_str(" Players spawn with a random weapon."),
             SpawnWeapon::Nothing => message.push_str(" Players spawn empty-handed."),
@@ -645,6 +667,16 @@ impl Server {
         message
     }
 
+    /// Asks the database for every person's rating in the current mode.
+    /// Bots have none.
+    fn lookup_ratings(&self) {
+        let Some(persist) = &self.persist else { return };
+        for (_, id) in self.joined().filter(|(_, id)| !self.bot_skills.contains_key(id)) {
+            let Some(p) = self.game.world.player(id) else { continue };
+            persist.send(Job::Join { slot: id, name: p.name.clone(), mode: self.game.mode_name().into(), colour: None });
+        }
+    }
+
     /// Disconnects a player with `reason`. Returns their name.
     fn kick(&mut self, player_id: u8, reason: RejectReason) -> Result<String, String> {
         let Some(name) = self.game.world.player(player_id).map(|p| p.name.clone()) else {
@@ -662,7 +694,10 @@ impl Server {
 
     fn publish_admin_status(&self) {
         let Some(admin) = &self.admin else { return };
-        let name_of = |id: u8| self.game.world.player(id).map(|p| p.name.clone());
+        let winner_name = |side| match side {
+            Side::Player(id) => self.game.world.player(id).map(|p| p.name.clone()),
+            Side::Team(t) => Some(format!("the {} team", TEAMS[t as usize].0)),
+        };
         let mut players = self
             .joined()
             .filter_map(|(peer, id)| {
@@ -672,6 +707,7 @@ impl Server {
                 Some(admin::PlayerStatus {
                     id,
                     name: p.name.clone(),
+                    team: row.team,
                     score: row.score,
                     kills: row.kills,
                     deaths: row.deaths,
@@ -685,7 +721,7 @@ impl Server {
                 })
             })
             .collect::<Vec<_>>();
-        players.sort_by_key(|p| (std::cmp::Reverse(p.score), p.id));
+        players.sort_by_key(|p| (p.team, std::cmp::Reverse(p.score), p.id));
         let tick = self.game.world.tick;
         admin.publish(admin::Status {
             map: self.game.world.map.name.clone(),
@@ -694,10 +730,11 @@ impl Server {
             spawn_weapon: self.game.weapons().spawn_weapon,
             intermission: match self.game.phase() {
                 Phase::Playing => None,
-                Phase::Intermission { winner } => Some(winner.and_then(name_of)),
+                Phase::Intermission { winner } => Some(winner.and_then(winner_name)),
             },
             secs_left: self.game.phase_ends_at().saturating_sub(tick) / TICK_RATE as u32,
             score_limit: self.game.score_limit(),
+            team_scores: self.game.team_scores().to_vec(),
             settings: admin::Settings {
                 lobby: self.bot_settings.lobby,
                 bot_skill: self.bot_settings.skill,
@@ -722,27 +759,22 @@ impl Server {
             phase,
             ends_at_tick: self.game.phase_ends_at(),
             score_limit: self.game.score_limit(),
-            winner,
+            winner: match winner {
+                Some(Side::Player(id)) => Some(id),
+                _ => None,
+            },
+            winning_team: match winner {
+                Some(Side::Team(t)) => Some(t),
+                _ => None,
+            },
         }
     }
 
     fn scoreboard(&self) -> ServerMsg {
-        ServerMsg::Scoreboard(
-            self.game
-                .scores
-                .iter()
-                .map(|(&player_id, r)| ScoreEntry {
-                    player_id,
-                    score: r.score,
-                    kills: r.kills,
-                    deaths: r.deaths,
-                    rating: self.ratings.get(&player_id).map_or(0, |&r| r.round().clamp(0.0, u16::MAX as f64) as u16),
-                })
-                .collect(),
-        )
+        scoreboard_msg(&self.game, &self.ratings)
     }
 
-    fn save_round(&mut self, winner: Option<u8>, rows: Vec<(u8, String, crate::mode::ScoreRow)>) {
+    fn save_round(&mut self, winner: Option<Side>, rows: Vec<(u8, String, ScoreRow)>) {
         let Some(persist) = &self.persist else { return };
         // Bots aren't in the database: they have no ratings, and a round
         // one wins is saved without a winner.
@@ -756,11 +788,19 @@ impl Server {
             mode: self.game.mode_name().into(),
             started_at: self.round_started_at,
             ended_at: unix_now(),
-            winner: winner.and_then(name_of),
+            winner: match winner {
+                Some(Side::Player(id)) => name_of(id),
+                _ => None,
+            },
+            winning_team: match winner {
+                Some(Side::Team(t)) => Some(t),
+                _ => None,
+            },
             players: rows
                 .iter()
                 .map(|(_, name, r)| RoundPlayer {
                     name: name.clone(),
+                    team: r.team,
                     kills: r.kills,
                     deaths: r.deaths,
                     score: r.score,
@@ -783,6 +823,7 @@ impl Server {
                 Reply::Joined { slot, name, rating, colour } => {
                     if self.game.world.player(slot).is_some_and(|p| p.name == name) {
                         self.ratings.insert(slot, rating);
+                        self.game.set_strength(slot, rating);
                         changed = true;
                         // A player who didn't choose gets their saved colour.
                         if let (Some(saved), Some(&(current, false))) = (colour, self.colours.get(&slot))
@@ -797,6 +838,7 @@ impl Server {
                         let slot = self.game.world.players().find(|(_, p)| p.name == name).map(|(id, _)| id);
                         if let Some(slot) = slot {
                             self.ratings.insert(slot, rating);
+                            self.game.set_strength(slot, rating);
                             changed = true;
                         }
                     }
@@ -844,6 +886,23 @@ impl Server {
 /// there.
 pub(crate) fn pickups_msg(world: &World) -> ServerMsg {
     ServerMsg::Pickups { weapons: world.pickups(), health: world.health_packs(), barrels: world.barrels() }
+}
+
+/// Everyone's scores and teams, with their `ratings` where known.
+pub(crate) fn scoreboard_msg(game: &Game, ratings: &HashMap<u8, f64>) -> ServerMsg {
+    let rows = game
+        .scores
+        .iter()
+        .map(|(&player_id, r)| ScoreEntry {
+            player_id,
+            score: r.score,
+            kills: r.kills,
+            deaths: r.deaths,
+            rating: ratings.get(&player_id).map_or(0, |&r| r.round().clamp(0.0, u16::MAX as f64) as u16),
+            team: r.team,
+        })
+        .collect();
+    ServerMsg::Scoreboard { rows, teams: game.team_scores().to_vec() }
 }
 
 /// The message that tells clients about a world event. Pickups has none:

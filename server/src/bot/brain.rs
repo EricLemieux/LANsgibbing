@@ -217,6 +217,8 @@ pub struct Brain {
     /// The newest snapshot's tick.
     tick: u32,
     players: [Option<Seen>; MAX_PLAYERS],
+    /// Everyone's team, from the scoreboard. Teammates aren't targets.
+    teams: [Option<u8>; MAX_PLAYERS],
     vehicles: Vec<VehicleState>,
     pickups: Vec<Option<Weapon>>,
     /// Whether each health pack is there.
@@ -259,6 +261,7 @@ impl Brain {
             nav: None,
             tick: 0,
             players: Default::default(),
+            teams: [None; MAX_PLAYERS],
             vehicles: Vec::new(),
             pickups: Vec::new(),
             health_packs: Vec::new(),
@@ -323,14 +326,23 @@ impl Brain {
                     self.target = None;
                 }
             }
-            ServerMsg::ShotFired { shooter, origin, end, hit, .. } if *shooter != self.id => {
+            ServerMsg::Scoreboard { rows, .. } => {
+                self.teams = [None; MAX_PLAYERS];
+                for row in rows {
+                    self.teams[row.player_id as usize] = row.team;
+                }
+                if self.target.is_some_and(|t| !self.enemy(t)) {
+                    self.target = None;
+                }
+            }
+            ServerMsg::ShotFired { shooter, origin, end, hit, .. } if self.enemy(*shooter) => {
                 if *hit == Some(self.id) {
                     self.alert = Some(Alert { pos: *origin, tick: self.tick, shot: true });
                 } else if self.hears(*origin) || self.near_line(*origin, *end) {
                     self.notice(*origin);
                 }
             }
-            ServerMsg::RocketFired { shooter, origin, .. } if *shooter != self.id && self.hears(*origin) => {
+            ServerMsg::RocketFired { shooter, origin, .. } if self.enemy(*shooter) && self.hears(*origin) => {
                 self.notice(*origin);
             }
             ServerMsg::Pickups { weapons, health, .. } => {
@@ -395,6 +407,12 @@ impl Brain {
 
     fn me(&self) -> Option<EntityState> {
         self.players[self.id as usize].as_ref().map(|s| s.now)
+    }
+
+    /// True for anyone else not on our team.
+    fn enemy(&self, id: u8) -> bool {
+        let (mine, theirs) = (self.teams[self.id as usize], self.teams.get(id as usize).copied().flatten());
+        id != self.id && (mine.is_none() || mine != theirs)
     }
 
     /// Where a player is now, if the bot can see them.
@@ -473,10 +491,12 @@ impl Brain {
         let view = aim_dir(yaw, pitch);
         let held = me.weapons[me.active_slot as usize].unwrap_or(Weapon::Pistol);
         let range = held.stats().range;
-        let (tick, fov, me_id) = (self.tick, self.skill.fov, self.id as usize);
+        let (tick, fov) = (self.tick, self.skill.fov);
+        let enemies: [bool; MAX_PLAYERS] = std::array::from_fn(|id| self.enemy(id as u8));
         for (id, slot) in self.players.iter_mut().enumerate() {
-            let Some(s) = slot.as_mut().filter(|_| id != me_id) else { continue };
-            let seen = s.now.alive && s.now.vehicle.is_none() && sees(map, eye, view, fov, range, marks(&s.now, s.now.pos));
+            let Some(s) = slot.as_mut() else { continue };
+            let seen = enemies[id] && s.now.alive && s.now.vehicle.is_none();
+            let seen = seen && sees(map, eye, view, fov, range, marks(&s.now, s.now.pos));
             if seen {
                 s.in_view_since.get_or_insert(tick);
                 s.last_seen = Some((tick, s.now.pos));

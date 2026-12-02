@@ -15,7 +15,7 @@ use rusqlite::Connection;
 use super::{Nav, Offline};
 use crate::game::{Game, Phase};
 use crate::map::Map;
-use crate::mode::Deathmatch;
+use crate::mode::{Deathmatch, Rules, Side};
 use crate::persist::{unix_now, RoundPlayer, RoundRecord};
 use crate::protocol::TICK_RATE;
 use crate::rating::INITIAL_RATING;
@@ -44,7 +44,7 @@ pub fn play(
     time_limit_ticks: u32,
     seed: u64,
 ) -> RoundRecord {
-    let mode = Deathmatch { score_limit, time_limit_ticks, weapons: WeaponRules::default() };
+    let mode = Deathmatch(Rules { score_limit, time_limit_ticks, weapons: WeaponRules::default() });
     let bots: Vec<_> = skills.iter().map(|&s| (bot_name(s), s)).collect();
     let mut offline = Offline::new(Game::new(map.clone(), Box::new(mode), 0), nav, &bots, seed);
     let winner = loop {
@@ -60,12 +60,17 @@ pub fn play(
         mode: game.mode_name().into(),
         started_at: ended_at - (game.world.tick / TICK_RATE as u32) as i64,
         ended_at,
-        winner: winner.map(|id| bots[id as usize].0.clone()),
+        winner: match winner {
+            Some(Side::Player(id)) => Some(bots[id as usize].0.clone()),
+            _ => None,
+        },
+        winning_team: None,
         players: game
             .scores
             .iter()
             .map(|(&id, r)| RoundPlayer {
                 name: bots[id as usize].0.clone(),
+                team: None,
                 kills: r.kills,
                 deaths: r.deaths,
                 score: r.score,

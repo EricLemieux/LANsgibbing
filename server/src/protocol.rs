@@ -348,6 +348,16 @@ pub const DEFAULT_COLOURS: [u32; MAX_PLAYERS] = [
     0xdcbeff, 0x9a6324, 0xfffac8, 0x800000, 0xaaffc3,
 ];
 
+/// Teams by ID: the name maps use for their spawns, and the colour every
+/// player on the team is drawn in.
+pub const TEAMS: [(&str, u32); 2] = [("red", 0xe6194b), ("blue", 0x4363d8)];
+const NO_TEAM: u8 = 0xff;
+
+/// The team called `name` in a map, if there is one.
+pub fn team_from_name(name: &str) -> Option<u8> {
+    TEAMS.iter().position(|&(n, _)| n == name).map(|t| t as u8)
+}
+
 pub const PHASE_PLAYING: u8 = 1;
 pub const PHASE_INTERMISSION: u8 = 2;
 pub const MAX_CLIENT_PACKET: usize = 256;
@@ -483,6 +493,8 @@ pub struct ScoreEntry {
     /// Rounded rating for the current mode, or 0 while it's being looked up
     /// or when the server runs without a database.
     pub rating: u16,
+    /// Their team in a team mode.
+    pub team: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -509,8 +521,12 @@ pub enum ServerMsg {
     Killed { killer: u8, victim: u8, cause: KillCause },
     MapData { name: String, mode: String, hash: u32, source: String },
     Spawned { player_id: u8, pos: [f32; 3], yaw: f32 },
-    Scoreboard(Vec<ScoreEntry>),
-    MatchState { phase: u8, ends_at_tick: u32, score_limit: i16, winner: Option<u8> },
+    /// Every player's row, then each team's score, by team ID (none outside
+    /// team modes).
+    Scoreboard { rows: Vec<ScoreEntry>, teams: Vec<i16> },
+    /// `winner` is the player who won the round, `winning_team` the team.
+    /// Both are None while playing or after a draw.
+    MatchState { phase: u8, ends_at_tick: u32, score_limit: i16, winner: Option<u8>, winning_team: Option<u8> },
     /// What each of the map's weapon spawners holds now, in map order. None
     /// while it waits to refill, or if this game doesn't use its weapon. Then
     /// whether each of its health packs is there, and each of its barrels,
@@ -569,6 +585,14 @@ impl<'a> Reader<'a> {
 
     fn player(&mut self) -> Result<Option<u8>, DecodeError> {
         Ok(Some(self.u8()?).filter(|&p| p != NO_PLAYER))
+    }
+
+    fn team(&mut self) -> Result<Option<u8>, DecodeError> {
+        match self.u8()? {
+            NO_TEAM => Ok(None),
+            t if (t as usize) < TEAMS.len() => Ok(Some(t)),
+            _ => Err(DecodeError),
+        }
     }
 
     fn weapon(&mut self) -> Result<Option<Weapon>, DecodeError> {
@@ -775,15 +799,22 @@ impl ServerMsg {
                         kills: r.u16()?,
                         deaths: r.u16()?,
                         rating: r.u16()?,
+                        team: r.team()?,
                     });
                 }
-                ServerMsg::Scoreboard(rows)
+                let count = r.u8()?;
+                if count as usize > TEAMS.len() {
+                    return Err(DecodeError);
+                }
+                let teams = (0..count).map(|_| r.i16()).collect::<Result<_, _>>()?;
+                ServerMsg::Scoreboard { rows, teams }
             }
             ID_MATCH_STATE => ServerMsg::MatchState {
                 phase: r.u8()?,
                 ends_at_tick: r.u32()?,
                 score_limit: r.i16()?,
                 winner: r.player()?,
+                winning_team: r.team()?,
             },
             ID_PICKUPS => {
                 let count = r.u8()?;
@@ -927,7 +958,7 @@ impl ServerMsg {
                 w.vec3(*pos);
                 w.f32(*yaw);
             }
-            ServerMsg::Scoreboard(rows) => {
+            ServerMsg::Scoreboard { rows, teams } => {
                 w.u8(ID_SCOREBOARD);
                 w.u8(u8::try_from(rows.len()).expect("over 255 rows"));
                 for row in rows {
@@ -936,14 +967,18 @@ impl ServerMsg {
                     w.u16(row.kills);
                     w.u16(row.deaths);
                     w.u16(row.rating);
+                    w.u8(row.team.unwrap_or(NO_TEAM));
                 }
+                w.u8(u8::try_from(teams.len()).expect("over 255 teams"));
+                teams.iter().for_each(|&score| w.i16(score));
             }
-            ServerMsg::MatchState { phase, ends_at_tick, score_limit, winner } => {
+            ServerMsg::MatchState { phase, ends_at_tick, score_limit, winner, winning_team } => {
                 w.u8(ID_MATCH_STATE);
                 w.u8(*phase);
                 w.u32(*ends_at_tick);
                 w.i16(*score_limit);
                 w.u8(winner.unwrap_or(NO_PLAYER));
+                w.u8(winning_team.unwrap_or(NO_TEAM));
             }
             ServerMsg::Pickups { weapons, health, barrels } => {
                 w.u8(ID_PICKUPS);
@@ -1086,12 +1121,38 @@ mod tests {
             ServerMsg::BarrelExploded { barrel: 63, pos: [4.0, 0.5, -2.0] },
             ServerMsg::MapData { name: "arena".into(), mode: "deathmatch".into(), hash: 7, source: "x\n".repeat(40_000) },
             ServerMsg::Spawned { player_id: 3, pos: [1.0, 0.0, 2.0], yaw: 1.5 },
-            ServerMsg::Scoreboard(vec![
-                ScoreEntry { player_id: 0, score: -1, kills: 0, deaths: 1, rating: 0 },
-                ScoreEntry { player_id: 4, score: 9, kills: 9, deaths: 2, rating: 1016 },
-            ]),
-            ServerMsg::MatchState { phase: PHASE_PLAYING, ends_at_tick: 9000, score_limit: 20, winner: None },
-            ServerMsg::MatchState { phase: PHASE_INTERMISSION, ends_at_tick: 9300, score_limit: 20, winner: Some(4) },
+            ServerMsg::Scoreboard {
+                rows: vec![
+                    ScoreEntry { player_id: 0, score: -1, kills: 0, deaths: 1, rating: 0, team: None },
+                    ScoreEntry { player_id: 4, score: 9, kills: 9, deaths: 2, rating: 1016, team: None },
+                ],
+                teams: vec![],
+            },
+            ServerMsg::Scoreboard {
+                rows: vec![ScoreEntry { player_id: 2, score: 3, kills: 3, deaths: 0, rating: 990, team: Some(1) }],
+                teams: vec![-2, 3],
+            },
+            ServerMsg::MatchState {
+                phase: PHASE_PLAYING,
+                ends_at_tick: 9000,
+                score_limit: 20,
+                winner: None,
+                winning_team: None,
+            },
+            ServerMsg::MatchState {
+                phase: PHASE_INTERMISSION,
+                ends_at_tick: 9300,
+                score_limit: 20,
+                winner: Some(4),
+                winning_team: None,
+            },
+            ServerMsg::MatchState {
+                phase: PHASE_INTERMISSION,
+                ends_at_tick: 9300,
+                score_limit: 20,
+                winner: None,
+                winning_team: Some(0),
+            },
             ServerMsg::Pickups {
                 weapons: vec![Some(Weapon::Rifle), None, Some(Weapon::Sniper)],
                 health: vec![true, false],

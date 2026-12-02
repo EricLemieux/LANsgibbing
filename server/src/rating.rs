@@ -1,6 +1,8 @@
-//! Free-for-all Elo. Each round counts as a set of pairwise games: for every
-//! pair of players, the higher score wins (equal scores draw), and each
-//! player's change is the average over their opponents, scaled by K.
+//! Elo. In free-for-all, each round counts as a set of pairwise games: for
+//! every pair of players, the higher score wins (equal scores draw), and each
+//! player's change is the average over their opponents, scaled by K. In a
+//! team round, each team plays every other as one player rated at its
+//! players' average, and everyone on a team gets the team's change.
 
 pub const INITIAL_RATING: f64 = 1000.0;
 pub const K: f64 = 32.0;
@@ -35,9 +37,60 @@ pub fn ffa_elo(players: &[(f64, i16)]) -> Vec<f64> {
         .collect()
 }
 
+/// Takes (rating, team) per player and the winning team (None for a draw),
+/// and returns their new ratings, in order. With fewer than two teams
+/// present, ratings don't change.
+pub fn team_elo(players: &[(f64, u8)], winner: Option<u8>) -> Vec<f64> {
+    let mut teams: Vec<(u8, f64)> = Vec::new();
+    for &(_, team) in players {
+        if !teams.iter().any(|&(t, _)| t == team) {
+            let ratings: Vec<f64> = players.iter().filter(|p| p.1 == team).map(|p| p.0).collect();
+            teams.push((team, ratings.iter().sum::<f64>() / ratings.len() as f64));
+        }
+    }
+    if teams.len() < 2 {
+        return players.iter().map(|&(r, _)| r).collect();
+    }
+    let delta = |team: u8| {
+        let ri = teams.iter().find(|t| t.0 == team).unwrap().1;
+        let sum: f64 = teams
+            .iter()
+            .filter(|t| t.0 != team)
+            .map(|&(other, rj)| {
+                let actual = match winner {
+                    Some(w) if w == team => 1.0,
+                    Some(w) if w == other => 0.0,
+                    _ => 0.5,
+                };
+                actual - 1.0 / (1.0 + 10f64.powf((rj - ri) / 400.0))
+            })
+            .sum();
+        K * sum / (teams.len() - 1) as f64
+    };
+    players.iter().map(|&(r, team)| r + delta(team)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn even_teams_winners_gain_half_k_each() {
+        let r = team_elo(&[(1000.0, 0), (1200.0, 1), (1200.0, 0), (1000.0, 1)], Some(1));
+        assert_eq!(r, vec![984.0, 1216.0, 1184.0, 1016.0]);
+    }
+
+    #[test]
+    fn team_draw_moves_the_stronger_team_down() {
+        let r = team_elo(&[(1300.0, 0), (1000.0, 1)], None);
+        assert!(r[0] < 1300.0 && r[1] > 1000.0);
+        assert!((r[0] - 1300.0 + r[1] - 1000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn one_team_alone_is_unchanged() {
+        assert_eq!(team_elo(&[(1000.0, 1), (900.0, 1)], Some(1)), vec![1000.0, 900.0]);
+    }
 
     #[test]
     fn equal_ratings_winner_gains_half_k() {

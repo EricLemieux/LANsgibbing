@@ -173,7 +173,9 @@ name arena                          1-32 of [A-Za-z0-9_-]
 bounds MIN_X MIN_Z MAX_X MAX_Z      play area; the floor is y = 0
 box MIN_X MIN_Y MIN_Z MAX_X MAX_Y MAX_Z [YAW PITCH ROLL] [colour RRGGBB]
                                     solid, up to 2048
-spawn X Y Z YAW                     up to 64; at least one
+spawn X Y Z YAW [TEAM]              up to 64; at least one. TEAM is a
+                                    team from the table in Rounds, or
+                                    leave it out for any team
 weapon X Y Z [NAME]                 weapon spawner, up to 64; NAME is a
                                     weapon from the table in Weapons, or
                                     leave it out for a random one
@@ -206,8 +208,10 @@ sends the map's text to each client in `MapData`, so clients never need
 their own copy. `client/tools/map_export.gd` writes this
 format from a Godot scene (`just export-map NAME`, or saving the scene in
 the editor's Map tab): `CSGBox3D` nodes, or
-`MeshInstance3D` nodes with a `BoxMesh`, become boxes, and `Marker3D` nodes
-named `Spawn*` become spawns that face along their Y rotation.
+`MeshInstance3D` nodes with a `BoxMesh`, become boxes, and `SpawnPoint` nodes
+(`client/tools/spawn_point.gd`) and other `Marker3D` nodes named `Spawn*`
+become spawns that face along their Y rotation, for the team picked in a
+`SpawnPoint`'s inspector or any team.
 `WeaponSpawner` nodes (`client/tools/weapon_spawner.gd`) become weapon
 spawners, for the weapon picked in their inspector or a random one, and
 `VehicleSpawner` nodes (`client/tools/vehicle_spawner.gd`) become vehicle
@@ -640,17 +644,43 @@ move and aren't rewound. Rockets aren't rewound either (see Rockets).
 
 ## Rounds
 
-The server runs one game mode (`server/src/mode.rs`, `trait GameMode`). The
-mode scores kills, decides when a round ends, and says which weapons are in
-the game and which one players spawn with. The server sets them with
-`--weapons` (default `pistol,rifle,sniper,rocket`) and `--spawn-weapon` (default
-the first of `--weapons`; `none`, or `random` for a random one of them at
-each spawn). There is one mode so far:
+The server runs one game mode at a time (`server/src/mode.rs`, `trait
+GameMode`), set with `--mode` (default `deathmatch`). The mode scores kills,
+decides when a round ends, and says whether players play in teams. Every
+mode has the same limits and weapons: which weapons are in the game and
+which one players spawn with. The server sets them with `--weapons` (default
+`pistol,rifle,sniper,rocket`) and `--spawn-weapon` (default the first of
+`--weapons`; `none`, or `random` for a random one of them at each spawn).
+`MapData.mode` names the mode. The modes:
 
-- `deathmatch`: each kill scores 1. The round ends when a player reaches
-  the score limit (`--score-limit`, default 20, 0 for none), or at the time
-  limit (`--time-limit`, default 600 s) with the leader winning, or a draw
-  on a tie.
+- `deathmatch`: free-for-all. Each kill scores 1. The round ends when a
+  player reaches the score limit (`--score-limit`, default 20, 0 for none),
+  or at the time limit (`--time-limit`, default 600 s) with the leader
+  winning, or a draw on a tie.
+- `team-deathmatch`: two teams. Each kill scores 1 for the killer and 1 for
+  their team. The round ends when a team reaches the score limit, or at the
+  time limit with the leading team winning, or a draw on a tie.
+
+Teams, by ID:
+
+| ID | Name | Colour |
+|---|---|---|
+| 0 | `red` | `0xe6194b` |
+| 1 | `blue` | `0x4363d8` |
+
+In a team mode, the server puts each player who joins on the team with the
+fewest players (of those, the one behind, then the lower ID), and picks the
+teams again at the start of every round: strongest first, each player goes
+to the team with the fewest players, or of those, the least total rating
+(a bot counts as a player rated 1000 at `MAX_BOT_SKILL`, 40 less per level
+below). Teammates can't hurt each other: their shots, rockets, barrels,
+roadkills and attacks on a vehicle with a teammate inside do no damage, and
+a vehicle wrecked by a teammate (by crashing it) kills those inside as if
+nobody were to blame. A player on a team spawns at a spawn for their team or
+for any team (at any spawn if the map has neither), as far as it can from
+living players on other teams. Clients draw everyone, and a vehicle their
+driver, in their team's colour. Outside team modes nobody has a team and
+every spawn is for anyone.
 
 After a round comes an intermission (`--intermission`, default 10 s).
 Players can move and shoot, but nothing does damage. Then scores reset to
@@ -659,8 +689,10 @@ every health pack and barrel comes back, and the next round starts on the
 same map.
 
 The web admin can also start a new round straight away, on any map in the
-server's maps folder (`--maps`, default `maps`) and with any set of the
-weapons (at least one). Vehicles go back to that map's spawners. A round in progress ends there and isn't scored or saved.
+server's maps folder (`--maps`, default `maps`), in any mode, and with any
+set of the weapons (at least one). Ratings are per mode, so switching modes
+sends every player a `Scoreboard` with rating 0 until the server has looked
+up their rating in the new one. Vehicles go back to that map's spawners. A round in progress ends there and isn't scored or saved.
 Players spawn with `--spawn-weapon` if it's one of the new weapons, or else
 the first of them in the order of the table in Weapons. The server sends
 everyone `MapData`, even for the same map, and then on that tick `Spawned`
@@ -761,8 +793,8 @@ after a frame hitch, stays well inside the allowance.
 | 0x07 | `Killed` | 1 | `u8 killer`, `u8 victim`, `u8 cause` (0 shot, 1 roadkill, 2 explosion, 3 rocket, 4 barrel) |
 | 0x08 | `MapData` | 1 | `str map_name`, `str mode`, `u32 hash`, `u32 length`, then `length` bytes of map text |
 | 0x09 | `Spawned` | 1 | `u8 player_id`, `f32×3 pos`, `f32 yaw` |
-| 0x0A | `Scoreboard` | 1 | `u8 count`, then `count` × (`u8 player_id`, `i16 score`, `u16 kills`, `u16 deaths`, `u16 rating`) |
-| 0x0B | `MatchState` | 1 | `u8 phase` (1 playing, 2 intermission), `u32 ends_at_tick`, `i16 score_limit`, `u8 winner` (0xff = none or draw) |
+| 0x0A | `Scoreboard` | 1 | `u8 count`, then `count` × (`u8 player_id`, `i16 score`, `u16 kills`, `u16 deaths`, `u16 rating`, `u8 team` (0xff = none)), then `u8 team_count` and `team_count` × `i16 team_score` |
+| 0x0B | `MatchState` | 1 | `u8 phase` (1 playing, 2 intermission), `u32 ends_at_tick`, `i16 score_limit`, `u8 winner` (0xff = none or draw), `u8 winning_team` (0xff = none or draw) |
 | 0x0C | `PlayerColour` | 1 | `u8 player_id`, `u32 colour` |
 | 0x0D | `Pickups` | 1 | `u8 count`, then `count` × `u8 weapon` (0 = empty), then `u8 health_count` and `health_count` × `u8` (1 = there, 0 = taken), then `u8 barrel_count` and `barrel_count` × `u8` (1 = there, 0 = blown up) |
 | 0x0E | `VehicleDestroyed` | 1 | `u8 vehicle`, `f32×3 pos` |
@@ -813,6 +845,12 @@ against the rule for bots' names in Bots), 4 protocol error, 5 name taken
 an admin. The server disconnects the peer right after sending it.
 `Kicked` and `ProtocolError` (flooding) can also arrive after `Welcome`;
 the server then sends `PlayerLeft` for that player to everyone else.
+
+`Scoreboard.team` is the player's team in a team mode (see Rounds), and
+`team_score` each team's score by team ID, none outside team modes. A
+`Scoreboard` goes out whenever anyone's team changes. In `MatchState`,
+`winner` is the player who won the round and `winning_team` the team; a
+round has one or the other, or neither after a draw.
 
 `Scoreboard.rating` is the player's rating for the current mode, rounded.
 It's 0 while the server is still looking it up, or when the server runs

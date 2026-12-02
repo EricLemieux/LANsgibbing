@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
-use crate::rating::{ffa_elo, INITIAL_RATING};
+use crate::rating::{ffa_elo, team_elo, INITIAL_RATING};
 
 /// Each entry moves the schema from version `index` to `index + 1`. Append
 /// new migrations; never edit old ones.
@@ -66,11 +66,16 @@ const MIGRATIONS: &[&str] = &["
     ALTER TABLE ratings ADD COLUMN shots INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE ratings ADD COLUMN hits INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE ratings ADD COLUMN headshots INTEGER NOT NULL DEFAULT 0;
+", "
+    ALTER TABLE matches ADD COLUMN winning_team INTEGER;
+    ALTER TABLE match_players ADD COLUMN team INTEGER;
 "];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoundPlayer {
     pub name: String,
+    /// Their team, in a team mode.
+    pub team: Option<u8>,
     pub kills: u16,
     pub deaths: u16,
     pub score: i16,
@@ -87,7 +92,10 @@ pub struct RoundRecord {
     /// Unix seconds.
     pub started_at: i64,
     pub ended_at: i64,
+    /// The player who won, or in a team mode, the team. Neither after a
+    /// draw, or if a bot won.
     pub winner: Option<String>,
+    pub winning_team: Option<u8>,
     pub players: Vec<RoundPlayer>,
 }
 
@@ -218,20 +226,27 @@ pub fn save_round(conn: &mut Connection, round: &RoundRecord, now: i64) -> rusql
         Some(name) => rows.iter().find(|(_, p, _)| &p.name == name).map(|(id, _, _)| *id),
         None => None,
     };
-    let after = ffa_elo(&rows.iter().map(|&(_, p, r)| (r, p.score)).collect::<Vec<_>>());
+    // A team round has everyone on a team.
+    let teams: Option<Vec<(f64, u8)>> = rows.iter().map(|&(_, p, r)| Some((r, p.team?))).collect();
+    let after = match teams {
+        Some(teams) => team_elo(&teams, round.winning_team),
+        None => ffa_elo(&rows.iter().map(|&(_, p, r)| (r, p.score)).collect::<Vec<_>>()),
+    };
+    let won = |id: i64, p: &RoundPlayer| Some(id) == winner_id || (p.team.is_some() && p.team == round.winning_team);
 
     tx.execute(
-        "INSERT INTO matches (map, mode, started_at, ended_at, winner_id, server_version) VALUES (?, ?, ?, ?, ?, ?)",
-        params![round.map, round.mode, round.started_at, round.ended_at, winner_id, crate::VERSION],
+        "INSERT INTO matches (map, mode, started_at, ended_at, winner_id, winning_team, server_version)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        params![round.map, round.mode, round.started_at, round.ended_at, winner_id, round.winning_team, crate::VERSION],
     )?;
     let match_id = tx.last_insert_rowid();
     let mut ratings = Vec::new();
     for ((id, p, before), after) in rows.iter().zip(after) {
         tx.execute(
             "INSERT INTO match_players
-                (match_id, player_id, kills, deaths, score, rating_before, rating_after, shots, hits, headshots)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![match_id, id, p.kills, p.deaths, p.score, before, after, p.shots, p.hits, p.headshots],
+                (match_id, player_id, team, kills, deaths, score, rating_before, rating_after, shots, hits, headshots)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![match_id, id, p.team, p.kills, p.deaths, p.score, before, after, p.shots, p.hits, p.headshots],
         )?;
         tx.execute(
             "INSERT INTO ratings (player_id, mode, rating, rounds, wins, kills, deaths, shots, hits, headshots)
@@ -243,7 +258,7 @@ pub fn save_round(conn: &mut Connection, round: &RoundRecord, now: i64) -> rusql
                 id,
                 round.mode,
                 after,
-                (Some(*id) == winner_id) as i64,
+                won(*id, p) as i64,
                 p.kills,
                 p.deaths,
                 p.shots,
@@ -318,10 +333,12 @@ pub(crate) mod tests {
             started_at: 100,
             ended_at: 200,
             winner: Some(winner.into()),
+            winning_team: None,
             players: players
                 .iter()
                 .map(|&(name, score)| RoundPlayer {
                     name: name.into(),
+                    team: None,
                     kills: score as u16,
                     deaths: 1,
                     score,
@@ -378,6 +395,36 @@ pub(crate) mod tests {
             .query_row("SELECT name FROM matches JOIN players ON players.id = winner_id", [], |r| r.get(0))
             .unwrap();
         assert_eq!(winner, "ada");
+    }
+
+    #[test]
+    fn team_round_rates_teams_and_counts_wins_for_the_team() {
+        let db = TempDb::new("teams");
+        let p = Persist::open(&db.0).unwrap();
+        let mut r = round("ada", &[("ada", 5), ("bob", 1), ("cy", 2)]);
+        (r.mode, r.winner, r.winning_team) = ("team-deathmatch".into(), None, Some(0));
+        for (player, team) in r.players.iter_mut().zip([0, 0, 1]) {
+            player.team = Some(team);
+        }
+        p.send(Job::Round(r));
+        assert_eq!(
+            wait(&p),
+            Reply::RoundSaved { ratings: vec![("ada".into(), 1016.0), ("bob".into(), 1016.0), ("cy".into(), 984.0)] }
+        );
+        let conn = Connection::open(&db.0).unwrap();
+        let wins: Vec<(String, i64, i64)> = conn
+            .prepare(
+                "SELECT name, wins, mp.team FROM ratings JOIN players ON players.id = ratings.player_id
+                 JOIN match_players mp ON mp.player_id = players.id ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(wins, vec![("ada".into(), 1, 0), ("bob".into(), 1, 0), ("cy".into(), 0, 1)]);
+        let team: Option<i64> = conn.query_row("SELECT winning_team FROM matches", [], |r| r.get(0)).unwrap();
+        assert_eq!(team, Some(0));
     }
 
     #[test]

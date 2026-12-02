@@ -68,6 +68,7 @@ var _net_stats := NetStats.new()
 var _health := P.MAX_HEALTH
 var _names := {}  # player_id -> String
 var _colours := {}  # player_id -> 0xRRGGBB, from the server
+var _teams := {}  # player_id -> team ID, from the scoreboard; missing outside team modes
 var _models := {}  # player_id -> Node3D
 ## Vehicle models by vehicle ID. They live under the level, which drops
 ## them when the map changes.
@@ -126,6 +127,7 @@ func _ready() -> void:
     Net.player_joined.connect(_on_player_joined)
     Net.player_colour.connect(_on_player_colour)
     Net.player_left.connect(_on_player_left)
+    Net.scoreboard.connect(_on_scoreboard)
     Net.snapshot_received.connect(_on_snapshot)
     Net.shot_fired.connect(_on_shot_fired)
     Net.killed.connect(_on_killed)
@@ -395,12 +397,36 @@ func _on_player_colour(id: int, colour: int) -> void:
 func _set_colour(id: int, colour: int) -> void:
     _colours[id] = colour
     if _models.has(id):
-        Models.paint(_models[id], Models.colour(colour))
+        Models.paint(_models[id], _colour_of(id))
 
 
-## A player's colour from the server, grey until it says.
+## Teams for the models: in a team mode everyone is drawn in their team's
+## colour, and teammates' name tags show through walls.
+func _on_scoreboard(rows: Array, _team_scores: Array) -> void:
+    var teams := {}
+    for row in rows:
+        if row.team >= 0:
+            teams[row.player_id] = row.team
+    if teams == _teams:
+        return
+    _teams = teams
+    for id in _models:
+        _style_model(id)
+
+
+## A player's colour: their team's in a team mode, or else theirs from the
+## server, grey until it says.
 func _colour_of(id: int) -> Color:
+    if _teams.has(id):
+        return Models.colour(P.TEAMS[_teams[id]].colour)
     return Models.colour(_colours.get(id, 0x808080))
+
+
+func _style_model(id: int) -> void:
+    var model: Node3D = _models[id]
+    Models.paint(model, _colour_of(id))
+    var label: Label3D = model.get_node("Label")
+    label.no_depth_test = _teams.has(id) and _teams.get(id) == _teams.get(Net.player_id, -1)
 
 
 func _on_player_left(id: int) -> void:
@@ -489,6 +515,7 @@ func _on_disconnected() -> void:
     _models.clear()
     _names.clear()
     _colours.clear()
+    _teams.clear()
     _interp.clear()
     _prediction = Prediction.new()
     _has_snapshot = false
@@ -641,10 +668,10 @@ func _model(id: int) -> Node3D:
         return _models[id]
     var root := Models.player()
     root.get_node("Label").text = _names.get(id, "player %d" % id)
-    Models.paint(root, _colour_of(id))
     root.visible = false
     add_child(root)
     _models[id] = root
+    _style_model(id)
     return root
 
 

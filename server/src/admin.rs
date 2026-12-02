@@ -1,7 +1,7 @@
 //! Web admin on its own thread and tokio runtime. Shows live server status
 //! (the round, every weapon's stats and whether it's in play, the players)
 //! with buttons to kick players or end the round, a page that starts a new
-//! round with another map, weapons and spawn weapon, and the leaderboard,
+//! round with another map, mode, weapons and spawn weapon, and the leaderboard,
 //! round history and analytics (`stats`) from the database.
 //!
 //! The game loop stays synchronous. It publishes a `Status` through a watch
@@ -31,7 +31,8 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use tokio::sync::{oneshot, watch};
 
 use crate::map::{valid_map_name, Map};
-use crate::protocol::{Weapon, MAX_BOT_SKILL, MAX_PLAYERS, TICK_RATE};
+use crate::mode::MODES;
+use crate::protocol::{Weapon, MAX_BOT_SKILL, MAX_PLAYERS, TEAMS, TICK_RATE};
 use crate::sim::SpawnWeapon;
 
 mod stats;
@@ -53,6 +54,8 @@ pub struct Status {
     pub intermission: Option<Option<String>>,
     pub secs_left: u32,
     pub score_limit: i16,
+    /// Each team's score, by team ID; empty outside team modes.
+    pub team_scores: Vec<i16>,
     pub settings: Settings,
     pub players: Vec<PlayerStatus>,
 }
@@ -79,6 +82,7 @@ const INTERMISSIONS: (u32, u32) = (1, 600);
 pub struct PlayerStatus {
     pub id: u8,
     pub name: String,
+    pub team: Option<u8>,
     pub score: i16,
     pub kills: u16,
     pub deaths: u16,
@@ -97,9 +101,10 @@ pub struct PlayerStatus {
 pub enum Action {
     Kick(u8),
     EndRound,
-    /// Starts a new round now on `map`, with `weapons` (at least one) in play,
-    /// and `spawn` as the spawn weapon from now on if set.
-    NewRound { map: Arc<Map>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon> },
+    /// Starts a new round now on `map`, in `mode` (one of `MODES`) if set,
+    /// with `weapons` (at least one) in play, and `spawn` as the spawn weapon
+    /// from now on if set.
+    NewRound { map: Arc<Map>, mode: Option<&'static str>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon> },
     /// Applies the settings from now on, the round under way included.
     Settings(Settings),
 }
@@ -218,6 +223,12 @@ fn live_html(s: &AppState) -> String {
         0 => "Off".to_string(),
         n => format!("Fill to {n}, skill {}", skill_range(st.settings.bot_skill)),
     };
+    let teams: String = st
+        .team_scores
+        .iter()
+        .enumerate()
+        .map(|(t, score)| format!(r#"<div><dt>{}{} team</dt><dd>{score}</dd></div>"#, swatch(TEAMS[t].1), TEAMS[t].0))
+        .collect();
     let _ = write!(
         h,
         r#"<dl class="stats">
@@ -226,6 +237,7 @@ fn live_html(s: &AppState) -> String {
 <div><dt>Phase</dt><dd>{phase}</dd></div>
 <div><dt>Time left</dt><dd>{}</dd></div>
 <div><dt>Score limit</dt><dd>{limit}</dd></div>
+{teams}
 <div><dt>Random spawn weapons</dt><dd>{random}</dd></div>
 <div><dt>Players</dt><dd>{people} + {bots} {}</dd></div>
 <div><dt>Bots</dt><dd>{lobby}</dd></div>
@@ -252,9 +264,12 @@ fn live_html(s: &AppState) -> String {
         h.push_str("<p class=\"muted\">No one is playing.</p>");
         return h;
     }
-    h.push_str(
-        "<div class=\"scroll\"><table><thead><tr><th class=n>#</th><th>Player</th><th class=n>Score</th><th class=n>K</th><th class=n>D</th>\
+    let team_mode = !st.team_scores.is_empty();
+    let _ = write!(
+        h,
+        "<div class=\"scroll\"><table><thead><tr><th class=n>#</th><th>Player</th>{}<th class=n>Score</th><th class=n>K</th><th class=n>D</th>\
          <th class=n>Rating</th><th class=n>Ping</th><th>Address</th><th>State</th><th><span class=\"sr\">Actions</span></th></tr></thead><tbody>",
+        if team_mode { "<th>Team</th>" } else { "" },
     );
     for p in &st.players {
         let name = if s.db.is_some() {
@@ -265,13 +280,18 @@ fn live_html(s: &AppState) -> String {
         let name = format!("{}{name}", swatch(p.colour));
         let state = if p.alive { format!("{} hp", p.health) } else { r#"<span class="down">dead</span>"#.into() };
         let rating = p.rating.map_or("-".into(), |r| format!("{r:.0}"));
+        let team = match p.team.filter(|_| team_mode) {
+            Some(t) => format!("<td>{}{}</td>", swatch(TEAMS[t as usize].1), TEAMS[t as usize].0),
+            None if team_mode => "<td>-</td>".into(),
+            None => String::new(),
+        };
         let addr = match p.bot_skill {
             Some(skill) => format!(r#"<span class="badge">bot</span> skill {skill}"#),
             None => esc(&p.addr),
         };
         let _ = write!(
             h,
-            r##"<tr><td class=n>{}</td><td>{name}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{rating}</td><td class=n>{} ms</td><td>{addr}</td><td>{state}</td><td class="actions"><button class="danger small" hx-post="/kick/{}" hx-target="#flash" hx-confirm="Kick {name_esc}?" aria-label="Kick {name_esc}">Kick</button></td></tr>"##,
+            r##"<tr><td class=n>{}</td><td>{name}</td>{team}<td class=n>{}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{rating}</td><td class=n>{} ms</td><td>{addr}</td><td>{state}</td><td class="actions"><button class="danger small" hx-post="/kick/{}" hx-target="#flash" hx-confirm="Kick {name_esc}?" aria-label="Kick {name_esc}">Kick</button></td></tr>"##,
             p.id,
             p.score,
             p.kills,
@@ -355,10 +375,23 @@ fn round_form(s: &AppState, maps: &[String]) -> String {
         r#"</select>
 <p class="hint" id="map-hint">The .map files in {dir}. Now playing: {}.</p>
 </fieldset>
+<fieldset><legend>Mode</legend>
+<p class="hint">The score and time limits stay as they are (see Settings). Ratings are kept per mode.</p>
+<div class="choices">{}</div>
+</fieldset>
 <fieldset><legend>Weapons in play</legend>
 <p class="hint">Spawners for weapons that are off stay empty.</p>
 <div class="choices">"#,
-        esc(&st.map)
+        esc(&st.map),
+        MODES
+            .iter()
+            .map(|(name, about)| {
+                let checked = if *name == st.mode { " checked" } else { "" };
+                format!(
+                    r#"<label class="choice"><input type="radio" name="mode" value="{name}"{checked}><span class="choice-name">{name}</span><span class="choice-info">{about}</span></label>"#
+                )
+            })
+            .collect::<String>(),
     );
     for w in Weapon::ALL {
         let ws = w.stats();
@@ -462,7 +495,7 @@ fn settings_form(s: &AppState) -> String {
         ),
         number("skill_max", "Highest skill", st.bot_skill.1 as u32, (0, skill), "Bots in the game now pick a new skill as soon as the range changes."),
         "</fieldset>\n<fieldset><legend>Rounds</legend>".to_string(),
-        number("score_limit", "Score limit", st.score_limit as u32, (0, i16::MAX as u32), "Kills to win a round, 0 for none."),
+        number("score_limit", "Score limit", st.score_limit as u32, (0, i16::MAX as u32), "Kills to win a round (a team's, in team modes), 0 for none."),
         number("time_limit", "Round length (seconds)", st.time_limit_secs, TIME_LIMITS, "At the end the leader wins, or it's a draw."),
         number("intermission", "Intermission (seconds)", st.intermission_secs, INTERMISSIONS, "The pause between rounds."),
         "</fieldset>".to_string(),
@@ -513,8 +546,8 @@ async fn end_round(State(s): State<Shared>, headers: HeaderMap) -> Response {
 
 /// Reads the chosen map file here, off the game loop, so a missing or broken
 /// one is reported without touching the game, then hands it over with the
-/// checked weapons and spawn weapon. Leaving the spawn weapon out keeps the
-/// current rule.
+/// mode, the checked weapons and the spawn weapon. Leaving the mode or spawn
+/// weapon out keeps the current one.
 async fn new_round(State(s): State<Shared>, headers: HeaderMap, Form(form): Form<Vec<(String, String)>>) -> Response {
     if !headers.contains_key("hx-request") {
         return forbidden();
@@ -525,6 +558,13 @@ async fn new_round(State(s): State<Shared>, headers: HeaderMap, Form(form): Form
     if !valid_map_name(&name) {
         return flash("error", "Pick a map.");
     }
+    let mode = match form.iter().find(|(k, _)| k == "mode") {
+        None => None,
+        Some((_, v)) => match MODES.iter().find(|(m, _)| m == v) {
+            Some(&(m, _)) => Some(m),
+            None => return flash("error", "Pick a mode."),
+        },
+    };
     if weapons.is_empty() {
         return flash("error", "Pick at least one weapon.");
     }
@@ -540,7 +580,7 @@ async fn new_round(State(s): State<Shared>, headers: HeaderMap, Form(form): Form
     };
     let path = s.maps.join(format!("{name}.map"));
     match tokio::task::spawn_blocking(move || Map::load(&path).map_err(|e| e.to_string())).await {
-        Ok(Ok(map)) => command(&s, &headers, Action::NewRound { map: Arc::new(map), weapons, spawn }).await,
+        Ok(Ok(map)) => command(&s, &headers, Action::NewRound { map: Arc::new(map), mode, weapons, spawn }).await,
         Ok(Err(e)) => flash("error", &format!("Can't load {name}.map: {e}")),
         Err(e) => flash("error", &e.to_string()),
     }
@@ -669,6 +709,10 @@ async fn leaderboard(State(s): State<Shared>) -> Response {
     page("Leaderboard", &h).into_response()
 }
 
+/// SQL that's true when the `match_players` row `mp` won its match `m`:
+/// the player did, or their team.
+pub(crate) const WON: &str = "(m.winner_id IS mp.player_id OR (mp.team IS NOT NULL AND mp.team IS m.winning_team))";
+
 struct MatchRow {
     id: i64,
     map: String,
@@ -676,11 +720,21 @@ struct MatchRow {
     started_at: i64,
     ended_at: i64,
     winner: Option<String>,
+    winning_team: Option<u8>,
     players: i64,
 }
 
+impl MatchRow {
+    fn winner_html(&self) -> String {
+        match self.winning_team.and_then(|t| TEAMS.get(t as usize)) {
+            Some(&(name, colour)) => format!("{}{name} team", swatch(colour)),
+            None => winner_html(&self.winner),
+        }
+    }
+}
+
 const MATCH_COLUMNS: &str = "m.id, m.map, m.mode, m.started_at, m.ended_at, w.name,
-    (SELECT count(*) FROM match_players mp WHERE mp.match_id = m.id)
+    (SELECT count(*) FROM match_players mp WHERE mp.match_id = m.id), m.winning_team
     FROM matches m LEFT JOIN players w ON w.id = m.winner_id";
 
 fn match_row(r: &rusqlite::Row) -> rusqlite::Result<MatchRow> {
@@ -692,6 +746,7 @@ fn match_row(r: &rusqlite::Row) -> rusqlite::Result<MatchRow> {
         ended_at: r.get(4)?,
         winner: r.get(5)?,
         players: r.get(6)?,
+        winning_team: r.get(7)?,
     })
 }
 
@@ -729,7 +784,7 @@ async fn matches(State(s): State<Shared>, Query(q): Query<HashMap<String, String
                 esc(&m.map),
                 esc(&m.mode),
                 clock(m.ended_at - m.started_at),
-                winner_html(&m.winner),
+                m.winner_html(),
                 m.players,
             );
         }
@@ -752,9 +807,9 @@ async fn match_detail(State(s): State<Shared>, Path(id): Path<i64>) -> Response 
         let Some(m) = c.query_row(&sql, [id], match_row).optional()? else { return Ok(None) };
         let mut stmt = c.prepare(
             "SELECT p.name, mp.score, mp.kills, mp.deaths, mp.rating_before, mp.rating_after, mp.shots, mp.hits,
-                    mp.headshots
+                    mp.headshots, mp.team
              FROM match_players mp JOIN players p ON p.id = mp.player_id
-             WHERE mp.match_id = ? ORDER BY mp.score DESC, mp.kills DESC, p.name",
+             WHERE mp.match_id = ? ORDER BY mp.team, mp.score DESC, mp.kills DESC, p.name",
         )?;
         let players = stmt
             .query_map([id], |r| {
@@ -766,6 +821,7 @@ async fn match_detail(State(s): State<Shared>, Path(id): Path<i64>) -> Response 
                     r.get::<_, f64>(4)?,
                     r.get::<_, f64>(5)?,
                     (r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, i64>(8)?),
+                    r.get::<_, Option<u8>>(9)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -784,16 +840,24 @@ async fn match_detail(State(s): State<Shared>, Path(id): Path<i64>) -> Response 
         esc(&m.mode),
         time_html(m.ended_at),
         clock(m.ended_at - m.started_at),
-        winner_html(&m.winner),
+        m.winner_html(),
     );
-    h.push_str(
-        "<table><thead><tr><th>Player</th><th class=n>Score</th><th class=n>Kills</th><th class=n>Deaths</th>\
+    let team_mode = players.iter().any(|p| p.7.is_some());
+    let _ = write!(
+        h,
+        "<table><thead><tr><th>Player</th>{}<th class=n>Score</th><th class=n>Kills</th><th class=n>Deaths</th>\
          <th class=n>Accuracy</th><th class=n>Headshots</th><th class=n>Rating</th><th class=n>Change</th></tr></thead><tbody>",
+        if team_mode { "<th>Team</th>" } else { "" },
     );
-    for (name, score, kills, deaths, before, after, (shots, hits, headshots)) in &players {
+    for (name, score, kills, deaths, before, after, (shots, hits, headshots), team) in &players {
+        let team = match team.and_then(|t| TEAMS.get(t as usize)) {
+            Some(&(team, colour)) => format!("<td>{}{team}</td>", swatch(colour)),
+            None if team_mode => "<td>-</td>".into(),
+            None => String::new(),
+        };
         let _ = write!(
             h,
-            r#"<tr><td><a href="/players/{}">{}</a></td><td class=n>{score}</td><td class=n>{kills}</td><td class=n>{deaths}</td><td class=n>{}</td><td class=n>{headshots}</td><td class=n>{after:.0}</td><td class=n>{}</td></tr>"#,
+            r#"<tr><td><a href="/players/{}">{}</a></td>{team}<td class=n>{score}</td><td class=n>{kills}</td><td class=n>{deaths}</td><td class=n>{}</td><td class=n>{headshots}</td><td class=n>{after:.0}</td><td class=n>{}</td></tr>"#,
             url_part(name),
             esc(name),
             pct(*hits, *shots),
@@ -835,12 +899,12 @@ async fn player(State(s): State<Shared>, Path(name): Path<String>) -> Response {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut stmt = c.prepare(
+        let mut stmt = c.prepare(&format!(
             "SELECT m.id, m.ended_at, m.map, m.mode, mp.score, mp.kills, mp.deaths, mp.rating_before,
-                    mp.rating_after, m.winner_id IS ?1, mp.shots, mp.hits
+                    mp.rating_after, {WON}, mp.shots, mp.hits
              FROM match_players mp JOIN matches m ON m.id = mp.match_id
-             WHERE mp.player_id = ?1 ORDER BY m.id DESC LIMIT ?2",
-        )?;
+             WHERE mp.player_id = ?1 ORDER BY m.id DESC LIMIT ?2"
+        ))?;
         let recent = stmt
             .query_map(params![id, PAGE_SIZE], |r| {
                 Ok((

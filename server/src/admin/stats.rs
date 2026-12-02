@@ -9,7 +9,7 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use rusqlite::{Connection, OptionalExtension, Params};
 
-use super::{duration, esc, kd, page, pct, query, time_html, url_part, Shared};
+use super::{duration, esc, kd, page, pct, query, time_html, url_part, Shared, WON};
 
 /// Leaders need this many rounds, so one lucky round doesn't top a table.
 const MIN_ROUNDS: i64 = 5;
@@ -47,7 +47,7 @@ impl Totals {
 /// clause, or empty) keeps.
 fn totals_by(c: &Connection, key: &str, filter: &str, params: impl Params) -> rusqlite::Result<Vec<Totals>> {
     let sql = format!(
-        "SELECT {key}, count(*), sum(m.winner_id IS mp.player_id), sum(mp.kills), sum(mp.deaths), sum(mp.shots),
+        "SELECT {key}, count(*), sum({WON}), sum(mp.kills), sum(mp.deaths), sum(mp.shots),
                 sum(mp.hits), sum(mp.headshots), sum(m.ended_at - m.started_at)
          FROM match_players mp JOIN players p ON p.id = mp.player_id JOIN matches m ON m.id = mp.match_id
          {filter} GROUP BY {key} ORDER BY count(*) DESC, {key}"
@@ -565,7 +565,7 @@ mod tests {
     use crate::persist::{open_db, save_round, RoundPlayer, RoundRecord};
 
     fn player(name: &str, kills: u16, deaths: u16, shots: u16, hits: u16, headshots: u16) -> RoundPlayer {
-        RoundPlayer { name: name.into(), kills, deaths, score: kills as i16, shots, hits, headshots }
+        RoundPlayer { name: name.into(), team: None, kills, deaths, score: kills as i16, shots, hits, headshots }
     }
 
     fn round(map: &str, ended_at: i64, winner: &str, players: Vec<RoundPlayer>) -> RoundRecord {
@@ -575,6 +575,7 @@ mod tests {
             started_at: ended_at - 300,
             ended_at,
             winner: Some(winner.into()),
+            winning_team: None,
             players,
         }
     }

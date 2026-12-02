@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{Nav, Offline};
 use crate::game::Game;
 use crate::map::{Map, Vec3};
-use crate::mode::Deathmatch;
+use crate::mode::{Deathmatch, Rules};
 use crate::protocol::{ServerMsg, Weapon, MAX_HEALTH, TICK_RATE};
 use crate::sim::WeaponRules;
 
@@ -31,7 +31,7 @@ fn play(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32) -> Played {
 /// As `play`, with `setup` run on the game once the bots are in.
 fn play_after(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32, setup: impl FnOnce(&mut Game)) -> Played {
     let nav = Arc::new(Nav::build(&map));
-    let mode = Deathmatch { score_limit: 0, time_limit_ticks: u32::MAX / 2, weapons: rules };
+    let mode = Deathmatch(Rules { score_limit: 0, time_limit_ticks: u32::MAX / 2, weapons: rules });
     let bots: Vec<_> = skills.iter().enumerate().map(|(i, &skill)| (format!("b{i} (bot)"), skill)).collect();
     let mut offline = Offline::new(Game::new(map, Box::new(mode), 300), nav, &bots, 1000);
     setup(&mut offline.game);
@@ -63,6 +63,18 @@ fn skill_0_stands_still_and_skill_1_only_walks() {
     assert!(p.trail[0].windows(2).all(|w| w[0] == w[1]), "skill 0 moved");
     let walked: f32 = p.trail[1].windows(2).map(|w| super::nav::flat_dist(w[0], w[1])).sum();
     assert!(walked > 30.0, "skill 1 walked {walked} m");
+    assert_eq!(shots_by(&p, 0) + shots_by(&p, 1), 0);
+}
+
+#[test]
+fn bots_leave_teammates_alone() {
+    let together = |g: &mut Game| {
+        for id in [0, 1] {
+            g.scores.get_mut(&id).unwrap().team = Some(1);
+            g.world.set_team(id, Some(1));
+        }
+    };
+    let p = play_after(load("duel"), WeaponRules::default(), &[10, 10], 30, together);
     assert_eq!(shots_by(&p, 0) + shots_by(&p, 1), 0);
 }
 

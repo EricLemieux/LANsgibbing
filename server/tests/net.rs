@@ -11,7 +11,7 @@ use lansgibbing_server::protocol::{
 use lansgibbing_server::bot::{self, NavCache};
 use lansgibbing_server::game::Game;
 use lansgibbing_server::map::{fnv1a, Map};
-use lansgibbing_server::mode::Deathmatch;
+use lansgibbing_server::mode::{Deathmatch, Rules};
 use lansgibbing_server::server::{BotSettings, Server};
 use lansgibbing_server::sim::{SpawnWeapon, WeaponRules};
 use rusty_enet::{Event, Host, HostSettings, Packet, PeerID};
@@ -72,7 +72,7 @@ fn start_full(
     bots: BotSettings,
 ) -> (SocketAddr, Option<SocketAddr>) {
     let map = std::sync::Arc::new(Map::parse(map).unwrap());
-    let mode = Deathmatch { score_limit, time_limit_ticks: 600 * TICK_RATE as u32, weapons };
+    let mode = Deathmatch(Rules { score_limit, time_limit_ticks: 600 * TICK_RATE as u32, weapons });
     let game = Game::new(map, Box::new(mode), 10 * TICK_RATE as u32);
     let persist = db.map(|path| lansgibbing_server::persist::Persist::open(path).unwrap());
     let mut server = Server::bind("127.0.0.1:0", game, persist).unwrap();
@@ -204,7 +204,7 @@ fn join_move_and_snapshot() {
     );
     assert!(msgs.iter().any(|m| matches!(m, ServerMsg::MatchState { phase: 1, score_limit: 20, winner: None, .. })));
     c.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Spawned { player_id, .. } if *player_id == id)));
-    c.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Scoreboard(rows) if rows.len() == 1)));
+    c.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Scoreboard { rows, .. } if rows.len() == 1)));
 
     c.wait_until(|c| c.latest_snapshot().is_some());
     let (_, ack, entities) = c.latest_snapshot().unwrap();
@@ -297,7 +297,7 @@ fn spectators_watch_without_playing() {
     // A spectator's name needn't be free, since nobody sees it.
     let mut eye = Client::connect(addr);
     eye.spectate("ada");
-    eye.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Scoreboard(rows) if rows.len() == 1)));
+    eye.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Scoreboard { rows, .. } if rows.len() == 1)));
     let msgs = eye.take();
     assert!(msgs.iter().any(|m| matches!(m, ServerMsg::MapData { .. })), "{msgs:?}");
     assert!(msgs.iter().any(|m| matches!(m, ServerMsg::MatchState { .. })), "{msgs:?}");
@@ -444,7 +444,7 @@ impl Drop for TempDb {
 
 fn ratings(c: &Client) -> Option<Vec<(u8, u16)>> {
     c.inbox.iter().rev().find_map(|m| match m {
-        ServerMsg::Scoreboard(rows) => Some(rows.iter().map(|r| (r.player_id, r.rating)).collect()),
+        ServerMsg::Scoreboard { rows, .. } => Some(rows.iter().map(|r| (r.player_id, r.rating)).collect()),
         _ => None,
     })
 }
@@ -697,6 +697,27 @@ fn admin_starts_a_new_round_on_another_map() {
     let mut b = Client::connect(addr);
     b.hello("bob");
     b.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::MapData { name, .. } if name == "duel")));
+
+    // The form lists every mode, and switching puts the two on opposite teams.
+    assert!(page.contains(r#"name="mode" value="deathmatch" checked"#), "{page}");
+    assert!(post("map=duel&weapon=rifle&mode=capture").contains("Pick a mode."));
+    let flash = post("map=duel&weapon=rifle&mode=team-deathmatch");
+    assert!(flash.contains("The mode is now team-deathmatch."), "{flash}");
+    b.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::MapData { mode, .. } if mode == "team-deathmatch")));
+    b.wait_until(|c| {
+        c.inbox.iter().any(|m| match m {
+            ServerMsg::Scoreboard { rows, teams } => {
+                let mut on: Vec<_> = rows.iter().map(|r| r.team).collect();
+                on.sort();
+                teams.len() == 2 && on == [Some(0), Some(1)]
+            }
+            _ => false,
+        })
+    });
+    let live = http(web, "GET", "/live", false).1;
+    assert!(live.contains("<dt>Mode</dt><dd>team-deathmatch</dd>") && live.contains("red team</dt>"), "{live}");
+    let page = http(web, "GET", "/round", false).1;
+    assert!(page.contains(r#"name="mode" value="team-deathmatch" checked"#), "{page}");
 }
 
 #[test]

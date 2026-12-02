@@ -12,8 +12,10 @@ extends RefCounted
 ##   A box whose material (CSGBox3D.material, or the mesh box's
 ##   material_override or mesh material) is a StandardMaterial3D takes its
 ##   albedo colour; the Map tab sets these. Other boxes get the game's default.
-## - Every Marker3D whose name starts with "Spawn" is a spawn point. Its Y
-##   rotation is the direction players face when they spawn there.
+## - Every SpawnPoint node (tools/spawn_point.gd; Add Node > SpawnPoint), and
+##   every other Marker3D whose name starts with "Spawn", is a spawn point.
+##   Its Y rotation is the direction players face when they spawn there. A
+##   SpawnPoint's team, if it has one, keeps it for that team in team modes.
 ## - Every WeaponSpawner node (tools/weapon_spawner.gd; Add Node >
 ##   WeaponSpawner) is a weapon spawner, for the weapon picked in its
 ##   inspector, or a random one.
@@ -29,6 +31,7 @@ extends RefCounted
 ## - The map name is the output file's name without the extension.
 
 const P := preload("res://net/protocol.gd")
+const SpawnPointScript := preload("res://tools/spawn_point.gd")
 const SpawnerScript := preload("res://tools/weapon_spawner.gd")
 const VehicleSpawnerScript := preload("res://tools/vehicle_spawner.gd")
 const HealthPackScript := preload("res://tools/health_pack.gd")
@@ -53,7 +56,7 @@ static func kind_of(node: Node) -> Kind:
 		return Kind.HEALTH
 	if node.get_script() == BarrelScript:
 		return Kind.BARREL
-	if node is Marker3D and node.name.begins_with("Spawn"):
+	if node.get_script() == SpawnPointScript or (node is Marker3D and node.get_script() == null and node.name.begins_with("Spawn")):
 		return Kind.SPAWN
 	return Kind.NONE
 
@@ -89,7 +92,7 @@ static func box_colour(node: Node) -> Color:
 ## {"ok": bool, "message": String}: what it wrote, or why it didn't.
 static func write(root: Node, out: String, source: String) -> Dictionary:
 	var boxes: Array[Dictionary] = []  # {aabb: AABB in the scene, size, centre, angles: (yaw, pitch, roll), colour}
-	var spawns: Array[Transform3D] = []
+	var spawns: Array[Dictionary] = []  # {transform: Transform3D, team: String}, team "" for any
 	var weapons: Array[Dictionary] = []  # {pos: Vector3, name: String}, name "" for random
 	var vehicles: Array[Dictionary] = []  # {transform: Transform3D, name: String}
 	var health_packs: Array[Vector3] = []
@@ -126,8 +129,10 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 			line += " colour " + b.colour.to_html(false)
 			coloured += 1
 		lines.append(line)
-	for t in spawns:
-		lines.append("spawn %s" % _nums([t.origin.x, t.origin.y, t.origin.z, t.basis.get_euler().y]))
+	for s in spawns:
+		var t: Transform3D = s.transform
+		var line := "spawn %s" % _nums([t.origin.x, t.origin.y, t.origin.z, t.basis.get_euler().y])
+		lines.append(line if s.team.is_empty() else "%s %s" % [line, s.team])
 	for w in weapons:
 		var line := "weapon %s" % _nums([w.pos.x, w.pos.y, w.pos.z])
 		lines.append(line if w.name.is_empty() else "%s %s" % [line, w.name])
@@ -148,7 +153,7 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 		out, boxes.size(), rotated, coloured, spawns.size(), weapons.size(), vehicles.size(), health_packs.size(), barrels.size()]}
 
 
-static func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transform3D], weapons: Array[Dictionary], vehicles: Array[Dictionary], health_packs: Array[Vector3], barrels: Array[Vector3], errors: Array[String]) -> void:
+static func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Dictionary], weapons: Array[Dictionary], vehicles: Array[Dictionary], health_packs: Array[Vector3], barrels: Array[Vector3], errors: Array[String]) -> void:
 	match kind_of(node):
 		Kind.BOX:
 			var size := box_size(node)
@@ -183,7 +188,10 @@ static func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Transfo
 		Kind.BARREL:
 			barrels.append(_scene_transform(node).origin)
 		Kind.SPAWN:
-			spawns.append(_scene_transform(node))
+			var team: String = node.team_name() if node.get_script() == SpawnPointScript else ""
+			if node.get_script() == SpawnPointScript and node.team >= 0 and team.is_empty():
+				errors.append("%s: no team with ID %d" % [node.name, node.team])
+			spawns.append({"transform": _scene_transform(node), "team": team})
 		_:
 			if node is Marker3D and node.name.begins_with("Weapon"):
 				# Weapon spawners used to be markers named for their weapon.

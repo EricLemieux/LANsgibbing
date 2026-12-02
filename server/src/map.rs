@@ -23,7 +23,7 @@
 //! them all.
 
 use crate::protocol::{
-    VehicleKind, Weapon, CROUCH_DROP, PLAYER_HEIGHT, PLAYER_HALF_WIDTH, STEP_HEIGHT, WALKABLE_NORMAL_Y,
+    team_from_name, VehicleKind, Weapon, CROUCH_DROP, PLAYER_HEIGHT, PLAYER_HALF_WIDTH, STEP_HEIGHT, WALKABLE_NORMAL_Y,
 };
 
 pub type Vec3 = [f32; 3];
@@ -80,10 +80,13 @@ struct Slab {
     hi: f32,
 }
 
+/// Where a player can appear. One with a `team` is only for that team, in
+/// team modes; every mode uses every spawn otherwise.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spawn {
     pub pos: Vec3,
     pub yaw: f32,
+    pub team: Option<u8>,
 }
 
 /// Where a weapon appears. `weapon` None picks a random one each time the
@@ -244,11 +247,19 @@ impl Map {
                     }
                 }
                 "spawn" => {
-                    let v = expect(nums(&rest)?, 4)?;
+                    let (coords, team) = match rest[..] {
+                        [.., name] if rest.len() == 5 => (&rest[..4], Some(name)),
+                        _ => (&rest[..], None),
+                    };
+                    let v = expect(nums(coords)?, 4)?;
+                    let team = match team {
+                        Some(name) => Some(team_from_name(name).ok_or_else(|| err(n, format!("unknown team {name:?}")))?),
+                        None => None,
+                    };
                     if spawns.len() == MAX_SPAWNS {
                         return Err(err(n, format!("more than {MAX_SPAWNS} spawns")));
                     }
-                    spawns.push((n, Spawn { pos: [v[0], v[1], v[2]], yaw: v[3] }));
+                    spawns.push((n, Spawn { pos: [v[0], v[1], v[2]], yaw: v[3], team }));
                 }
                 "weapon" => {
                     let (coords, name) = match rest[..] {
@@ -1075,7 +1086,7 @@ bounds -20 -20 20 20
 box -1 0 -1 1 2 1   # cube
 box 15 0 15 16 3 16 colour 3366cc
 spawn 10 0 0 1.5708
-spawn -10 0 0 -1.5708
+spawn -10 0 0 -1.5708 blue
 weapon 0 2 0 sniper # on the cube
 weapon 5 0 5
 vehicle -8 0 8 0.5   # a car, the default
@@ -1095,6 +1106,7 @@ barrel 3 0 -4
             ]
         );
         assert_eq!(m.spawns.len(), 2);
+        assert_eq!((m.spawns[0].team, m.spawns[1].team), (None, Some(1)));
         assert_eq!(
             m.weapons,
             vec![
@@ -1121,6 +1133,7 @@ barrel 3 0 -4
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 4 0 4 6 1 6\nspawn 5 0 5 0\n", "overlaps a box"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 20 0 5 0\n", "outside"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 nan 0\n", "bad number"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0 green\n", "unknown team \"green\""),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nwall 1\n", "unknown keyword"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nweapon 1 0 1 bow\n", "unknown weapon \"bow\""),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nweapon 1 0\n", "takes 3 numbers"),

@@ -178,7 +178,7 @@ func _initialize() -> void:
 			spawn_yaw = yaw
 			if new_map_seen and new_spawn == null:
 				new_spawn = pos)
-	net.scoreboard.connect(func(rows: Array) -> void:
+	net.scoreboard.connect(func(rows: Array, _teams: Array) -> void:
 		for row in rows:
 			if row.player_id == net.player_id:
 				my_rating = row.rating)
@@ -187,7 +187,7 @@ func _initialize() -> void:
 		if phase == "awaiting_map" and m.name == opts.new_map:
 			new_map_seen = true)
 	net.pickups.connect(func(weapons: Array, _health: Array, _barrels: Array) -> void: pickups = weapons)
-	net.match_state.connect(func(phase: int, _ends: int, _limit: int, winner: int) -> void:
+	net.match_state.connect(func(phase: int, _ends: int, _limit: int, winner: int, _team: int) -> void:
 		phase_seen.append(phase)
 		if phase == P.PHASE_INTERMISSION and winner == net.player_id:
 			won_round = true)

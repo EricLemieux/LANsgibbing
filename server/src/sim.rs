@@ -11,7 +11,7 @@ use crate::protocol::{
     GRAVITY, HEAD_RADIUS, HEALTH_PACK_HALF_WIDTH, HEALTH_PACK_HEIGHT, HEALTH_RESPAWN_TICKS, JUMP_SPEED, MAX_HEALTH, SPRAY_SHOTS,
     MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HALF_WIDTH, PLAYER_HEIGHT,
     RESPAWN_TICKS, ROADKILL_SPEED, ROCKET_LIFETIME_TICKS, ROCKET_SPEED, SPLASH_RADIUS, SPRINT_LEAN, SPRINT_SPEED,
-    TICK_RATE, VEHICLE_COLOUR, VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RESPAWN_TICKS,
+    TEAMS, TICK_RATE, VEHICLE_COLOUR, VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RESPAWN_TICKS,
 };
 use crate::rng::Rng;
 use crate::vehicle::{self, rotate, slerp, Controls, Quat, Vehicle};
@@ -96,6 +96,8 @@ pub struct Player {
     pub vehicle: Option<usize>,
     /// Their model colour. A vehicle takes it from whoever starts driving.
     pub colour: u32,
+    /// Their team in a team mode. Teammates can't hurt each other.
+    pub team: Option<u8>,
 }
 
 impl Player {
@@ -121,7 +123,14 @@ impl Player {
             last_input_seq: 0,
             vehicle: None,
             colour: VEHICLE_COLOUR,
+            team: None,
         }
+    }
+
+    /// The colour they're drawn in: their team's in a team mode, or else
+    /// their own.
+    pub fn shown_colour(&self) -> u32 {
+        self.team.map_or(self.colour, |t| TEAMS[t as usize].1)
     }
 
     fn eye(&self) -> Vec3 {
@@ -428,8 +437,24 @@ impl World {
         let Some(Some(p)) = self.players.get_mut(id as usize) else { return };
         p.colour = colour;
         if let Some(car) = p.vehicle.map(|v| &mut self.vehicles[v]).filter(|c| c.driver() == Some(id)) {
-            car.colour = colour;
+            car.colour = p.shown_colour();
         }
+    }
+
+    /// Puts a player on a team, or none. It takes effect at once, but they
+    /// only move to their team's spawns the next time they spawn.
+    pub fn set_team(&mut self, id: u8, team: Option<u8>) {
+        let Some(Some(p)) = self.players.get_mut(id as usize) else { return };
+        p.team = team;
+        if let Some(car) = p.vehicle.map(|v| &mut self.vehicles[v]).filter(|c| c.driver() == Some(id)) {
+            car.colour = p.shown_colour();
+        }
+    }
+
+    /// True if `a` and `b` are different players on the same team.
+    pub fn teammates(&self, a: u8, b: u8) -> bool {
+        let team = |id| self.player(id).and_then(|p| p.team);
+        a != b && team(a).is_some() && team(a) == team(b)
     }
 
     /// Fills every weapon spawner and puts back every health pack and
@@ -457,11 +482,19 @@ impl World {
     }
 
     pub fn add_player(&mut self, id: u8, name: String) {
-        let spawn = self.pick_spawn(id);
+        self.add_player_on(id, name, None);
+    }
+
+    /// Adds a player on `team`, at one of that team's spawns.
+    pub fn add_player_on(&mut self, id: u8, name: String, team: Option<u8>) {
         let weapon = self.spawn_weapon();
-        let mut p = Player::new(name, spawn, weapon);
+        let mut p = Player::new(name, self.map.spawns[0], weapon);
         p.colour = DEFAULT_COLOURS[id as usize];
+        p.team = team;
         self.players[id as usize] = Some(p);
+        let spawn = self.pick_spawn(id);
+        let p = self.players[id as usize].as_mut().unwrap();
+        (p.pos, p.yaw) = (spawn.pos, spawn.yaw);
         self.events.push(GameEvent::Spawned { player: id, pos: spawn.pos, yaw: spawn.yaw });
     }
 
@@ -608,7 +641,7 @@ impl World {
                 Some(Target::Player(victim, head)) if self.damage_enabled => {
                     self.damage(shooter, victim, if head { stats.headshot_damage } else { stats.damage }, KillCause::Shot);
                 }
-                Some(Target::Vehicle(v)) => self.damage_vehicle(v, Some(shooter), stats.damage),
+                Some(Target::Vehicle(v)) => self.attack_vehicle(v, Some(shooter), stats.damage),
                 Some(Target::Barrel(b)) => self.damage_barrel(b, Some(shooter), stats.damage),
                 _ => {}
             }
@@ -868,7 +901,7 @@ impl World {
             }
         }
         for (v, amount) in blast.vehicles {
-            self.damage_vehicle(v, owner, amount);
+            self.attack_vehicle(v, owner, amount);
         }
         for (b, amount) in blast.barrels {
             self.damage_barrel(b, owner, amount);
@@ -911,6 +944,17 @@ impl World {
         d < 1e-3 || self.map.raycast(a, scale(sub(b, a), 1.0 / d), d) >= d - 1e-3
     }
 
+    /// Damages a vehicle on purpose, as shots and blasts do: one with any of
+    /// the attacker's teammates inside takes none.
+    fn attack_vehicle(&mut self, v: usize, attacker: Option<u8>, amount: u16) {
+        if let Some(a) = attacker
+            && self.vehicles[v].occupants.iter().any(|&id| self.teammates(a, id))
+        {
+            return;
+        }
+        self.damage_vehicle(v, attacker, amount);
+    }
+
     /// Takes health off a vehicle. Destroyed vehicles blow up later in the
     /// tick (see `blow_up_wrecks`), blamed on `attacker`.
     fn damage_vehicle(&mut self, v: usize, attacker: Option<u8>, amount: u16) {
@@ -925,8 +969,9 @@ impl World {
     }
 
     /// Every vehicle with no health left explodes, killing everyone inside.
-    /// Whoever wrecked it gets the kills; with nobody to blame, each
-    /// occupant killed themselves.
+    /// Whoever wrecked it gets the kills; with nobody to blame, or for their
+    /// own teammates (a driver crashing with them aboard), each occupant
+    /// killed themselves.
     fn blow_up_wrecks(&mut self) {
         for v in 0..self.vehicles.len() {
             let car = &mut self.vehicles[v];
@@ -940,7 +985,8 @@ impl World {
             self.events.push(GameEvent::VehicleDestroyed { vehicle: v as u8, pos: car.model.body().pos });
             for id in inside {
                 self.players[id as usize].as_mut().unwrap().vehicle = None;
-                self.damage(killer.unwrap_or(id), id, MAX_HEALTH.into(), KillCause::Explosion);
+                let killer = killer.filter(|&k| !self.teammates(k, id)).unwrap_or(id);
+                self.damage(killer, id, MAX_HEALTH.into(), KillCause::Explosion);
             }
         }
     }
@@ -1094,7 +1140,11 @@ impl World {
         (add(origin, scale(dir, max_t)), target)
     }
 
+    /// Hurts `victim`, unless `attacker` is their teammate.
     fn damage(&mut self, attacker: u8, victim: u8, amount: u16, cause: KillCause) {
+        if self.teammates(attacker, victim) {
+            return;
+        }
         let tick = self.tick;
         let Some(Some(v)) = self.players.get_mut(victim as usize) else { return };
         if !v.alive {
@@ -1218,14 +1268,15 @@ impl World {
     }
 
     /// Takes the next seat in vehicle `v`. With nobody else in, that's the
-    /// driver's, and the vehicle changes to the player's colour.
+    /// driver's, and the vehicle changes to the player's colour (their
+    /// team's, in a team mode).
     fn get_in(&mut self, id: u8, v: usize) {
         let p = self.players[id as usize].as_mut().unwrap();
         let car = &mut self.vehicles[v];
         car.occupants.push(id);
         if car.occupants.len() == 1 {
             car.last_driver = Some(id);
-            car.colour = p.colour;
+            car.colour = p.shown_colour();
             car.controls = Controls::default();
             car.trigger = false;
         }
@@ -1312,12 +1363,23 @@ impl World {
         self.events.push(GameEvent::Pickups);
     }
 
-    /// The map spawn farthest from every other living player. Ties go to
-    /// the first in order starting at index `id`, so players joining an empty
-    /// server spread across the list.
+    /// The spawn farthest from every living enemy (everyone else, outside
+    /// team modes). A player on a team picks from their team's spawns and
+    /// those with no team, or from all of them if the map has none of
+    /// those. Ties go to the first in order starting at index `id`, so
+    /// players joining an empty server spread across the list.
     fn pick_spawn(&self, id: u8) -> Spawn {
-        let spawns = &self.map.spawns;
-        let others: Vec<Vec3> = self.players().filter(|&(o, p)| o != id && p.alive).map(|(_, p)| p.pos).collect();
+        let team = self.player(id).and_then(|p| p.team);
+        let mut spawns: Vec<Spawn> =
+            self.map.spawns.iter().filter(|s| team.is_none() || s.team.is_none() || s.team == team).copied().collect();
+        if spawns.is_empty() {
+            spawns = self.map.spawns.clone();
+        }
+        let others: Vec<Vec3> = self
+            .players()
+            .filter(|&(o, p)| o != id && p.alive && (team.is_none() || p.team != team))
+            .map(|(_, p)| p.pos)
+            .collect();
         let mut best = (f32::MIN, spawns[0]);
         for i in 0..spawns.len() {
             let spawn = spawns[(i + id as usize) % spawns.len()];
@@ -1974,6 +2036,38 @@ spawn 0 0 -12 3.1416
         seq = 6;
         let fired = click(&mut w, &mut seq, TICK_RATE as u32);
         assert_eq!(fired.first(), Some(&129));
+    }
+
+    #[test]
+    fn teammates_cant_hurt_each_other() {
+        // On the other team, or with no teams, the same shot hurts.
+        for (team, hurt) in [(Some(1), false), (Some(0), true), (None, true)] {
+            let mut w = duel(10.0);
+            w.set_team(0, Some(1));
+            w.set_team(1, team);
+            fire(&mut w, 1);
+            let shot = w.drain_events();
+            assert!(matches!(shot[..], [GameEvent::Shot { hit: Some(1), .. }, ..]), "{shot:?}");
+            assert_eq!(w.player(1).unwrap().health < MAX_HEALTH, hurt, "{team:?}");
+        }
+    }
+
+    #[test]
+    fn teams_spawn_at_their_own_spawns_or_untagged_ones() {
+        let src = "lansgibbing-map 1\nname t\nbounds -20 -20 20 20\nspawn 10 0 0 0 red\nspawn -10 0 0 0 blue\nspawn 0 0 10 0\n";
+        let mut w = map_world(src);
+        for round in 0..4 {
+            w.add_player_on(0, "r".into(), Some(0));
+            w.add_player_on(1, "b".into(), Some(1));
+            w.add_player(2, "x".into());
+            let at = |w: &World, id| w.player(id).unwrap().pos[0];
+            assert!(at(&w, 0) >= 0.0 && at(&w, 1) <= 0.0, "round {round}");
+            (0..3).for_each(|id| _ = w.remove_player(id));
+        }
+        // A map with spawns only for the other team still has room.
+        let mut w = map_world("lansgibbing-map 1\nname t\nbounds -20 -20 20 20\nspawn 10 0 0 0 red\n");
+        w.add_player_on(0, "b".into(), Some(1));
+        assert_eq!(w.player(0).unwrap().pos, [10.0, 0.0, 0.0]);
     }
 
     #[test]

@@ -36,10 +36,13 @@ signal barrel_exploded(barrel: int, pos: Vector3)
 ## again when an admin starts a round on another map.
 signal map_loaded(map, mode: String)
 signal spawned(player_id: int, pos: Vector3, yaw: float)
-## rows: [{player_id, score, kills, deaths, rating}]; rating 0 means unknown
-signal scoreboard(rows: Array)
-## `winner` is -1 for none or a draw.
-signal match_state(phase: int, ends_at_tick: int, score_limit: int, winner: int)
+## rows: [{player_id, score, kills, deaths, rating, team}]; rating 0 means
+## unknown, team -1 none. `teams` is each team's score by team ID, empty
+## outside team modes.
+signal scoreboard(rows: Array, teams: Array)
+## `winner` is the player who won, `winning_team` the team; -1 for none or a
+## draw.
+signal match_state(phase: int, ends_at_tick: int, score_limit: int, winner: int, winning_team: int)
 ## What each of the map's weapon spawners holds, in map order (P.WEAPON_NONE
 ## when empty), and whether each health pack and barrel is there. Comes
 ## after `map_loaded`.
@@ -185,9 +188,9 @@ func _on_packet(data: PackedByteArray) -> void:
 		P.ID_SPAWNED:
 			spawned.emit(msg.player_id, msg.pos, msg.yaw)
 		P.ID_SCOREBOARD:
-			scoreboard.emit(msg.rows)
+			scoreboard.emit(msg.rows, msg.teams)
 		P.ID_MATCH_STATE:
-			match_state.emit(msg.phase, msg.ends_at_tick, msg.score_limit, msg.winner)
+			match_state.emit(msg.phase, msg.ends_at_tick, msg.score_limit, msg.winner, msg.winning_team)
 		P.ID_PICKUPS:
 			if map == null or msg.weapons.size() != map.weapons.size() or msg.health.size() != map.health_packs.size() \
 					or msg.barrels.size() != map.barrels.size():

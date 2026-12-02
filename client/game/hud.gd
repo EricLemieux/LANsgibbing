@@ -8,6 +8,7 @@ extends CanvasLayer
 
 const P := preload("res://net/protocol.gd")
 const UiTheme := preload("res://game/ui_theme.gd")
+const Models := preload("res://game/models.gd")
 const KILL_FEED_SECONDS := 4.0
 ## The screen flashes these colours when we're hit and when we heal.
 const HURT_FLASH := Color(0.8, 0.0, 0.0, 0.35)
@@ -51,6 +52,7 @@ var spectating := false:
 		_watching_box.visible = value
 
 var _scores: Array = []  # rows from the latest Scoreboard
+var _team_scores: Array = []  # each team's score by team ID; empty outside team modes
 var _phase := P.PHASE_PLAYING
 var _phase_ends_at := 0
 var _score_limit := 0
@@ -113,6 +115,12 @@ func update(tick: int) -> void:
 		best = maxi(best, row.score)
 	if _phase == P.PHASE_INTERMISSION:
 		_match_label.text = "next round in %s" % clock
+	elif not _team_scores.is_empty():
+		var limit := " / %d" % _score_limit if _score_limit > 0 else ""
+		var teams := PackedStringArray()
+		for team in _team_scores.size():
+			teams.append("%s %d" % [P.TEAMS[team].name, _team_scores[team]])
+		_match_label.text = "%s  ·  %s%s" % [clock, "  ·  ".join(teams), limit]
 	else:
 		var limit := " / %d" % _score_limit if _score_limit > 0 else ""
 		var you := "" if spectating else "  ·  you %d" % mine
@@ -267,16 +275,29 @@ func _on_killed(killer: int, victim: int, cause: int) -> void:
 	_death_label.show()
 
 
-func _on_scoreboard(rows: Array) -> void:
+## In a team mode, rows go under their team's name and score.
+func _on_scoreboard(rows: Array, teams: Array) -> void:
 	_scores = rows.duplicate()
-	_scores.sort_custom(func(a, b): return a.score > b.score or (a.score == b.score and a.kills > b.kills))
+	_team_scores = teams.duplicate()
+	_scores.sort_custom(func(a, b):
+		if a.team != b.team:
+			return a.team < b.team
+		return a.score > b.score or (a.score == b.score and a.kills > b.kills))
 	for child in _scoreboard_grid.get_children():
 		child.queue_free()
 	for header in ["player", "score", "kills", "deaths", "rating"]:
 		var label := _cell(header.to_upper(), false, header != "player")
 		label.theme_type_variation = "Caption"
 		_scoreboard_grid.add_child(label)
+	var team := -1
 	for row in _scores:
+		if row.team != team and row.team >= 0 and row.team < _team_scores.size():
+			team = row.team
+			var colour := team_colour(team)
+			for text in [("%s team" % P.TEAMS[team].name).to_upper(), str(_team_scores[team]), "", "", ""]:
+				var label := _cell(text, false, text != "" and text[0].is_valid_int())
+				label.add_theme_color_override("font_color", colour)
+				_scoreboard_grid.add_child(label)
 		var me: bool = row.player_id == Net.player_id
 		var player_name: String = names.get(row.player_id, "player %d" % row.player_id)
 		_scoreboard_grid.add_child(_cell(("> " if me else "") + player_name, me, false))
@@ -286,12 +307,15 @@ func _on_scoreboard(rows: Array) -> void:
 		_scoreboard_grid.add_child(_cell(str(row.rating) if row.rating > 0 else "-", me, true))
 
 
-func _on_match_state(phase: int, ends_at_tick: int, score_limit: int, winner: int) -> void:
+func _on_match_state(phase: int, ends_at_tick: int, score_limit: int, winner: int, winning_team: int) -> void:
 	_phase = phase
 	_phase_ends_at = ends_at_tick
 	_score_limit = score_limit
 	if phase == P.PHASE_INTERMISSION:
-		_banner.text = "draw" if winner < 0 else "%s wins the round" % names.get(winner, "?")
+		if winning_team >= 0:
+			_banner.text = "%s team wins the round" % P.TEAMS[winning_team].name
+		else:
+			_banner.text = "draw" if winner < 0 else "%s wins the round" % names.get(winner, "?")
 		_banner.show()
 	else:
 		_banner.hide()
@@ -509,6 +533,11 @@ func _centered_label(text: String) -> Label:
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return label
+
+
+## A team's colour lightened for text on the HUD's dark panels.
+static func team_colour(team: int) -> Color:
+	return Models.colour(P.TEAMS[team].colour).lightened(0.35)
 
 
 func _cell(text: String, highlight: bool, number: bool) -> Label:

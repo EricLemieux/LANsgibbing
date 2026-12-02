@@ -57,7 +57,7 @@ var grid_cols := 0
 var grid_rows := 0
 var grid_cells := PackedInt32Array([0])
 var grid_items := PackedInt32Array()
-var spawns: Array[Dictionary] = []  # {pos: Vector3, yaw: float}
+var spawns: Array[Dictionary] = []  # {pos: Vector3, yaw: float, team: int (-1 for any)}
 ## Weapon spawners, in map order: {pos: Vector3, weapon: int}. `weapon` is
 ## P.WEAPON_NONE for one that picks at random.
 var weapons: Array[Dictionary] = []
@@ -95,6 +95,10 @@ static func parse(text: String):
 		if words[0] == "weapon" and words.size() == 5:
 			weapon_name = words[4]
 			words = words.slice(0, 4)
+		var team_name := ""
+		if words[0] == "spawn" and words.size() == 6:
+			team_name = words[5]
+			words = words.slice(0, 5)
 		var vehicle_name := "car"
 		if words[0] == "vehicle" and words.size() == 6:
 			vehicle_name = words[5]
@@ -137,9 +141,13 @@ static func parse(text: String):
 					m.box_colour.append(colour)
 			"spawn":
 				if nums.size() != 4:
-					m.error = "line %d: spawn takes 4 numbers" % (i + 1)
+					m.error = "line %d: spawn takes 4 numbers and an optional team" % (i + 1)
 					return m
-				m.spawns.append({"pos": Vector3(nums[0], nums[1], nums[2]), "yaw": nums[3]})
+				var team := -1 if team_name.is_empty() else P.team_id(team_name)
+				if team < 0 and not team_name.is_empty():
+					m.error = "line %d: unknown team %s" % [i + 1, team_name]
+					return m
+				m.spawns.append({"pos": Vector3(nums[0], nums[1], nums[2]), "yaw": nums[3], "team": team})
 			"weapon":
 				if nums.size() != 3:
 					m.error = "line %d: weapon takes 3 numbers and an optional weapon name" % (i + 1)

@@ -4,7 +4,7 @@ extends VBoxContainer
 ## palette on the left adds blocks, ramps, spawns, health packs, barrels and
 ## weapon and vehicle spawners where the view is looking. The view (map_view.gd) selects,
 ## moves, turns and resizes them. The panel on the right edits the numbers a
-## map file keeps, and blocks' colours, picked freely or from the map's
+## map file keeps (a spawn's team among them), and blocks' colours, picked freely or from the map's
 ## palette (kept on the scene root, see PALETTE). Changing a palette colour
 ## changes the blocks that have it too. Saving a map scene writes maps/NAME.map with
 ## tools/map_export.gd. For anything else, the 3D tab edits the same scene
@@ -13,6 +13,7 @@ extends VBoxContainer
 const MapView := preload("res://addons/map_editor/map_view.gd")
 const MapExport := preload("res://tools/map_export.gd")
 const P := preload("res://net/protocol.gd")
+const SpawnPoint := preload("res://tools/spawn_point.gd")
 const WeaponSpawner := preload("res://tools/weapon_spawner.gd")
 const VehicleSpawner := preload("res://tools/vehicle_spawner.gd")
 const HealthPack := preload("res://tools/health_pack.gd")
@@ -218,7 +219,7 @@ func _make_palette() -> Control:
 	list.add_child(_heading("Add"))
 	list.add_child(_palette_button("Block", "CSGBox3D", "A 2 m cube on the surface in the middle of the view", _add_block))
 	list.add_child(_palette_button("Ramp", "CSGBox3D", "A ramp rising 2 m over 6 m, away from the camera", _add_ramp))
-	list.add_child(_palette_button("Spawn", "Marker3D", "A spawn point, facing away from the camera", _add_spawn))
+	list.add_child(_palette_button("Spawn", "Marker3D", "A spawn point for any team, facing away from the camera", _add_spawn))
 	list.add_child(_palette_button("Health pack", "Add", "A health pack: a hurt player who touches it is healed to full", _add_health_pack))
 	list.add_child(_palette_button("Barrel", "CylinderMesh", "An explosive barrel: it blows up like a rocket once it's taken %d damage" % P.BARREL_HEALTH, _add_barrel))
 	list.add_child(_heading("Weapons"))
@@ -369,7 +370,9 @@ func _rebuild_props() -> void:
 			_props.add_child(facing)
 		MapExport.Kind.NONE:
 			_vector_row("Rotation", ["yaw", "pitch", "roll"], 0.1, "°", _rotation_of.bind(node), _set_rotation.bind(node), true)
-	if kind == MapExport.Kind.WEAPON:
+	if kind == MapExport.Kind.SPAWN:
+		_team_row(node)
+	elif kind == MapExport.Kind.WEAPON:
 		var choices := {P.WEAPON_NONE: "Random"}
 		for id in P.WEAPONS:
 			choices[id] = P.WEAPONS[id].name.capitalize()
@@ -428,6 +431,32 @@ func _choice_row(title: String, choices: Dictionary, node: Node, property: Strin
 		undo.commit_action())
 	_props.add_child(options)
 	_updaters.append(func() -> void: options.select(options.get_item_index(node.get(property))))
+
+
+## Which team a spawn is for. A plain Marker3D spawn becomes a SpawnPoint
+## the first time it's given one.
+func _team_row(node: Node) -> void:
+	_props.add_child(_heading("Team"))
+	var options := OptionButton.new()
+	options.add_item("Any", -1)
+	for id in P.TEAMS.size():
+		options.add_item(P.TEAMS[id].name.capitalize(), id)
+	options.tooltip_text = "In team modes, only this team spawns here. Spawns for any team are open to both."
+	options.item_selected.connect(func(index: int) -> void:
+		var team := options.get_item_id(index)
+		undo.create_action("Set team of %s" % node.name)
+		if node.get_script() != SpawnPoint:
+			undo.add_do_method(node, "set_script", SpawnPoint)
+			undo.add_do_property(node, "team", team)
+			undo.add_undo_method(node, "set_script", node.get_script())
+		else:
+			undo.add_do_property(node, "team", team)
+			undo.add_undo_property(node, "team", node.team)
+		undo.commit_action())
+	_props.add_child(options)
+	_updaters.append(func() -> void:
+		var team: int = node.team if node.get_script() == SpawnPoint else -1
+		options.select(options.get_item_index(team)))
 
 
 ## The selected blocks' colour: a picker, buttons to save the picked colour
@@ -630,7 +659,8 @@ func _kind_name(node: Node, kind: int) -> String:
 		MapExport.Kind.BOX:
 			return "Block"
 		MapExport.Kind.SPAWN:
-			return "Spawn"
+			var team: String = node.team_name() if node.get_script() == SpawnPoint else ""
+			return "Spawn" if team.is_empty() else "Spawn (%s)" % team
 		MapExport.Kind.WEAPON:
 			return "Weapon spawner"
 		MapExport.Kind.VEHICLE:
@@ -712,7 +742,7 @@ func _add_ramp() -> void:
 
 
 func _add_spawn() -> void:
-	var marker := Marker3D.new()
+	var marker := SpawnPoint.new()
 	marker.name = "Spawn"
 	_add(marker, "Spawns", false, Transform3D(Basis(Vector3.UP, _view.facing()), _view.drop_point()))
 
@@ -898,7 +928,7 @@ func _new_map() -> void:
 	spawns.name = "Spawns"
 	root.add_child(spawns)
 	for s in [["Spawn", Vector3(0, 0, 10), 0.0], ["Spawn2", Vector3(0, 0, -10), PI]]:
-		var marker := Marker3D.new()
+		var marker := SpawnPoint.new()
 		marker.name = s[0]
 		marker.position = s[1]
 		marker.rotation.y = s[2]

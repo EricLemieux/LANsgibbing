@@ -80,6 +80,10 @@ const FLAG_SECOND_SLOT := 1 << 1
 const FLAG_SPRINTING := 1 << 2
 const FLAG_CROUCHED := 1 << 3
 const NO_PLAYER := 0xff
+const NO_TEAM := 0xff
+## Teams by ID, as in maps' spawns and the scoreboard: their name and the
+## colour every player on the team is drawn in.
+const TEAMS := [{"name": "red", "colour": 0xe6194b}, {"name": "blue", "colour": 0x4363d8}]
 const NO_VEHICLE := 0xff
 const PHASE_PLAYING := 1
 const PHASE_INTERMISSION := 2
@@ -221,6 +225,14 @@ static func reject_text(reason: int) -> String:
 static func weapon_id(weapon_name: String) -> int:
 	for id in WEAPONS:
 		if WEAPONS[id].name == weapon_name:
+			return id
+	return -1
+
+
+## A team's ID from its name, or -1 if there's no such team.
+static func team_id(team_name: String) -> int:
+	for id in TEAMS.size():
+		if TEAMS[id].name == team_name:
 			return id
 	return -1
 
@@ -390,7 +402,7 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			if n < 2:
 				return {}
 			var rows := b.get_u8()
-			if n != 2 + rows * 9:
+			if n < 3 + rows * 10:
 				return {}
 			msg.rows = []
 			for i in rows:
@@ -400,15 +412,23 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				row.kills = b.get_u16()
 				row.deaths = b.get_u16()
 				row.rating = b.get_u16()
+				row.team = _get_team(b)
 				msg.rows.append(row)
+			var teams := b.get_u8()
+			if teams > TEAMS.size() or n != 3 + rows * 10 + teams * 2:
+				return {}
+			msg.teams = []
+			for i in teams:
+				msg.teams.append(b.get_16())
 		ID_MATCH_STATE:
-			if n != 9:
+			if n != 10:
 				return {}
 			msg.phase = b.get_u8()
 			msg.ends_at_tick = b.get_u32()
 			msg.score_limit = b.get_16()
 			var winner := b.get_u8()
 			msg.winner = -1 if winner == NO_PLAYER else winner
+			msg.winning_team = _get_team(b)
 		ID_PICKUPS:
 			if n < 4:
 				return {}
@@ -499,6 +519,12 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 		_:
 			return {}
 	return msg
+
+
+## A team ID, or -1 for none.
+static func _get_team(b: StreamPeerBuffer) -> int:
+	var team := b.get_u8()
+	return -1 if team == NO_TEAM else team
 
 
 static func _get_vec3(b: StreamPeerBuffer) -> Vector3:
