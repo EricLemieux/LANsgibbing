@@ -34,7 +34,6 @@ const CROUCH_DROP := 0.7
 ## far (radians) about a level line through the body at that height.
 const SPRINT_LEAN := 0.35
 const MAX_HEALTH := 100
-const WEAPON_RANGE := 100.0
 const PICKUP_RADIUS := 1.5
 const WEAPON_RESPAWN_TICKS := 10 * TICK_RATE
 ## Health packs; see protocol.rs. A pack's box is HEALTH_PACK_HALF_WIDTH
@@ -123,11 +122,12 @@ const WEAPON_ROCKET := 4
 ## `fire_interval` is the simulated inputs after a shot before the next.
 ## `rocket` weapons fire rockets rather than hitscan shots. `spray` is the
 ## radians each shot of a burst climbs above the last (see SPRAY_SHOTS).
+## `range` is the metres a hitscan shot reaches.
 const WEAPONS := {
-	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 17, "rocket": false, "spray": 0.0},
-	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 7, "rocket": false, "spray": 0.004},
-	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 128, "rocket": false, "spray": 0.0},
-	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 96, "rocket": true, "spray": 0.0},
+	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 17, "rocket": false, "spray": 0.0, "range": 100.0},
+	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 7, "rocket": false, "spray": 0.004, "range": 150.0},
+	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 128, "rocket": false, "spray": 0.0, "range": 300.0},
+	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 96, "rocket": true, "spray": 0.0, "range": 100.0},
 }
 
 ## Vehicle kinds as on the wire, and their stats; see protocol.rs. `boxes`

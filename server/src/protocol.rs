@@ -40,8 +40,6 @@ pub const CROUCH_DROP: f32 = 0.7;
 /// far (radians) about a level line through the body at that height.
 pub const SPRINT_LEAN: f32 = 0.35;
 pub const MAX_HEALTH: u8 = 100;
-/// Every weapon's shots stop here.
-pub const WEAPON_RANGE: f32 = 100.0;
 /// A player can pick up a weapon this close to their position.
 pub const PICKUP_RADIUS: f32 = 1.5;
 /// Server ticks from a weapon being picked up to its spawner refilling (10 s).
@@ -129,13 +127,15 @@ pub struct WeaponStats {
     /// Radians each shot of a burst climbs above the last, up to SPRAY_SHOTS
     /// shots. The first shot goes where the player aims.
     pub spray: f32,
+    /// Metres a hitscan shot reaches. Rockets fly until they hit something.
+    pub range: f32,
 }
 
 const WEAPON_STATS: [WeaponStats; 4] = [
-    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 17, rocket: false, spray: 0.0 },
-    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 7, rocket: false, spray: 0.004 },
-    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 128, rocket: false, spray: 0.0 },
-    WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 96, rocket: true, spray: 0.0 },
+    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 17, rocket: false, spray: 0.0, range: 100.0 },
+    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 7, rocket: false, spray: 0.004, range: 150.0 },
+    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 128, rocket: false, spray: 0.0, range: 300.0 },
+    WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 96, rocket: true, spray: 0.0, range: 100.0 },
 ];
 
 impl Weapon {

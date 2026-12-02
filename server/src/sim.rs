@@ -11,7 +11,7 @@ use crate::protocol::{
     GRAVITY, HEAD_RADIUS, HEALTH_PACK_HALF_WIDTH, HEALTH_PACK_HEIGHT, HEALTH_RESPAWN_TICKS, JUMP_SPEED, MAX_HEALTH, SPRAY_SHOTS,
     MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HALF_WIDTH, PLAYER_HEIGHT,
     RESPAWN_TICKS, ROADKILL_SPEED, ROCKET_LIFETIME_TICKS, ROCKET_SPEED, SPLASH_RADIUS, SPRINT_LEAN, SPRINT_SPEED,
-    TICK_RATE, VEHICLE_COLOUR, VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RANGE, WEAPON_RESPAWN_TICKS,
+    TICK_RATE, VEHICLE_COLOUR, VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RESPAWN_TICKS,
 };
 use crate::rng::Rng;
 use crate::vehicle::{self, rotate, slerp, Controls, Quat, Vehicle};
@@ -1061,15 +1061,15 @@ impl World {
     }
 
     /// Returns where a shot ends and what it hit there. The ray stops at the
-    /// first hitbox, vehicle, barrel, map box, the floor, or WEAPON_RANGE.
+    /// first hitbox, vehicle, barrel, map box, the floor, or the weapon's range.
     /// Hitboxes and vehicles are where they were at the shot's view time
     /// (None means now), and barrels as they are now. A player must be on
     /// foot and alive both then and now, and a vehicle not destroyed. It
     /// can't hit the shooter or the vehicle it was fired from.
     fn trace_shot(&self, shot: &Shot) -> (Vec3, Option<Target>) {
-        let &Shot { shooter, origin, dir, view, vehicle: own, .. } = shot;
+        let &Shot { shooter, weapon, origin, dir, view, vehicle: own } = shot;
         let view = view.unwrap_or(self.tick as f64);
-        let mut max_t = self.map.raycast(origin, dir, WEAPON_RANGE);
+        let mut max_t = self.map.raycast(origin, dir, weapon.stats().range);
         let mut target = None;
         for (id, _) in self.players().filter(|&(id, p)| id != shooter && p.alive && p.vehicle.is_none()) {
             let Some(pose) = self.pose_at(id, view).filter(|p| p.alive) else {

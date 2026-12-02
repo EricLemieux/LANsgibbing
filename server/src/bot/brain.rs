@@ -18,7 +18,7 @@ use crate::map::{add, dot, len, scale, sub, Map, Vec3};
 use crate::protocol::{
     EntityState, Input, ServerMsg, VehicleState, Weapon, BODY_HALF_WIDTH, BTN_CROUCH, BTN_FIRE, BTN_INTERACT, BTN_JUMP,
     BTN_SPRINT, BTN_SWAP, CROUCH_DROP, EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS,
-    MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT, ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH, WEAPON_RANGE,
+    MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT, ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH,
 };
 use crate::rng::Rng;
 use crate::sim::{aim_dir, eye_height, head_centre, move_on_foot, touches_health_pack, OnFoot};
@@ -464,16 +464,19 @@ impl Brain {
         }
     }
 
-    /// Who's in view: in front, or very close, with nothing in the way of
-    /// their head or chest.
+    /// Who's in view: in front, or very close, within range of the weapon in
+    /// hand (the pistol's with none), with nothing in the way of their head
+    /// or chest.
     fn perceive(&mut self, me: &EntityState, map: &Map) {
         let eye = add(me.pos, [0.0, eye_height(me.crouched), 0.0]);
         let [yaw, pitch] = self.view();
         let view = aim_dir(yaw, pitch);
+        let held = me.weapons[me.active_slot as usize].unwrap_or(Weapon::Pistol);
+        let range = held.stats().range;
         let (tick, fov, me_id) = (self.tick, self.skill.fov, self.id as usize);
         for (id, slot) in self.players.iter_mut().enumerate() {
             let Some(s) = slot.as_mut().filter(|_| id != me_id) else { continue };
-            let seen = s.now.alive && s.now.vehicle.is_none() && sees(map, eye, view, fov, marks(&s.now, s.now.pos));
+            let seen = s.now.alive && s.now.vehicle.is_none() && sees(map, eye, view, fov, range, marks(&s.now, s.now.pos));
             if seen {
                 s.in_view_since.get_or_insert(tick);
                 s.last_seen = Some((tick, s.now.pos));
@@ -1021,9 +1024,9 @@ fn marks(e: &EntityState, pos: Vec3) -> [Vec3; 2] {
 }
 
 /// True if someone whose head and chest are at `marks` is in view from
-/// `eye`: within `fov` of `view` or very close, with nothing in the way of
-/// either.
-fn sees(map: &Map, eye: Vec3, view: Vec3, fov: f32, marks: [Vec3; 2]) -> bool {
+/// `eye`: closer than `range`, within `fov` of `view` or very close, with
+/// nothing in the way of either.
+fn sees(map: &Map, eye: Vec3, view: Vec3, fov: f32, range: f32, marks: [Vec3; 2]) -> bool {
     marks.into_iter().any(|m| {
         let d = sub(m, eye);
         let dist = len(d);
@@ -1031,7 +1034,7 @@ fn sees(map: &Map, eye: Vec3, view: Vec3, fov: f32, marks: [Vec3; 2]) -> bool {
             return true;
         }
         let dir = scale(d, 1.0 / dist);
-        dist < WEAPON_RANGE
+        dist < range
             && (dist < FEEL || dot(dir, view) >= fov.cos())
             && map.raycast(eye, dir, dist) >= dist - 0.05
     })

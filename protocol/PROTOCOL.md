@@ -57,7 +57,6 @@ packet it can't decode.
 | `BODY_HALF_DEPTH` | 0.2 | Body hitbox, half its depth front to back |
 | `HEAD_RADIUS` | 0.2 | Head hitbox: a sphere centred `PLAYER_HEIGHT - HEAD_RADIUS` (= `EYE_HEIGHT`) up |
 | `MAX_HEALTH` | 100 | |
-| `WEAPON_RANGE` | 100.0 | m, for every weapon |
 | `PICKUP_RADIUS` | 1.5 | m from a player's position to a weapon they can pick up |
 | `WEAPON_RESPAWN_TICKS` | 640 | Server ticks from a weapon being picked up to its spawner filling again (10 s) |
 | `HEALTH_PACK_HALF_WIDTH` | 0.3 | Half the width of a health pack's box, on X and Z |
@@ -82,14 +81,14 @@ packet it can't decode.
 
 ## Weapons
 
-| ID | Name | Body | Head | Fires | `fire_interval` |
-|---|---|---|---|---|---|
-| 1 | `pistol` | 50 | 100 | once per press | 17 (3.76 shots/s) |
-| 2 | `rifle` | 20 | 40 | while held | 7 (9.14 shots/s) |
-| 3 | `sniper` | 100 | 200 | once per press | 128 (2 s) |
-| 4 | `rocket` | 500 | 500 | while held | 96 (1.5 s) |
+| ID | Name | Body | Head | Fires | `fire_interval` | Range |
+|---|---|---|---|---|---|---|
+| 1 | `pistol` | 50 | 100 | once per press | 17 (3.76 shots/s) | 100 m |
+| 2 | `rifle` | 20 | 40 | while held | 7 (9.14 shots/s) | 150 m |
+| 3 | `sniper` | 100 | 200 | once per press | 128 (2 s) | 300 m |
+| 4 | `rocket` | 500 | 500 | while held | 96 (1.5 s) | unlimited |
 
-Body and Head are damage per hit. The rocket launcher fires rockets rather
+Body and Head are damage per hit. Range is how far a hitscan shot reaches. The rocket launcher fires rockets rather
 than hitscan shots (see Rockets); its damage is what a direct hit does,
 enough to destroy a car. ID 0 on the wire means no weapon. A
 weapon's `fire_interval` is how many simulated inputs it waits after firing
@@ -378,7 +377,7 @@ getting out of a vehicle, so `resting` needs no extra state.
    nearest hitbox of a living player on foot other than the shooter, the
    nearest vehicle's box other than the one it was fired from, the nearest
    barrel, the nearest map box (rotated ones too), the floor (y = 0), or
-   `WEAPON_RANGE`. Where
+   the weapon's range. Where
    it starts is where the shooter is now, but other players and vehicles
    are rewound to the shooter's view time: their input's, or for a vehicle's
    gun the driver's last (see Lag compensation). During intermission shots

@@ -273,7 +273,7 @@ func _process(delta: float) -> void:
     _hud.show_scope(_camera.scope())
     # A plane's guns fire along its nose, which turns toward the crosshair
     # but takes a while to get there.
-    var ahead: Vector3 = riding.pos + riding.rot * Vector3.FORWARD * P.WEAPON_RANGE if gun != null else Vector3.ZERO
+    var ahead: Vector3 = riding.pos + riding.rot * Vector3.FORWARD * P.WEAPONS[gun.weapon].range if gun != null else Vector3.ZERO
     var marked: bool = gun != null and gun.turret == null and not _camera.is_position_behind(ahead)
     _hud.show_gun_marker(marked, _camera.unproject_position(ahead) if marked else Vector2.ZERO)
 
@@ -457,7 +457,7 @@ func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, _head
         # Our own model isn't drawn, so neither is our blood.
         if hit != Net.player_id:
             _effects.bleed(end, (end - origin).normalized())
-    elif vehicle >= 0 or origin.distance_to(end) < P.WEAPON_RANGE - 0.01:
+    elif vehicle >= 0 or origin.distance_to(end) < P.WEAPONS[weapon].range - 0.01:
         # Short of full range with nobody hit means it stopped on a wall.
         _effects.spark(end, (end - origin).normalized())
     # Our own tracer was drawn when we fired, unless a vehicle's gun fired it.
@@ -525,7 +525,7 @@ func _local_tracer(weapon: int) -> void:
     var eye := _prediction.state.pos + Vector3.UP * Movement.eye_height(_prediction.state.crouched)
     # Up a burst's spray, as the server fires it.
     var dir := Movement.aim_dir(_yaw, minf(_pitch + Movement.spray_pitch(_prediction.state), PI / 2))
-    var dist: float = Net.map.raycast(eye, dir, P.WEAPON_RANGE)
+    var dist: float = Net.map.raycast(eye, dir, P.WEAPONS[weapon].range)
     var aim := Basis.from_euler(Vector3(_pitch, _yaw, 0.0))
     var look: Dictionary = Models.WEAPON_LOOKS[weapon]
     # From the end of the gun in hand, so it isn't a dot.
@@ -567,7 +567,7 @@ func _interact_target() -> Dictionary:
 
 ## Where we aim, as the yaw and pitch to send. Driving a vehicle with a
 ## turret, the camera is above and behind it, so that's from the turret to
-## whatever the middle of the view is on (the map, or WEAPON_RANGE away),
+## whatever the middle of the view is on (the map, or its gun's range away),
 ## and it fires at what the crosshair is on.
 func _aim() -> Vector2:
     var mine := _prediction.state
@@ -575,7 +575,7 @@ func _aim() -> Vector2:
     if v.is_empty() or P.VEHICLES[v.kind].gun == null or P.VEHICLES[v.kind].gun.turret == null:
         return Vector2(_yaw, _pitch)
     var dir := Movement.aim_dir(_yaw, _pitch - CameraRig.TURRET_TILT)
-    var target: Vector3 = _camera.position + dir * Net.map.raycast(_camera.position, dir, P.WEAPON_RANGE)
+    var target: Vector3 = _camera.position + dir * Net.map.raycast(_camera.position, dir, P.WEAPONS[P.VEHICLES[v.kind].gun.weapon].range)
     var to: Vector3 = target - (v.pos + v.rot * P.VEHICLES[v.kind].gun.turret.pivot)
     return Vector2(atan2(-to.x, -to.z), atan2(to.y, Vector2(to.x, to.z).length()))
 
