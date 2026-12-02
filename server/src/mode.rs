@@ -11,6 +11,11 @@ pub struct ScoreRow {
     pub kills: u16,
     pub deaths: u16,
     pub score: i16,
+    /// Hitscan shots fired during the round, those that hit a player, and
+    /// those that hit a head. Only the database keeps these.
+    pub shots: u16,
+    pub hits: u16,
+    pub headshots: u16,
 }
 
 /// Rows by player ID for everyone in the game.

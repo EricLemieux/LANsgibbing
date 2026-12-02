@@ -1,15 +1,12 @@
-//! Bots playing a game with no network in between. They get the messages
-//! the server would send them, built the same way, so a minute of play
-//! takes a moment.
+//! Bots playing each other through `Offline`.
 
 use std::sync::Arc;
 
-use super::{Brain, Nav};
-use crate::game::{Game, MatchEvent};
+use super::{Nav, Offline};
+use crate::game::Game;
 use crate::map::{Map, Vec3};
 use crate::mode::Deathmatch;
-use crate::protocol::{Input, ServerMsg, Weapon, MAX_HEALTH, TICK_RATE};
-use crate::server::{event_msg, pickups_msg};
+use crate::protocol::{ServerMsg, Weapon, MAX_HEALTH, TICK_RATE};
 use crate::sim::WeaponRules;
 
 fn load(name: &str) -> Arc<Map> {
@@ -35,44 +32,21 @@ fn play(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32) -> Played {
 fn play_after(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32, setup: impl FnOnce(&mut Game)) -> Played {
     let nav = Arc::new(Nav::build(&map));
     let mode = Deathmatch { score_limit: 0, time_limit_ticks: u32::MAX / 2, weapons: rules };
-    let mut game = Game::new(map.clone(), Box::new(mode), 300);
-    let mut brains = Vec::new();
-    for (i, &skill) in skills.iter().enumerate() {
-        game.add_player(i as u8, format!("b{i} (bot)"));
-        let mut b = Brain::new(i as u8, skill, 1000 + i as u64);
-        b.set_map(map.clone());
-        b.set_nav(nav.clone());
-        b.handle(&pickups_msg(&game.world));
-        brains.push(b);
-    }
-    setup(&mut game);
+    let bots: Vec<_> = skills.iter().enumerate().map(|(i, &skill)| (format!("b{i} (bot)"), skill)).collect();
+    let mut offline = Offline::new(Game::new(map, Box::new(mode), 300), nav, &bots, 1000);
+    setup(&mut offline.game);
     let n = skills.len();
-    let mut played = Played { game, events: Vec::new(), trail: vec![Vec::new(); n], stances: vec![[0; 2]; n] };
-    for seq in 1..=secs * TICK_RATE as u32 {
-        let game = &mut played.game;
-        game.step();
-        let mut msgs: Vec<_> = game
-            .drain_events()
-            .into_iter()
-            .filter_map(|e| match e {
-                MatchEvent::World(e) => event_msg(e),
-                _ => None,
-            })
-            .collect();
-        played.events.extend(msgs.iter().cloned());
-        msgs.push(pickups_msg(&game.world));
-        let (entities, vehicles) = (game.world.snapshot(), game.world.vehicle_states());
-        msgs.push(ServerMsg::Snapshot { tick: game.world.tick, last_input_seq: 0, entities, vehicles });
-        for (i, b) in brains.iter_mut().enumerate() {
-            msgs.iter().for_each(|m| b.handle(m));
-            game.push_input(i as u8, Input { seq, ..b.think() });
-            let me = game.world.player(i as u8).unwrap();
-            played.trail[i].push(me.pos);
-            played.stances[i][0] += me.sprinting as u32;
-            played.stances[i][1] += me.crouched as u32;
+    let (mut events, mut trail, mut stances) = (Vec::new(), vec![Vec::new(); n], vec![[0; 2]; n]);
+    for _ in 0..secs * TICK_RATE as u32 {
+        events.extend(offline.step());
+        for i in 0..n {
+            let me = offline.game.world.player(i as u8).unwrap();
+            trail[i].push(me.pos);
+            stances[i][0] += me.sprinting as u32;
+            stances[i][1] += me.crouched as u32;
         }
     }
-    played
+    Played { game: offline.game, events, trail, stances }
 }
 
 fn shots_by(p: &Played, id: u8) -> usize {

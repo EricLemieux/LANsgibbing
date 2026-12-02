@@ -18,6 +18,7 @@ just dev                         # local playtest: server + a client window,
                                  # and 3 bots to make 4 players
 just dev 4 --map maps/duel.map   # 4 clients; extra args go to the server
 just bots --count 3 192.168.1.20:7777   # 3 bots that join a server from here
+just bot-ladder                  # rate each bot skill by Elo over 1000 bot-only rounds
 just test                        # Rust tests, then Godot bots against live servers
 just demo                        # record the scripted demo video to dist/demo.mp4
 ```
@@ -118,9 +119,14 @@ turns it off). A worker thread owns the connection, so the game loop never waits
 on it. The database holds:
 
 - `players`: each name ever seen, with first and last seen times.
-- `ratings`: per player and mode, the rating plus rounds, wins, kills and deaths.
+- `ratings`: per player and mode, the rating plus rounds, wins, kills, deaths,
+  shots, hits and headshots.
 - `matches` and `match_players`: one row per finished round, and one per player
-  present at its end, with their score and rating before and after.
+  present at its end, with their score, shots, hits, headshots and rating
+  before and after.
+
+Shots, hits and headshots count hitscan weapons only (pistol, rifle, sniper
+and vehicle guns). A rocket isn't a shot, even when it kills.
 
 Ratings use free-for-all Elo (`server/src/rating.rs`). Everyone starts at 1000.
 At the end of a round, each pair of players present counts as one game, which
@@ -292,7 +298,41 @@ round, so a game mixes good bots and bad ones. One number, like
 | 10 | About as good as a person: reacts in a quarter of a second, and aims for the head |
 
 Aim gets better and faster all the way up, and so does how often a bot
-goes for the head. A bot turns toward its target as fast as its skill
+goes for the head.
+
+### Rating the bots
+
+`just bot-ladder` plays rounds of deathmatch between bots only and rates
+each skill level by Elo, the same way the server rates people. The rounds
+run in memory with no network, eight or so at a time, so 1000 rounds of 4
+bots take under a minute on 8 cores. Each round picks 4 different skills
+from 0 to 10 and one of arena, duel, ramps and shipment, and plays to 20
+kills or 10 minutes.
+
+```
+just bot-ladder                              # 1000 rounds
+just bot-ladder 300 --players 8 --maps vale  # 300 rounds of 8 bots on vale
+just bot-ladder 0                            # play nothing, just export again
+just bot-ladder 0 --help                     # every option
+```
+
+The rounds go into their own database, `data/bot-ladder.db`, with the
+server's schema. The bot for skill 7 is the player `skill 7 (bot)`. Ratings
+carry on from one run to the next; `--fresh` starts over. After the rounds
+it prints a table of ratings, accuracy and headshots, and writes three CSV
+files to `dist/bot-ladder/` for graphing:
+
+- `rounds.csv`: a row per player per round, with the map, the round's
+  length, score, kills, deaths, shots, hits, headshots and rating before and
+  after.
+- `elo.csv`: a row per round, from round 0 before any were played, and a
+  column per skill with its rating after that round. A skill that sat a
+  round out keeps its rating, so each column is a line on a graph.
+- `skills.csv`: each skill's totals, final rating, accuracy and share of
+  hits that were headshots.
+
+Skills 0 and 1 never shoot, so they never win and keep sinking for as long
+as the ladder runs. Every other level settles between them and skill 10. A bot turns toward its target as fast as its skill
 allows, and its aim wobbles by an amount it doesn't know about. It fires
 once it thinks it's on target, so the wobble decides whether it hits.
 

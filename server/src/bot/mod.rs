@@ -6,7 +6,9 @@
 //! sends it in `BotSkill`.
 
 pub mod brain;
+pub mod ladder;
 pub mod nav;
+pub mod offline;
 
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
@@ -19,6 +21,7 @@ use rusty_enet::{EventNoRef, Host, HostSettings, Packet, PeerID};
 
 pub use brain::Brain;
 pub use nav::Nav;
+pub use offline::Offline;
 
 use crate::map::Map;
 use crate::protocol::{

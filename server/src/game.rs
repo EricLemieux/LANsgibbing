@@ -201,9 +201,18 @@ impl Game {
         self.events.push(MatchEvent::Phase);
     }
 
-    /// Moves World events into ours, counting kills on the way.
+    /// Moves World events into ours, counting kills, and shots during a
+    /// round, on the way.
     fn forward_world_events(&mut self) {
         for event in self.world.drain_events() {
+            if let GameEvent::Shot { shooter, hit, headshot, .. } = event
+                && self.phase == Phase::Playing
+                && let Some(row) = self.scores.get_mut(&shooter)
+            {
+                row.shots = row.shots.saturating_add(1);
+                row.hits = row.hits.saturating_add(hit.is_some() as u16);
+                row.headshots = row.headshots.saturating_add(headshot as u16);
+            }
             if let GameEvent::Killed { killer, victim, .. } = event {
                 if let Some(row) = self.scores.get_mut(&victim) {
                     row.deaths = row.deaths.saturating_add(1);
@@ -273,8 +282,8 @@ weapon 0 0 4 rifle
         let mut g = game(2, 10_000);
         let mut seq = 0;
         kill(&mut g, &mut seq);
-        assert_eq!(g.scores[&0], ScoreRow { kills: 1, deaths: 0, score: 1 });
-        assert_eq!(g.scores[&1], ScoreRow { kills: 0, deaths: 1, score: 0 });
+        assert_eq!(g.scores[&0], ScoreRow { kills: 1, deaths: 0, score: 1, shots: 1, hits: 1, headshots: 1 });
+        assert_eq!(g.scores[&1], ScoreRow { kills: 0, deaths: 1, ..Default::default() });
         assert_eq!(g.phase(), Phase::Playing);
 
         wait_for_respawn(&mut g);
@@ -285,8 +294,8 @@ weapon 0 0 4 rifle
         assert!(events.contains(&MatchEvent::RoundOver {
             winner: Some(0),
             rows: vec![
-                (0, "a".into(), ScoreRow { kills: 2, deaths: 0, score: 2 }),
-                (1, "b".into(), ScoreRow { kills: 0, deaths: 2, score: 0 }),
+                (0, "a".into(), ScoreRow { kills: 2, deaths: 0, score: 2, shots: 2, hits: 2, headshots: 2 }),
+                (1, "b".into(), ScoreRow { kills: 0, deaths: 2, ..Default::default() }),
             ],
         }));
 
@@ -304,6 +313,8 @@ weapon 0 0 4 rifle
         }
         assert!(shot);
         assert_eq!(g.world.player(1).unwrap().health, MAX_HEALTH);
+        // Nor are shots counted.
+        assert_eq!(g.scores[&0].shots, 2);
     }
 
     #[test]

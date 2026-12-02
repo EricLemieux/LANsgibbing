@@ -10,6 +10,14 @@ server *args:
 bots *args:
     cargo run -q --manifest-path server/Cargo.toml --bin lansgibbing-bot -- {{args}}
 
+# Rounds run in memory, many at once and much faster than real time; 1000
+# take under a minute on 8 cores. Ratings carry on between runs (`--fresh`
+# starts over). Extra args go to lansgibbing-ladder, e.g.
+# `just bot-ladder 500 --players 6 --maps vale`; `just bot-ladder 0 --help`.
+# Rate each bot skill by Elo over ROUNDS bot-only rounds: data/bot-ladder.db, CSVs in dist/bot-ladder/
+bot-ladder rounds="1000" *args:
+    cargo run -q --release --manifest-path server/Cargo.toml --bin lansgibbing-ladder -- --rounds {{rounds}} {{args}}
+
 # Open a client window that connects straight to a server
 client addr="127.0.0.1:7777" name=env_var("USER"):
     godot --path client -- --connect {{addr}} --name {{name}}

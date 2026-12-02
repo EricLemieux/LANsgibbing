@@ -759,7 +759,15 @@ impl Server {
             winner: winner.and_then(name_of),
             players: rows
                 .iter()
-                .map(|(_, name, r)| RoundPlayer { name: name.clone(), kills: r.kills, deaths: r.deaths, score: r.score })
+                .map(|(_, name, r)| RoundPlayer {
+                    name: name.clone(),
+                    kills: r.kills,
+                    deaths: r.deaths,
+                    score: r.score,
+                    shots: r.shots,
+                    hits: r.hits,
+                    headshots: r.headshots,
+                })
                 .collect(),
         }));
     }

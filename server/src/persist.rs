@@ -59,6 +59,13 @@ const MIGRATIONS: &[&str] = &["
     ALTER TABLE players ADD COLUMN colour INTEGER;
 ", "
     DROP TABLE bans;
+", "
+    ALTER TABLE match_players ADD COLUMN shots INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE match_players ADD COLUMN hits INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE match_players ADD COLUMN headshots INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ratings ADD COLUMN shots INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ratings ADD COLUMN hits INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ratings ADD COLUMN headshots INTEGER NOT NULL DEFAULT 0;
 "];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +74,10 @@ pub struct RoundPlayer {
     pub kills: u16,
     pub deaths: u16,
     pub score: i16,
+    /// Hitscan shots, and of those, hits and headshots.
+    pub shots: u16,
+    pub hits: u16,
+    pub headshots: u16,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,9 +118,7 @@ impl Persist {
     /// worker thread. Errors here are startup errors; errors on the worker
     /// are logged and the job dropped.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        let mut conn = Connection::open(path)?;
-        configure(&conn)?;
-        migrate(&mut conn)?;
+        let mut conn = open_db(path)?;
         let (jobs, job_rx) = channel::<Job>();
         let (reply_tx, replies) = channel();
         std::thread::Builder::new()
@@ -139,6 +148,16 @@ impl Persist {
     pub fn try_recv(&self) -> Option<Reply> {
         self.replies.try_recv().ok()
     }
+}
+
+/// Opens (creating if needed) and migrates the database, for a caller that
+/// writes to it directly, like `lansgibbing-ladder`, rather than through a
+/// `Persist` thread.
+pub fn open_db(path: &Path) -> rusqlite::Result<Connection> {
+    let mut conn = Connection::open(path)?;
+    configure(&conn)?;
+    migrate(&mut conn)?;
+    Ok(conn)
 }
 
 /// WAL lets readers (the admin pages, later) run alongside the one writer.
@@ -188,7 +207,7 @@ fn run_job(conn: &mut Connection, job: Job) -> rusqlite::Result<Option<Reply>> {
 
 /// One transaction: the match row, a row per player, and updated ratings.
 /// A crash mid-write leaves the database as it was before the round.
-fn save_round(conn: &mut Connection, round: &RoundRecord, now: i64) -> rusqlite::Result<Reply> {
+pub fn save_round(conn: &mut Connection, round: &RoundRecord, now: i64) -> rusqlite::Result<Reply> {
     let tx = conn.transaction()?;
     let mut rows = Vec::new();
     for p in &round.players {
@@ -209,15 +228,28 @@ fn save_round(conn: &mut Connection, round: &RoundRecord, now: i64) -> rusqlite:
     let mut ratings = Vec::new();
     for ((id, p, before), after) in rows.iter().zip(after) {
         tx.execute(
-            "INSERT INTO match_players (match_id, player_id, kills, deaths, score, rating_before, rating_after)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
-            params![match_id, id, p.kills, p.deaths, p.score, before, after],
+            "INSERT INTO match_players
+                (match_id, player_id, kills, deaths, score, rating_before, rating_after, shots, hits, headshots)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![match_id, id, p.kills, p.deaths, p.score, before, after, p.shots, p.hits, p.headshots],
         )?;
         tx.execute(
-            "INSERT INTO ratings (player_id, mode, rating, rounds, wins, kills, deaths) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6)
+            "INSERT INTO ratings (player_id, mode, rating, rounds, wins, kills, deaths, shots, hits, headshots)
+             VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT (player_id, mode) DO UPDATE SET
-                rating = ?3, rounds = rounds + 1, wins = wins + ?4, kills = kills + ?5, deaths = deaths + ?6",
-            params![id, round.mode, after, (Some(*id) == winner_id) as i64, p.kills, p.deaths],
+                rating = ?3, rounds = rounds + 1, wins = wins + ?4, kills = kills + ?5, deaths = deaths + ?6,
+                shots = shots + ?7, hits = hits + ?8, headshots = headshots + ?9",
+            params![
+                id,
+                round.mode,
+                after,
+                (Some(*id) == winner_id) as i64,
+                p.kills,
+                p.deaths,
+                p.shots,
+                p.hits,
+                p.headshots
+            ],
         )?;
         ratings.push((p.name.clone(), after));
     }
@@ -247,7 +279,7 @@ pub fn unix_now() -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A fresh database file that's deleted when dropped.
@@ -288,7 +320,15 @@ mod tests {
             winner: Some(winner.into()),
             players: players
                 .iter()
-                .map(|&(name, score)| RoundPlayer { name: name.into(), kills: score as u16, deaths: 1, score })
+                .map(|&(name, score)| RoundPlayer {
+                    name: name.into(),
+                    kills: score as u16,
+                    deaths: 1,
+                    score,
+                    shots: 10,
+                    hits: 2 * score as u16,
+                    headshots: score as u16,
+                })
                 .collect(),
         }
     }
@@ -315,14 +355,23 @@ mod tests {
         assert_eq!(wait(&p), Reply::Joined { slot: 0, name: "ADA".into(), rating: 1016.0, colour: None });
 
         let conn = Connection::open(&db.0).unwrap();
-        let (rounds, wins, kills): (i64, i64, i64) = conn
+        let (rounds, wins, kills, shots, hits, headshots): (i64, i64, i64, i64, i64, i64) = conn
             .query_row(
-                "SELECT rounds, wins, kills FROM ratings JOIN players ON players.id = player_id WHERE name = 'ada'",
+                "SELECT rounds, wins, kills, shots, hits, headshots
+                 FROM ratings JOIN players ON players.id = player_id WHERE name = 'ada'",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .unwrap();
-        assert_eq!((rounds, wins, kills), (1, 1, 5));
+        assert_eq!((rounds, wins, kills, shots, hits, headshots), (1, 1, 5, 10, 10, 5));
+        let headshots: i64 = conn
+            .query_row(
+                "SELECT headshots FROM match_players JOIN players ON players.id = player_id WHERE name = 'bob'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(headshots, 2);
         let players: i64 = conn.query_row("SELECT count(*) FROM players", [], |r| r.get(0)).unwrap();
         assert_eq!(players, 2);
         let winner: String = conn
