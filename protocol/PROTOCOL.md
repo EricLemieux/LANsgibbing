@@ -658,12 +658,12 @@ the game is left out. The server sets them with `--weapons` (default
 
 - `free-for-all`: everyone for themselves. Each kill scores 1. The round
   ends when a
-  player reaches the score limit (`--score-limit`, default 20, 0 for none),
+  player reaches the score limit (`--score-limit`, 0 for none; default 20),
   or at the time limit (`--time-limit`, default 600 s) with the leader
   winning, or a draw on a tie.
 - `team-deathmatch`: two teams. Each kill scores 1 for the killer and 1 for
-  their team. The round ends when a team reaches the score limit, or at the
-  time limit with the leading team winning, or a draw on a tie.
+  their team. The round ends when a team reaches the score limit (default 100),
+  or at the time limit with the leading team winning, or a draw on a tie.
 
 Teams, by ID:
 

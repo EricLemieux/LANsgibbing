@@ -173,9 +173,12 @@ impl Game {
     /// Players spawn with that weapon if it's one of `weapons`, or else the
     /// first of them, and with a secondary only if it's one of them. `mode`,
     /// if it names one in `mode::MODES`, switches to that mode with the same
-    /// limits and its own `mode::loadout` from this round on.
+    /// time limit, its own `mode::score_limit` and its own `mode::loadout`
+    /// from this round on.
     pub fn new_round(&mut self, map: Arc<Map>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon>, mode: Option<&str>) {
         if let Some(mode) = mode.and_then(|name| mode::new(name, self.mode.rules().clone())) {
+            let mut mode = mode;
+            mode.rules_mut().score_limit = mode::score_limit(mode.name());
             self.loadout = mode::loadout(mode.name());
             self.mode = mode;
         }
@@ -552,10 +555,11 @@ weapon 0 0 -3
         let mut g = game(10, 10_000);
         g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None, Some("team-deathmatch"));
         assert_eq!(g.mode_name(), "team-deathmatch");
-        assert_eq!((g.score_limit(), g.time_limit_ticks()), (10, 10_000));
+        assert_eq!((g.score_limit(), g.time_limit_ticks()), (100, 10_000));
         assert_eq!(teams(&g), [Some(0), Some(1)]);
         assert!(!g.world.teammates(0, 0) && !g.world.teammates(0, 1));
         g.new_round(Arc::new(Map::parse(DUEL_MAP).unwrap()), Weapon::ALL.to_vec(), None, Some("free-for-all"));
+        assert_eq!(g.score_limit(), 20);
         assert_eq!(teams(&g), [None, None]);
         assert!(g.team_scores().is_empty());
     }

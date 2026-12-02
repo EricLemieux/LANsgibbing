@@ -77,6 +77,15 @@ pub fn loadout(name: &str) -> [SpawnWeapon; 2] {
     }
 }
 
+/// Kills to win a round in the mode called `name` (a team's, in a team
+/// mode), unless `--score-limit` or the web admin's settings say otherwise.
+pub fn score_limit(name: &str) -> i16 {
+    match name {
+        "team-deathmatch" => 100,
+        _ => 20,
+    }
+}
+
 pub trait GameMode: Send {
     fn name(&self) -> &'static str;
     fn rules(&self) -> &Rules;

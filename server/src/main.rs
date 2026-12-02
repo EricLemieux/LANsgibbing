@@ -20,7 +20,8 @@ usage: lansgibbing-server [options]
                        team-deathmatch (red against blue) (default
                        free-for-all)
   --score-limit N      kills to win a round, a team's in team modes, 0 for
-                       none (default 20)
+                       none (default 20 in free-for-all, 100 in
+                       team-deathmatch)
   --time-limit SECS    round length (default 600)
   --intermission SECS  pause between rounds (default 10)
   --weapons LIST       weapons in the game, comma-separated (default
@@ -57,7 +58,7 @@ fn main() {
     let mut map_path = "maps/arena.map".to_string();
     let mut maps_dir = "maps".to_string();
     let mut mode_name = "free-for-all".to_string();
-    let mut score_limit: i16 = 20;
+    let mut score_limit: Option<i16> = None;
     let mut time_limit: u32 = 600;
     let mut intermission: u32 = 10;
     let mut weapons = Weapon::ALL.to_vec();
@@ -74,7 +75,7 @@ fn main() {
             "--map" => map_path = value(),
             "--maps" => maps_dir = value(),
             "--mode" => mode_name = value(),
-            "--score-limit" => score_limit = parse(&flag, &value()),
+            "--score-limit" => score_limit = Some(parse(&flag, &value())),
             "--time-limit" => time_limit = parse(&flag, &value()),
             "--intermission" => intermission = parse(&flag, &value()),
             "--weapons" => weapons = parse_weapons(&value()),
@@ -145,6 +146,7 @@ fn main() {
         eprintln!("warning: {empty} weapon spawners stay empty: {} not in --weapons", names(&unused));
     }
     let weapons = WeaponRules { available: weapons, spawn_weapon, secondary };
+    let score_limit = score_limit.unwrap_or_else(|| mode::score_limit(&mode_name));
     let rules = Rules { score_limit, time_limit_ticks: time_limit * TICK_RATE as u32, weapons };
     let mode = mode::new(&mode_name, rules).unwrap_or_else(|| fail(&format!("unknown mode {mode_name}")));
     eprintln!("mode: {}", mode.name());
