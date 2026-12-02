@@ -12,6 +12,8 @@ pub const SPRINT_SPEED: f32 = 9.0;
 pub const CROUCH_SPEED: f32 = 3.0;
 pub const HELLO_TIMEOUT_MS: u64 = 5000;
 pub const MAX_PITCH: f32 = 1.55;
+/// A burst's spray stops climbing after this many shots.
+pub const SPRAY_SHOTS: u8 = 8;
 pub const GRAVITY: f32 = 20.0;
 pub const JUMP_SPEED: f32 = 7.0;
 pub const EYE_HEIGHT: f32 = 1.6;
@@ -124,13 +126,16 @@ pub struct WeaponStats {
     /// hits and to anything at the heart of its blast: enough to destroy a
     /// car, and to kill a player 2.8 m from the blast.
     pub rocket: bool,
+    /// Radians each shot of a burst climbs above the last, up to SPRAY_SHOTS
+    /// shots. The first shot goes where the player aims.
+    pub spray: f32,
 }
 
 const WEAPON_STATS: [WeaponStats; 4] = [
-    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 17, rocket: false },
-    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 13, rocket: false },
-    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 128, rocket: false },
-    WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 64, rocket: true },
+    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 17, rocket: false, spray: 0.0 },
+    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 7, rocket: false, spray: 0.004 },
+    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 128, rocket: false, spray: 0.0 },
+    WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 64, rocket: true, spray: 0.0 },
 ];
 
 impl Weapon {
@@ -446,6 +451,8 @@ pub struct EntityState {
     pub active_slot: u8,
     /// Per slot, simulated inputs until that weapon can fire again.
     pub cooldowns: [u8; 2],
+    /// Shots fired since fire was last let go (see WeaponStats::spray).
+    pub spray: u8,
     /// The vehicle they're in, and their seat in it: 0 drives.
     pub vehicle: Option<u8>,
     pub seat: u8,
@@ -808,6 +815,7 @@ impl ServerMsg {
                         weapons: [r.weapon()?, r.weapon()?],
                         active_slot: (flags & FLAG_SECOND_SLOT != 0) as u8,
                         cooldowns: [r.u8()?, r.u8()?],
+                        spray: r.u8()?,
                         vehicle: r.vehicle()?,
                         seat: r.u8()?,
                     });
@@ -964,6 +972,7 @@ impl ServerMsg {
                         | flag(e.crouched, FLAG_CROUCHED));
                     e.weapons.iter().for_each(|&v| w.weapon(v));
                     e.cooldowns.iter().for_each(|&c| w.u8(c));
+                    w.u8(e.spray);
                     w.u8(e.vehicle.unwrap_or(NO_VEHICLE));
                     w.u8(e.seat);
                 }
@@ -1106,6 +1115,7 @@ mod tests {
                         weapons: [Some(Weapon::Pistol), Some(Weapon::Sniper)],
                         active_slot: 1,
                         cooldowns: [0, 42],
+                        spray: 3,
                         vehicle: None,
                         seat: 0,
                     },
@@ -1122,6 +1132,7 @@ mod tests {
                         weapons: [None; 2],
                         active_slot: 0,
                         cooldowns: [0; 2],
+                        spray: 0,
                         vehicle: Some(1),
                         seat: 2,
                     },
@@ -1179,7 +1190,7 @@ mod tests {
         }
         assert_eq!(Weapon::from_u8(NO_WEAPON), None);
         assert_eq!(Weapon::from_name("Rifle"), None);
-        assert_eq!((Weapon::Rifle.stats().damage, Weapon::Rifle.stats().fire_interval), (20, 13));
+        assert_eq!((Weapon::Rifle.stats().damage, Weapon::Rifle.stats().fire_interval), (20, 7));
     }
 
     #[test]

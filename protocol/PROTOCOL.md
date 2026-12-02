@@ -46,6 +46,7 @@ packet it can't decode.
 | `SPRINT_LEAN` | 0.35 | Radians the head and upper body hitbox lean forward sprinting |
 | `GRAVITY` | 20.0 | m/s² |
 | `JUMP_SPEED` | 7.0 | m/s, about 1.2 m high |
+| `SPRAY_SHOTS` | 8 | A burst's spray stops climbing after this many shots (see Weapons) |
 | `EYE_HEIGHT` | 1.6 | Shots start here above the player's position (`CROUCH_DROP` lower crouched) |
 | `PLAYER_HALF_WIDTH` | 0.4 | Half the width of the movement collision box |
 | `PLAYER_HEIGHT` | 1.8 | Collision box height, and the top of the head |
@@ -84,7 +85,7 @@ packet it can't decode.
 | ID | Name | Body | Head | Fires | `fire_interval` |
 |---|---|---|---|---|---|
 | 1 | `pistol` | 50 | 100 | once per press | 17 (3.76 shots/s) |
-| 2 | `rifle` | 20 | 40 | while held | 13 (4.92 shots/s) |
+| 2 | `rifle` | 20 | 40 | while held | 7 (9.14 shots/s) |
 | 3 | `sniper` | 100 | 200 | once per press | 128 (2 s) |
 | 4 | `rocket` | 500 | 500 | while held | 64 (1 s) |
 
@@ -93,6 +94,14 @@ than hitscan shots (see Rockets); its damage is what a direct hit does,
 enough to destroy a car. ID 0 on the wire means no weapon. A
 weapon's `fire_interval` is how many simulated inputs it waits after firing
 before it can fire again; 0 means the next press can fire.
+
+The rifle's shots climb as fire is held: each shot of a burst goes 0.004
+radians (0.23 degrees) higher than the last, for up to `SPRAY_SHOTS` shots,
+so the view stays put while the shots walk up. The first shot goes where
+the player aims. A player's `spray` counts the shots since fire was last
+let go; letting go, sprinting, swapping, picking up a weapon, dying, getting
+into a vehicle and respawning reset it. The other weapons have no spray.
+Vehicle guns don't spray.
 
 Each player has two weapon slots and holds one of them. They spawn with the
 game's spawn weapon (see Rounds) in the first slot, in hand, and the second
@@ -295,8 +304,8 @@ has X right and Y forward, normalized if its length is over 1.
 yaw, pitch = input (pitch clamped to ±MAX_PITCH)
 cooldown[slot] = max(cooldown[slot] - 1, 0), for both slots
 pressed = buttons held now that weren't on the previous simulated input
-if dead: crouched = sprinting = false; stop
-if in a vehicle: crouched = sprinting = false
+if dead: crouched = sprinting = false, spray = 0; stop
+if in a vehicle: crouched = sprinting = false, spray = 0
     interact = interact pressed; stop (see Vehicles)
 resting = (vel_y == 0)
 if crouch held and not crouched:
@@ -319,10 +328,13 @@ sweep(Y, vel_y * dt); if a box stopped it: vel_y = 0
 if pos.y <= 0: pos.y = 0, vel_y = 0
 else if resting, not jumped, and no box stopped it:
     if snap_down lands: pos = there, vel_y = 0
-if swap pressed and the other slot has a weapon: switch to it
+if swap pressed and the other slot has a weapon: switch to it, spray = 0
+if fire not held or sprinting: spray = 0
 weapon = the one in hand; if there's none or sprinting: stop
 if (automatic ? fire held : fire pressed) and cooldown[in hand] == 0:
-    fire weapon, cooldown[in hand] = fire_interval
+    fire weapon at pitch + min(spray, SPRAY_SHOTS) * weapon spray
+        (capped at straight up), cooldown[in hand] = fire_interval
+    spray += 1
 interact = interact pressed (the server resolves it last; see Server tick)
 ```
 
@@ -752,12 +764,13 @@ after a frame hitch, stays well inside the allowance.
 | 0x11 | `RocketExploded` | 1 | `u16 rocket`, `f32×3 pos`, `u8 hit` (1 if the blast reached a player other than the shooter) |
 | 0x12 | `BotSkill` | 1 | `u8 skill` (only to bots; see Bots) |
 | 0x13 | `BarrelExploded` | 1 | `u8 barrel`, `f32×3 pos` (its middle, where the blast is) |
-| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`, `f32×2 aim`) |
+| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 spray`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`, `f32×2 aim`) |
 
 Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand,
 bit 2 sprinting, bit 3 crouched (both as the last simulated input left them).
 `weapons` are the two slots' weapon IDs (0 = empty) and `cooldowns` each
-slot's inputs left before it can fire. A player's `vehicle` is the one
+slot's inputs left before it can fire. `spray` is the shots fired since fire
+was last let go (see Weapons). A player's `vehicle` is the one
 they're in and `seat` their place in it (0 drives).
 
 A snapshot lists every vehicle that isn't destroyed. A vehicle's `id` is its
@@ -829,7 +842,7 @@ has simulated, or 0 if none yet.
 
 The client applies each input to its own player as it sends it, and keeps
 the inputs the server hasn't acked yet. On each snapshot it resets to the
-server's `pos`, `vel_y`, weapons, slot in hand and cooldowns, drops inputs
+server's `pos`, `vel_y`, weapons, slot in hand, cooldowns and spray, drops inputs
 up to `last_input_seq`, and replays the rest. It tells presses from holds
 in the replay using the buttons of input `last_input_seq`, which is the
 input the server last simulated. Swaps and shots are predicted this way;

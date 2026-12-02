@@ -8,7 +8,7 @@ use crate::protocol::{
     EntityState, Input, KillCause, VehicleState, Weapon, BARREL_HEALTH, BARREL_HEIGHT, BARREL_RADIUS,
     BARREL_RESPAWN_TICKS, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_CROUCH,
     BTN_FIRE, BTN_INTERACT, BTN_JUMP, BTN_SPRINT, BTN_SWAP, CROUCH_DROP, CROUCH_SPEED, DEFAULT_COLOURS, EYE_HEIGHT,
-    GRAVITY, HEAD_RADIUS, HEALTH_PACK_HALF_WIDTH, HEALTH_PACK_HEIGHT, HEALTH_RESPAWN_TICKS, JUMP_SPEED, MAX_HEALTH,
+    GRAVITY, HEAD_RADIUS, HEALTH_PACK_HALF_WIDTH, HEALTH_PACK_HEIGHT, HEALTH_RESPAWN_TICKS, JUMP_SPEED, MAX_HEALTH, SPRAY_SHOTS,
     MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HALF_WIDTH, PLAYER_HEIGHT,
     RESPAWN_TICKS, ROADKILL_SPEED, ROCKET_LIFETIME_TICKS, ROCKET_SPEED, SPLASH_RADIUS, SPRINT_LEAN, SPRINT_SPEED,
     TICK_RATE, VEHICLE_COLOUR, VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RANGE, WEAPON_RESPAWN_TICKS,
@@ -79,6 +79,8 @@ pub struct Player {
     /// Per slot, inputs until that weapon can fire again. Both count down
     /// once per simulated input, so swapping doesn't skip a wait.
     cooldowns: [u8; 2],
+    /// Shots fired since fire was last let go, for the weapon's spray.
+    spray: u8,
     /// Buttons held on the last simulated input, to tell presses from holds.
     prev_buttons: u8,
     /// As the last simulated input left them (see `stance`).
@@ -109,6 +111,7 @@ impl Player {
             weapons: [weapon, None],
             active_slot: 0,
             cooldowns: [0; 2],
+            spray: 0,
             prev_buttons: 0,
             sprinting: false,
             crouched: false,
@@ -159,6 +162,8 @@ pub enum GameEvent {
 #[derive(Debug, Default)]
 struct Action {
     fired: Option<Weapon>,
+    /// Radians the shot climbs above the player's pitch (WeaponStats::spray).
+    spray: f32,
     /// Interact was pressed.
     interact: bool,
 }
@@ -566,7 +571,8 @@ impl World {
                 car.trigger = input.buttons & BTN_FIRE != 0;
                 car.view = input.view_time();
             }
-            let (shooter, origin, dir) = (id as u8, p.eye(), aim_dir(p.yaw, p.pitch));
+            let dir = aim_dir(p.yaw, (p.pitch + action.spray).min(std::f32::consts::FRAC_PI_2));
+            let (shooter, origin) = (id as u8, p.eye());
             match action.fired {
                 Some(weapon) if weapon.stats().rocket => {
                     launches.push(Launch { shooter, origin, dir, speed: ROCKET_SPEED, vehicle: None });
@@ -1046,6 +1052,7 @@ impl World {
                 weapons: p.weapons,
                 active_slot: p.active_slot as u8,
                 cooldowns: p.cooldowns,
+                spray: p.spray,
                 vehicle: p.vehicle.map(|v| v as u8),
                 seat: p.vehicle.map_or(0, |v| self.vehicles[v].occupants.iter().position(|&o| o == id).unwrap() as u8),
             })
@@ -1115,6 +1122,7 @@ impl World {
         p.weapons = [weapon, None];
         p.active_slot = 0;
         p.cooldowns = [0; 2];
+        p.spray = 0;
         self.events.push(GameEvent::Spawned { player: id, pos: spawn.pos, yaw: spawn.yaw });
     }
 
@@ -1299,6 +1307,7 @@ impl World {
         p.weapons[slot] = weapon;
         p.cooldowns[slot] = 0;
         p.active_slot = slot;
+        p.spray = 0;
         self.events.push(GameEvent::Pickups);
     }
 
@@ -1340,14 +1349,14 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
     let pressed = input.buttons & !p.prev_buttons;
     p.prev_buttons = input.buttons;
     if !p.alive || p.vehicle.is_some() {
-        (p.sprinting, p.crouched) = (false, false);
+        (p.sprinting, p.crouched, p.spray) = (false, false, 0);
     }
     if !p.alive {
         return Action::default();
     }
     // Inside a vehicle nobody walks or shoots, but they can get out.
     if p.vehicle.is_some() {
-        return Action { fired: None, interact: pressed & BTN_INTERACT != 0 };
+        return Action { interact: pressed & BTN_INTERACT != 0, ..Action::default() };
     }
 
     let feet = OnFoot { pos: p.pos, vel_y: p.vel_y, crouched: p.crouched };
@@ -1358,8 +1367,12 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
     let other = 1 - p.active_slot;
     if pressed & BTN_SWAP != 0 && p.weapons[other].is_some() {
         p.active_slot = other;
+        p.spray = 0;
     }
-    let mut fired = None;
+    if input.buttons & BTN_FIRE == 0 || p.sprinting {
+        p.spray = 0;
+    }
+    let (mut fired, mut spray) = (None, 0.0);
     // Sprinting, the gun is put away.
     if let Some(weapon) = p.weapons[p.active_slot].filter(|_| !p.sprinting) {
         let stats = weapon.stats();
@@ -1367,9 +1380,11 @@ fn step_player(p: &mut Player, input: &Input, map: &Map) -> Action {
         if trigger & BTN_FIRE != 0 && p.cooldowns[p.active_slot] == 0 {
             p.cooldowns[p.active_slot] = stats.fire_interval;
             fired = Some(weapon);
+            spray = p.spray.min(SPRAY_SHOTS) as f32 * stats.spray;
+            p.spray = p.spray.saturating_add(1);
         }
     }
-    Action { fired, interact: pressed & BTN_INTERACT != 0 }
+    Action { fired, spray, interact: pressed & BTN_INTERACT != 0 }
 }
 
 /// Whether an input with `buttons` held, moving `move_y` forward, has a
@@ -1875,21 +1890,57 @@ spawn 0 0 -12 3.1416
     }
 
     #[test]
-    fn rifle_fires_every_13_inputs_while_held() {
+    fn rifle_fires_every_7_inputs_while_held() {
         let mut w = duel(10.0);
         place(&mut w, 1, [5.0, 0.0, -10.0]);
         arm(&mut w, 0, Weapon::Rifle);
         let mut fired = Vec::new();
-        for seq in 1..=53 {
+        for seq in 1..=29 {
             fire(&mut w, seq);
             if w.drain_events().iter().any(|e| matches!(e, GameEvent::Shot { .. })) {
                 fired.push(seq);
             }
         }
-        assert_eq!(fired, vec![1, 14, 27, 40, 53]);
+        assert_eq!(fired, vec![1, 8, 15, 22, 29]);
         // Clicking doesn't get round the wait.
-        let mut seq = 53;
-        assert_eq!(click(&mut w, &mut seq, 7), vec![66]);
+        let mut seq = 29;
+        assert_eq!(click(&mut w, &mut seq, 4), vec![36]);
+    }
+
+    #[test]
+    fn rifle_bursts_climb_until_fire_is_let_go() {
+        let mut w = duel(10.0);
+        place(&mut w, 1, [5.0, 0.0, -10.0]);
+        arm(&mut w, 0, Weapon::Rifle);
+        let pitches = |w: &mut World| -> Vec<f32> {
+            let events = w.drain_events();
+            let shot = |e: &GameEvent| match *e {
+                GameEvent::Shot { origin, end, .. } => {
+                    let d = sub(end, origin);
+                    Some(d[1].atan2(d[0].hypot(d[2])))
+                }
+                _ => None,
+            };
+            events.iter().filter_map(shot).collect()
+        };
+        let mut seq = 0;
+        let mut climbs = Vec::new();
+        for _ in 0..7 * 10 {
+            seq += 1;
+            fire(&mut w, seq);
+            climbs.extend(pitches(&mut w));
+        }
+        let step = Weapon::Rifle.stats().spray;
+        let want: Vec<f32> = (0..10).map(|i| i.min(SPRAY_SHOTS) as f32 * step).collect();
+        assert!(climbs.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-4) && climbs.len() == 10, "{climbs:?}");
+        // Letting go for one input starts the next burst on the crosshair.
+        for _ in 0..7 {
+            seq += 1;
+            press(&mut w, seq, 0);
+        }
+        seq += 1;
+        fire(&mut w, seq);
+        assert_eq!(pitches(&mut w), vec![0.0]);
     }
 
     #[test]

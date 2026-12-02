@@ -12,6 +12,8 @@ const MOVE_SPEED := 6.0
 const SPRINT_SPEED := 9.0
 const CROUCH_SPEED := 3.0
 const MAX_PITCH := 1.55
+## A burst's spray stops climbing after this many shots.
+const SPRAY_SHOTS := 8
 const GRAVITY := 20.0
 const JUMP_SPEED := 7.0
 const EYE_HEIGHT := 1.6
@@ -119,12 +121,13 @@ const WEAPON_ROCKET := 4
 ## Stats by weapon ID; see protocol.rs. `automatic` weapons fire whenever
 ## they can while fire is held; the others need a new press per shot.
 ## `fire_interval` is the simulated inputs after a shot before the next.
-## `rocket` weapons fire rockets rather than hitscan shots.
+## `rocket` weapons fire rockets rather than hitscan shots. `spray` is the
+## radians each shot of a burst climbs above the last (see SPRAY_SHOTS).
 const WEAPONS := {
-	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 17, "rocket": false},
-	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 13, "rocket": false},
-	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 128, "rocket": false},
-	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 64, "rocket": true},
+	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 17, "rocket": false, "spray": 0.0},
+	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 7, "rocket": false, "spray": 0.004},
+	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 128, "rocket": false, "spray": 0.0},
+	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 64, "rocket": true, "spray": 0.0},
 }
 
 ## Vehicle kinds as on the wire, and their stats; see protocol.rs. `boxes`
@@ -199,7 +202,7 @@ const REJECT_NAME_TAKEN := 5
 const REJECT_KICKED := 6
 
 const SNAPSHOT_HEADER_BYTES := 10
-const SNAPSHOT_ENTITY_BYTES := 33
+const SNAPSHOT_ENTITY_BYTES := 34
 const SNAPSHOT_VEHICLE_BYTES := 44
 
 
@@ -461,6 +464,7 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				e.crouched = flags & FLAG_CROUCHED != 0
 				e.weapons = [b.get_u8(), b.get_u8()]
 				e.cooldowns = [b.get_u8(), b.get_u8()]
+				e.spray = b.get_u8()
 				for w in e.weapons:
 					if w != WEAPON_NONE and not WEAPONS.has(w):
 						return {}

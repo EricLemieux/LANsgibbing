@@ -513,7 +513,8 @@ func _on_spawned(id: int, _pos: Vector3, yaw: float) -> void:
 func _local_tracer(weapon: int) -> void:
     # The newest predicted position is where the server will fire from.
     var eye := _prediction.state.pos + Vector3.UP * Movement.eye_height(_prediction.state.crouched)
-    var dir := Movement.aim_dir(_yaw, _pitch)
+    # Up a burst's spray, as the server fires it.
+    var dir := Movement.aim_dir(_yaw, minf(_pitch + Movement.spray_pitch(_prediction.state), PI / 2))
     var dist: float = Net.map.raycast(eye, dir, P.WEAPON_RANGE)
     var aim := Basis.from_euler(Vector3(_pitch, _yaw, 0.0))
     var look: Dictionary = Models.WEAPON_LOOKS[weapon]

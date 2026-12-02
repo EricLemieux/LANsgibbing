@@ -106,5 +106,6 @@ static func _from_snapshot(e: Dictionary) -> Movement.State:
 	s.weapons.assign(e.weapons)
 	s.active_slot = e.active_slot
 	s.cooldowns.assign(e.cooldowns)
+	s.spray = e.spray
 	s.vehicle = e.vehicle
 	return s

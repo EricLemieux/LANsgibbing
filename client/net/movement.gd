@@ -18,6 +18,8 @@ class State:
 	var weapons: Array[int] = [P.WEAPON_NONE, P.WEAPON_NONE]
 	var active_slot := 0
 	var cooldowns: Array[int] = [0, 0]
+	## Shots fired since fire was last let go, for the weapon's spray.
+	var spray := 0
 	## Buttons held on the previous input, to tell presses from holds.
 	var prev_buttons := 0
 	## As the last input left them (see stance()).
@@ -34,6 +36,7 @@ class State:
 		s.weapons = weapons.duplicate()
 		s.active_slot = active_slot
 		s.cooldowns = cooldowns.duplicate()
+		s.spray = spray
 		s.prev_buttons = prev_buttons
 		s.sprinting = sprinting
 		s.crouched = crouched
@@ -55,6 +58,7 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 	if not s.alive or s.vehicle >= 0:
 		s.sprinting = false
 		s.crouched = false
+		s.spray = 0
 		return P.WEAPON_NONE
 	# Standing on something, or just bumped a ceiling, after the last input.
 	var resting := s.vel_y == 0.0
@@ -98,6 +102,9 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 	var other := 1 - s.active_slot
 	if pressed & P.BTN_SWAP and s.weapons[other] != P.WEAPON_NONE:
 		s.active_slot = other
+		s.spray = 0
+	if buttons & P.BTN_FIRE == 0 or s.sprinting:
+		s.spray = 0
 	var weapon := s.weapon()
 	# Sprinting, the gun is put away.
 	if weapon == P.WEAPON_NONE or s.sprinting:
@@ -106,6 +113,7 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 	var trigger := buttons if stats.automatic else pressed
 	if trigger & P.BTN_FIRE and s.cooldowns[s.active_slot] == 0:
 		s.cooldowns[s.active_slot] = stats.fire_interval
+		s.spray += 1
 		return weapon
 	return P.WEAPON_NONE
 
@@ -141,6 +149,15 @@ static func _crouch(s: State, want: bool, resting: bool, map) -> void:
 ## How far above their feet a player's eye is.
 static func eye_height(crouched: bool) -> float:
 	return P.EYE_HEIGHT - P.CROUCH_DROP if crouched else P.EYE_HEIGHT
+
+
+## Radians a shot climbs above the player's pitch: the spray of the shot
+## that just left `s` with its `spray` count.
+static func spray_pitch(s: State) -> float:
+	var weapon := s.weapon()
+	if weapon == P.WEAPON_NONE or s.spray == 0:
+		return 0.0
+	return mini(s.spray - 1, P.SPRAY_SHOTS) * P.WEAPONS[weapon].spray
 
 
 ## Unit view vector. yaw 0 / pitch 0 looks down -Z; positive pitch looks up.
