@@ -13,6 +13,7 @@ extends CanvasLayer
 ## LB and RB switch tabs.
 
 const Controls := preload("res://game/controls.gd")
+const UiTheme := preload("res://game/ui_theme.gd")
 ## Window sizes offered, those that fit on the screen, along with the
 ## screen's own and the window's current size.
 const RESOLUTIONS: Array[Vector2i] = [
@@ -22,10 +23,6 @@ const RESOLUTIONS: Array[Vector2i] = [
 const MAX_FPS := [0, 30, 60, 120, 144, 165, 240, 360]
 ## The pages LB and RB step through: [tab, Controls tab or -1].
 const PAGES := [[0, -1], [1, -1], [2, 0], [2, 1]]
-## The panel, and the page under each row of tabs. Godot's default panels
-## are see-through enough that the game behind makes the menu hard to read.
-const PANEL_COLOUR := Color(0.16, 0.17, 0.2, 0.97)
-const PAGE_COLOUR := Color(0.11, 0.12, 0.14)
 
 ## The panel's size, or as near as the window has room for.
 const PANEL_SIZE := Vector2(760, 600)
@@ -214,11 +211,12 @@ func _fov_text(degrees: float) -> String:
 func _build() -> void:
 	_root = Control.new()
 	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_root.theme = UiTheme.theme()
 	_root.hide()
 	add_child(_root)
 	# Takes the clicks around the panel, so they don't reach the game.
 	var dim := ColorRect.new()
-	dim.color = Color(0, 0, 0, 0.5)
+	dim.color = Color(UiTheme.BG, 0.7)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_root.add_child(dim)
 	var center := CenterContainer.new()
@@ -226,20 +224,25 @@ func _build() -> void:
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(center)
 	_panel = PanelContainer.new()
-	_panel.add_theme_stylebox_override("panel", _box(PANEL_COLOUR, 12))
 	center.add_child(_panel)
 	_fit_panel()
 	get_viewport().size_changed.connect(_fit_panel)
+	var layout := VBoxContainer.new()
+	layout.add_theme_constant_override("separation", 10)
+	_panel.add_child(layout)
+	var title := Label.new()
+	title.theme_type_variation = "Heading"
+	title.text = "LANSGIBBING // MENU"
+	layout.add_child(title)
 
 	_tabs = TabContainer.new()
-	_tabs.add_theme_stylebox_override("panel", _box(PAGE_COLOUR, 12))
-	_panel.add_child(_tabs)
+	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	layout.add_child(_tabs)
 	_tabs.add_child(_game_tab())
 	_tabs.set_tab_title(0, "Game")
 	_tabs.add_child(_scroll(_graphics_tab()))
 	_tabs.set_tab_title(1, "Graphics")
 	_control_tabs = TabContainer.new()
-	_control_tabs.add_theme_stylebox_override("panel", _box(PAGE_COLOUR, 8))
 	_tabs.add_child(_control_tabs)
 	_tabs.set_tab_title(2, "Controls")
 	_control_tabs.add_child(_scroll(_keys_tab()))
@@ -256,10 +259,11 @@ func _game_tab() -> Control:
 	box.add_theme_constant_override("separation", 12)
 	center.add_child(box)
 	_resume = _button(box, "Resume", close)
+	_resume.theme_type_variation = "PrimaryButton"
 	_leave = _button(box, "Disconnect", func() -> void:
 		Net.leave()
 		close())
-	_button(box, "Quit", _quit)
+	_button(box, "Quit", _quit).theme_type_variation = "DangerButton"
 	return center
 
 
@@ -358,6 +362,7 @@ func _bindings(device: int) -> GridContainer:
 		grid.add_child(label)
 		for slot in grid.columns - 1:
 			var button := Button.new()
+			button.theme_type_variation = "FieldButton"
 			button.custom_minimum_size.x = 180
 			button.tooltip_text = "Click, then press what to bind. Right-click to clear."
 			button.pressed.connect(_start_capture.bind(button, action, device, slot))
@@ -372,14 +377,6 @@ func _fit_panel() -> void:
 	_panel.custom_minimum_size = PANEL_SIZE.min(room)
 
 
-func _box(colour: Color, margin: float) -> StyleBoxFlat:
-	var box := StyleBoxFlat.new()
-	box.bg_color = colour
-	box.set_corner_radius_all(4)
-	box.set_content_margin_all(margin)
-	return box
-
-
 func _scroll(content: Control) -> ScrollContainer:
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -392,13 +389,18 @@ func _grid() -> GridContainer:
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 16)
+	grid.add_theme_constant_override("v_separation", 8)
 	return grid
 
 
+## A section heading, like the admin page's: "> DISPLAY", with room above.
 func _heading(grid: GridContainer, text: String) -> void:
 	var label := Label.new()
-	label.text = text
-	label.add_theme_font_size_override("font_size", 20)
+	label.theme_type_variation = "Heading"
+	label.text = "> " + text.to_upper()
+	if grid.get_child_count() > 0:
+		label.custom_minimum_size.y = 48
+		label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 	grid.add_child(label)
 	grid.add_child(Control.new())
 

@@ -2,14 +2,19 @@ extends CanvasLayer
 ## The in-game HUD: health, weapons, the interact prompt, the vehicle we're
 ## in, the round clock, the kill feed, the scoreboard and the screen flash.
 ## It follows the scoreboard, round and kill messages itself; main.gd sets
-## the rest each frame. Shown while joined.
+## the rest each frame. Shown while joined. It uses UiTheme's look: outlined
+## monospace text, and see-through boxes for what sits in a corner. What's
+## ours (kills, our scoreboard row) is yellow and marked with ">" too.
 
 const P := preload("res://net/protocol.gd")
+const UiTheme := preload("res://game/ui_theme.gd")
 const KILL_FEED_SECONDS := 4.0
 ## The screen flashes these colours when we're hit and when we heal.
 const HURT_FLASH := Color(0.8, 0.0, 0.0, 0.35)
 const HEAL_FLASH := Color(0.1, 0.8, 0.25, 0.25)
-const HIGHLIGHT := Color(1.0, 0.9, 0.3)
+const HIGHLIGHT := UiTheme.YELLOW
+## At or below this, the health bar and number turn red.
+const LOW_HEALTH := 30
 ## Looking through a sniper's scope, the screen goes black outside a circle
 ## whose radius is SCOPE_RADIUS of the screen's height, and darkens over
 ## SCOPE_RIM of the height inside its edge.
@@ -41,9 +46,9 @@ var kill_feed_only := false:
 var spectating := false:
 	set(value):
 		spectating = value
-		for label in [_health_label, _weapon_label, _crosshair]:
-			label.visible = not value
-		_watching_label.visible = value
+		for part in [_health_box, _weapon_box, _crosshair]:
+			part.visible = not value
+		_watching_box.visible = value
 
 var _scores: Array = []  # rows from the latest Scoreboard
 var _phase := P.PHASE_PLAYING
@@ -58,18 +63,27 @@ var _root: Control
 ## Everything but the kill feed.
 var _overlay: Control
 var _stats: Label
-var _health_label: Label
+var _health_box: PanelContainer
+var _health_value: Label
+var _health_bar: ProgressBar
+## Whether health shows as low now, so the colours change only when it does.
+var _health_low := false
+var _vehicle_box: PanelContainer
 var _vehicle_label: Label
 var _crosshair: Label
 ## Where a plane's guns point, which lags the crosshair while it turns.
 var _gun_marker: Label
-var _weapon_label: Label
+var _weapon_box: PanelContainer
+## One per weapon slot.
+var _weapon_rows: Array[Label] = []
+var _active_slot := -1
 var _prompt_label: Label
 var _screen_flash: ColorRect
 var _scope: ColorRect
 var _death_label: Label
 var _kill_feed: VBoxContainer
 var _match_label: Label
+var _watching_box: PanelContainer
 var _watching_label: Label
 var _banner: Label
 var _scoreboard_panel: PanelContainer
@@ -101,8 +115,8 @@ func update(tick: int) -> void:
 		_match_label.text = "next round in %s" % clock
 	else:
 		var limit := " / %d" % _score_limit if _score_limit > 0 else ""
-		var you := "" if spectating else "    you %d" % mine
-		_match_label.text = "%s%s    best %d%s" % [clock, you, best, limit]
+		var you := "" if spectating else "  ·  you %d" % mine
+		_match_label.text = "%s%s  ·  best %d%s" % [clock, you, best, limit]
 	_scoreboard_panel.visible = _phase == P.PHASE_INTERMISSION or Input.is_action_pressed("scoreboard")
 
 
@@ -113,7 +127,14 @@ func set_watching(text: String) -> void:
 
 ## Our health, and the death message goes once we're `alive` again.
 func set_health(health: int, alive: bool) -> void:
-	_health_label.text = "%d HP" % health
+	_health_value.text = str(health)
+	_health_bar.value = health
+	var low := health <= LOW_HEALTH
+	if low != _health_low:
+		_health_low = low
+		_health_value.add_theme_color_override("font_color", UiTheme.DANGER if low else UiTheme.FG)
+		var fill := UiTheme.box(UiTheme.DANGER if low else UiTheme.OK, Color.TRANSPARENT, Vector4.ZERO, Vector2.ZERO)
+		_health_bar.add_theme_stylebox_override("fill", fill)
 	if alive:
 		_death_label.hide()
 
@@ -121,14 +142,16 @@ func set_health(health: int, alive: bool) -> void:
 ## Both weapon slots of our predicted `state`, the one in hand marked, with
 ## the wait before a semi-automatic weapon can fire again.
 func set_weapons(state) -> void:
-	var lines := PackedStringArray()
 	for i in 2:
 		var w: int = state.weapons[i]
 		var line: String = "-" if w == P.WEAPON_NONE else P.WEAPONS[w].name
 		if w != P.WEAPON_NONE and state.cooldowns[i] > 0 and not P.WEAPONS[w].automatic:
 			line += "  %.1f s" % (float(state.cooldowns[i]) / P.TICK_RATE)
-		lines.append(("> " if i == state.active_slot else "  ") + line)
-	_weapon_label.text = "\n".join(lines)
+		_weapon_rows[i].text = ("> " if i == state.active_slot else "  ") + line
+	if state.active_slot != _active_slot:
+		_active_slot = state.active_slot
+		for i in 2:
+			_weapon_rows[i].add_theme_color_override("font_color", UiTheme.CYAN if i == _active_slot else UiTheme.MUTED)
 
 
 ## What pressing interact would do, under the crosshair; "" for nothing.
@@ -141,7 +164,7 @@ func set_prompt(text: String) -> void:
 ## and our seat; {} when on foot. `reload` is the seconds until its gun can
 ## fire again, or below 0 to say nothing about it.
 func set_vehicle(riding: Dictionary, driving: bool, reload := -1.0) -> void:
-	_vehicle_label.visible = not riding.is_empty()
+	_vehicle_box.visible = not riding.is_empty()
 	if riding.is_empty():
 		return
 	_vehicle_label.text = "%s %d HP   %d km/h   %s" % [
@@ -216,13 +239,19 @@ func _on_killed(killer: int, victim: int, cause: int) -> void:
 		_:
 			if not last.is_empty():
 				line.text += " (%s%s)" % [P.WEAPONS[last.weapon].name, ", headshot" if last.headshot else ""]
-	line.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	line.theme_type_variation = "HudLabel"
 	line.uppercase = true
-	line.add_theme_font_size_override("font_size", 26)
+	line.add_theme_font_size_override("font_size", 20)
+	var chip := PanelContainer.new()
+	chip.theme_type_variation = "HudChip"
+	chip.size_flags_horizontal = Control.SIZE_SHRINK_END
 	if killer == Net.player_id or victim == Net.player_id:
+		line.text = "> " + line.text
 		line.add_theme_color_override("font_color", HIGHLIGHT)
-	_kill_feed.add_child(line)
-	get_tree().create_timer(KILL_FEED_SECONDS).timeout.connect(line.queue_free)
+		chip.theme_type_variation = "HudChipHot"
+	chip.add_child(line)
+	_kill_feed.add_child(chip)
+	get_tree().create_timer(KILL_FEED_SECONDS).timeout.connect(chip.queue_free)
 	if victim != Net.player_id:
 		return
 	var how := "killed by %s" % killer_name
@@ -244,14 +273,17 @@ func _on_scoreboard(rows: Array) -> void:
 	for child in _scoreboard_grid.get_children():
 		child.queue_free()
 	for header in ["player", "score", "kills", "deaths", "rating"]:
-		_scoreboard_grid.add_child(_cell(header, true))
+		var label := _cell(header.to_upper(), false, header != "player")
+		label.theme_type_variation = "Caption"
+		_scoreboard_grid.add_child(label)
 	for row in _scores:
 		var me: bool = row.player_id == Net.player_id
-		_scoreboard_grid.add_child(_cell(names.get(row.player_id, "player %d" % row.player_id), me))
-		_scoreboard_grid.add_child(_cell(str(row.score), me))
-		_scoreboard_grid.add_child(_cell(str(row.kills), me))
-		_scoreboard_grid.add_child(_cell(str(row.deaths), me))
-		_scoreboard_grid.add_child(_cell(str(row.rating) if row.rating > 0 else "-", me))
+		var player_name: String = names.get(row.player_id, "player %d" % row.player_id)
+		_scoreboard_grid.add_child(_cell(("> " if me else "") + player_name, me, false))
+		_scoreboard_grid.add_child(_cell(str(row.score), me, true))
+		_scoreboard_grid.add_child(_cell(str(row.kills), me, true))
+		_scoreboard_grid.add_child(_cell(str(row.deaths), me, true))
+		_scoreboard_grid.add_child(_cell(str(row.rating) if row.rating > 0 else "-", me, true))
 
 
 func _on_match_state(phase: int, ends_at_tick: int, score_limit: int, winner: int) -> void:
@@ -269,6 +301,7 @@ func _build() -> void:
 	_root = Control.new()
 	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.theme = UiTheme.theme()
 	_root.hide()
 	add_child(_root)
 	_overlay = Control.new()
@@ -297,12 +330,16 @@ func _build() -> void:
 	_overlay.move_child(_scope, 0)
 
 	_stats = Label.new()
+	_stats.theme_type_variation = "HudLabel"
+	_stats.add_theme_font_size_override("font_size", 14)
 	_stats.position = Vector2(8, 8)
 	_overlay.add_child(_stats)
 
 	_crosshair = _centered_label("+")
+	_crosshair.add_theme_font_size_override("font_size", 26)
 	_overlay.add_child(_crosshair)
 	_gun_marker = Label.new()
+	_gun_marker.theme_type_variation = "HudLabel"
 	_gun_marker.text = "( )"
 	_gun_marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_gun_marker.hide()
@@ -310,52 +347,88 @@ func _build() -> void:
 
 	_death_label = _centered_label("")
 	_death_label.add_theme_font_size_override("font_size", 32)
+	_death_label.add_theme_color_override("font_color", UiTheme.DANGER)
 	_death_label.position.y -= 80
 	_death_label.hide()
 	_overlay.add_child(_death_label)
 
-	_health_label = Label.new()
-	_health_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	_health_label.position += Vector2(16, -48)
-	_health_label.add_theme_font_size_override("font_size", 28)
-	_overlay.add_child(_health_label)
-
+	# Bottom left: the vehicle we're in over our health.
+	var left := VBoxContainer.new()
+	left.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left.add_theme_constant_override("separation", 6)
+	_corner(left, Control.PRESET_BOTTOM_LEFT)
 	_vehicle_label = Label.new()
-	_vehicle_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	_vehicle_label.position += Vector2(16, -84)
-	_vehicle_label.add_theme_font_size_override("font_size", 22)
-	_vehicle_label.hide()
-	_overlay.add_child(_vehicle_label)
+	_vehicle_label.theme_type_variation = "HudLabel"
+	_vehicle_label.uppercase = true
+	_vehicle_box = _chip(_vehicle_label)
+	_vehicle_box.hide()
+	left.add_child(_vehicle_box)
+	var health := VBoxContainer.new()
+	health.add_theme_constant_override("separation", 0)
+	var caption := Label.new()
+	caption.theme_type_variation = "Caption"
+	caption.text = "HEALTH"
+	health.add_child(caption)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	health.add_child(row)
+	_health_value = Label.new()
+	_health_value.theme_type_variation = "HudLabel"
+	_health_value.add_theme_font_size_override("font_size", 36)
+	_health_value.custom_minimum_size.x = 72
+	row.add_child(_health_value)
+	_health_bar = ProgressBar.new()
+	_health_bar.max_value = P.MAX_HEALTH
+	_health_bar.show_percentage = false
+	_health_bar.custom_minimum_size = Vector2(180, 12)
+	_health_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(_health_bar)
+	_health_box = _chip(health)
+	_health_box.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	left.add_child(_health_box)
+	_overlay.add_child(left)
 
-	_weapon_label = Label.new()
-	_weapon_label.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_weapon_label.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	_weapon_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_weapon_label.position += Vector2(-16, -16)
-	_weapon_label.add_theme_font_size_override("font_size", 22)
-	_overlay.add_child(_weapon_label)
+	# Bottom right: both weapon slots.
+	var weapons := VBoxContainer.new()
+	weapons.add_theme_constant_override("separation", 0)
+	var weapons_caption := Label.new()
+	weapons_caption.theme_type_variation = "Caption"
+	weapons_caption.text = "WEAPONS"
+	weapons.add_child(weapons_caption)
+	for i in 2:
+		var slot := Label.new()
+		slot.theme_type_variation = "HudLabel"
+		slot.uppercase = true
+		slot.add_theme_font_size_override("font_size", 22)
+		slot.custom_minimum_size.x = 200
+		weapons.add_child(slot)
+		_weapon_rows.append(slot)
+	_weapon_box = _chip(weapons)
+	_corner(_weapon_box, Control.PRESET_BOTTOM_RIGHT)
+	_overlay.add_child(_weapon_box)
 
 	_prompt_label = _centered_label("")
 	_prompt_label.add_theme_font_size_override("font_size", 20)
+	_prompt_label.add_theme_color_override("font_color", UiTheme.CYAN)
 	_prompt_label.position.y += 60
 	_prompt_label.hide()
 	_overlay.add_child(_prompt_label)
 
 	_match_label = Label.new()
-	_match_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_match_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	_match_label.position.y = 8
+	_match_label.theme_type_variation = "HudLabel"
+	_match_label.uppercase = true
 	_match_label.add_theme_font_size_override("font_size", 22)
-	_overlay.add_child(_match_label)
+	var match_box := _chip(_match_label)
+	_corner(match_box, Control.PRESET_CENTER_TOP)
+	_overlay.add_child(match_box)
 
 	_watching_label = Label.new()
-	_watching_label.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	_watching_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	_watching_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_watching_label.position.y -= 16
+	_watching_label.theme_type_variation = "HudLabel"
 	_watching_label.add_theme_font_size_override("font_size", 22)
-	_watching_label.hide()
-	_overlay.add_child(_watching_label)
+	_watching_box = _chip(_watching_label)
+	_corner(_watching_box, Control.PRESET_CENTER_BOTTOM)
+	_watching_box.hide()
+	_overlay.add_child(_watching_box)
 
 	# The banner stacks over the scoreboard, so a full game's doesn't
 	# cover it.
@@ -365,29 +438,71 @@ func _build() -> void:
 	_overlay.add_child(board_center)
 	var board_stack := VBoxContainer.new()
 	board_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	board_stack.add_theme_constant_override("separation", 12)
 	board_center.add_child(board_stack)
 	_banner = Label.new()
+	_banner.theme_type_variation = "Title"
+	_banner.uppercase = true
 	_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_banner.add_theme_font_size_override("font_size", 40)
-	_banner.add_theme_color_override("font_color", HIGHLIGHT)
+	_banner.add_theme_font_size_override("font_size", 44)
+	_banner.add_theme_color_override("font_outline_color", Color(UiTheme.BG, 0.9))
+	_banner.add_theme_constant_override("outline_size", 8)
 	_banner.hide()
 	board_stack.add_child(_banner)
 	_scoreboard_panel = PanelContainer.new()
 	_scoreboard_panel.hide()
 	board_stack.add_child(_scoreboard_panel)
+	var board := VBoxContainer.new()
+	board.add_theme_constant_override("separation", 10)
+	_scoreboard_panel.add_child(board)
+	var heading := Label.new()
+	heading.theme_type_variation = "Heading"
+	heading.text = "> SCOREBOARD"
+	board.add_child(heading)
 	_scoreboard_grid = GridContainer.new()
 	_scoreboard_grid.columns = 5
-	_scoreboard_panel.add_child(_scoreboard_grid)
+	_scoreboard_grid.add_theme_constant_override("h_separation", 24)
+	_scoreboard_grid.add_theme_constant_override("v_separation", 6)
+	board.add_child(_scoreboard_grid)
 
 	_kill_feed = VBoxContainer.new()
-	_kill_feed.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_kill_feed.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	_kill_feed.position += Vector2(-8, 8)
+	_kill_feed.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_kill_feed.add_theme_constant_override("separation", 4)
+	_corner(_kill_feed, Control.PRESET_TOP_RIGHT, 8)
 	_root.add_child(_kill_feed)
+
+
+## Anchors `control` to a corner or edge `margin` pixels in, growing away
+## from it as its content does.
+func _corner(control: Control, preset: Control.LayoutPreset, margin := 16) -> void:
+	control.set_anchors_and_offsets_preset(preset, Control.PRESET_MODE_MINSIZE, margin)
+	match preset:
+		Control.PRESET_BOTTOM_LEFT:
+			control.grow_vertical = Control.GROW_DIRECTION_BEGIN
+		Control.PRESET_BOTTOM_RIGHT:
+			control.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+			control.grow_vertical = Control.GROW_DIRECTION_BEGIN
+		Control.PRESET_TOP_RIGHT:
+			control.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+		Control.PRESET_CENTER_TOP:
+			control.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		Control.PRESET_CENTER_BOTTOM:
+			control.grow_horizontal = Control.GROW_DIRECTION_BOTH
+			control.grow_vertical = Control.GROW_DIRECTION_BEGIN
+
+
+## A see-through HUD box around `content`.
+func _chip(content: Control) -> PanelContainer:
+	var chip := PanelContainer.new()
+	chip.theme_type_variation = "HudChip"
+	chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chip.add_child(content)
+	return chip
 
 
 func _centered_label(text: String) -> Label:
 	var label := Label.new()
+	label.theme_type_variation = "HudLabel"
 	label.text = text
 	label.set_anchors_preset(Control.PRESET_FULL_RECT)
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -396,10 +511,12 @@ func _centered_label(text: String) -> Label:
 	return label
 
 
-func _cell(text: String, highlight: bool) -> Label:
+func _cell(text: String, highlight: bool, number: bool) -> Label:
 	var label := Label.new()
 	label.text = text
-	label.custom_minimum_size.x = 90
+	label.custom_minimum_size.x = 80 if number else 200
+	if number:
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	if highlight:
 		label.add_theme_color_override("font_color", HIGHLIGHT)
 	return label
