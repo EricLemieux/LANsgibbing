@@ -572,6 +572,7 @@ fn admin_lists_and_kicks_players() {
     let (status, body) = http(web, "GET", "/leaderboard", false);
     assert_eq!(status, 404);
     assert!(body.contains("No database"));
+    assert_eq!(http(web, "GET", "/stats", false).0, 404);
 }
 
 #[test]
@@ -603,8 +604,12 @@ fn admin_ends_round_and_shows_history() {
     let (status, profile) = http(web, "GET", "/players/ADA", false);
     assert_eq!(status, 200);
     assert!(profile.contains("<h1>ada</h1>") && profile.contains("/matches/1"), "{profile}");
+    assert!(profile.contains("Rivals") && profile.contains("<svg class=\"chart\""), "{profile}");
     assert_eq!(http(web, "GET", "/players/nobody", false).0, 404);
     assert_eq!(http(web, "GET", "/matches/99", false).0, 404);
+    let (status, stats) = http(web, "GET", "/stats", false);
+    assert_eq!(status, 200);
+    assert!(stats.contains("<dt>Rounds</dt><dd>1</dd>") && stats.contains("/players/ada"), "{stats}");
 }
 
 #[test]

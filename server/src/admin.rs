@@ -1,8 +1,8 @@
 //! Web admin on its own thread and tokio runtime. Shows live server status
 //! (the round, every weapon's stats and whether it's in play, the players)
 //! with buttons to kick players or end the round, a page that starts a new
-//! round with another map, weapons and spawn weapon, and the leaderboard and
-//! round history from the database.
+//! round with another map, weapons and spawn weapon, and the leaderboard,
+//! round history and analytics (`stats`) from the database.
 //!
 //! The game loop stays synchronous. It publishes a `Status` through a watch
 //! channel a few times a second and drains `Command`s each tick, answering
@@ -33,6 +33,8 @@ use tokio::sync::{oneshot, watch};
 use crate::map::{valid_map_name, Map};
 use crate::protocol::{Weapon, MAX_BOT_SKILL, MAX_PLAYERS, TICK_RATE};
 use crate::sim::SpawnWeapon;
+
+mod stats;
 
 const HTMX: &[u8] = include_bytes!("../admin/htmx.min.js");
 const PAGE_SIZE: i64 = 25;
@@ -171,6 +173,7 @@ fn router(state: Shared) -> Router {
         .route("/matches", get(matches))
         .route("/matches/{id}", get(match_detail))
         .route("/players/{name}", get(player))
+        .route("/stats", get(stats::stats))
         .route("/htmx.min.js", get(htmx))
         .with_state(state)
 }
@@ -605,7 +608,7 @@ fn forbidden() -> Response {
 async fn leaderboard(State(s): State<Shared>) -> Response {
     let rows = query(&s, |c| {
         let mut stmt = c.prepare(
-            "SELECT r.mode, p.name, r.rating, r.rounds, r.wins, r.kills, r.deaths
+            "SELECT r.mode, p.name, r.rating, r.rounds, r.wins, r.kills, r.deaths, r.shots, r.hits, r.headshots
              FROM ratings r JOIN players p ON p.id = r.player_id
              ORDER BY r.mode, r.rating DESC, p.name",
         )?;
@@ -618,6 +621,7 @@ async fn leaderboard(State(s): State<Shared>) -> Response {
                 r.get::<_, i64>(4)?,
                 r.get::<_, i64>(5)?,
                 r.get::<_, i64>(6)?,
+                (r.get::<_, i64>(7)?, r.get::<_, i64>(8)?, r.get::<_, i64>(9)?),
             ))
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -633,7 +637,7 @@ async fn leaderboard(State(s): State<Shared>) -> Response {
     }
     let mut mode = None;
     let mut rank = 0;
-    for (m, name, rating, rounds, wins, kills, deaths) in &rows {
+    for (m, name, rating, rounds, wins, kills, deaths, (shots, hits, headshots)) in &rows {
         if mode != Some(m) {
             if mode.is_some() {
                 h.push_str("</tbody></table>");
@@ -644,17 +648,19 @@ async fn leaderboard(State(s): State<Shared>) -> Response {
                 h,
                 "<h2>{}</h2><table><thead><tr><th class=n>#</th><th>Player</th><th class=n>Rating</th>\
                  <th class=n>Rounds</th><th class=n>Wins</th><th class=n>Kills</th><th class=n>Deaths</th>\
-                 <th class=n>K/D</th></tr></thead><tbody>",
+                 <th class=n>K/D</th><th class=n>Accuracy</th><th class=n>Headshots</th></tr></thead><tbody>",
                 esc(m)
             );
         }
         rank += 1;
         let _ = write!(
             h,
-            r#"<tr><td class=n>{rank}</td><td><a href="/players/{}">{}</a></td><td class=n>{rating:.0}</td><td class=n>{rounds}</td><td class=n>{wins}</td><td class=n>{kills}</td><td class=n>{deaths}</td><td class=n>{}</td></tr>"#,
+            r#"<tr><td class=n>{rank}</td><td><a href="/players/{}">{}</a></td><td class=n>{rating:.0}</td><td class=n>{rounds}</td><td class=n>{wins}</td><td class=n>{kills}</td><td class=n>{deaths}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{}</td></tr>"#,
             url_part(name),
             esc(name),
             kd(*kills, *deaths),
+            pct(*hits, *shots),
+            pct(*headshots, *hits),
         );
     }
     if mode.is_some() {
@@ -745,7 +751,8 @@ async fn match_detail(State(s): State<Shared>, Path(id): Path<i64>) -> Response 
         let sql = format!("SELECT {MATCH_COLUMNS} WHERE m.id = ?");
         let Some(m) = c.query_row(&sql, [id], match_row).optional()? else { return Ok(None) };
         let mut stmt = c.prepare(
-            "SELECT p.name, mp.score, mp.kills, mp.deaths, mp.rating_before, mp.rating_after
+            "SELECT p.name, mp.score, mp.kills, mp.deaths, mp.rating_before, mp.rating_after, mp.shots, mp.hits,
+                    mp.headshots
              FROM match_players mp JOIN players p ON p.id = mp.player_id
              WHERE mp.match_id = ? ORDER BY mp.score DESC, mp.kills DESC, p.name",
         )?;
@@ -758,6 +765,7 @@ async fn match_detail(State(s): State<Shared>, Path(id): Path<i64>) -> Response 
                     r.get::<_, i64>(3)?,
                     r.get::<_, f64>(4)?,
                     r.get::<_, f64>(5)?,
+                    (r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, i64>(8)?),
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -780,14 +788,15 @@ async fn match_detail(State(s): State<Shared>, Path(id): Path<i64>) -> Response 
     );
     h.push_str(
         "<table><thead><tr><th>Player</th><th class=n>Score</th><th class=n>Kills</th><th class=n>Deaths</th>\
-         <th class=n>Rating</th><th class=n>Change</th></tr></thead><tbody>",
+         <th class=n>Accuracy</th><th class=n>Headshots</th><th class=n>Rating</th><th class=n>Change</th></tr></thead><tbody>",
     );
-    for (name, score, kills, deaths, before, after) in &players {
+    for (name, score, kills, deaths, before, after, (shots, hits, headshots)) in &players {
         let _ = write!(
             h,
-            r#"<tr><td><a href="/players/{}">{}</a></td><td class=n>{score}</td><td class=n>{kills}</td><td class=n>{deaths}</td><td class=n>{after:.0}</td><td class=n>{}</td></tr>"#,
+            r#"<tr><td><a href="/players/{}">{}</a></td><td class=n>{score}</td><td class=n>{kills}</td><td class=n>{deaths}</td><td class=n>{}</td><td class=n>{headshots}</td><td class=n>{after:.0}</td><td class=n>{}</td></tr>"#,
             url_part(name),
             esc(name),
+            pct(*hits, *shots),
             delta_html(*before, *after),
         );
     }
@@ -828,7 +837,7 @@ async fn player(State(s): State<Shared>, Path(name): Path<String>) -> Response {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut stmt = c.prepare(
             "SELECT m.id, m.ended_at, m.map, m.mode, mp.score, mp.kills, mp.deaths, mp.rating_before,
-                    mp.rating_after, m.winner_id IS ?1
+                    mp.rating_after, m.winner_id IS ?1, mp.shots, mp.hits
              FROM match_players mp JOIN matches m ON m.id = mp.match_id
              WHERE mp.player_id = ?1 ORDER BY m.id DESC LIMIT ?2",
         )?;
@@ -845,13 +854,15 @@ async fn player(State(s): State<Shared>, Path(name): Path<String>) -> Response {
                     r.get::<_, f64>(7)?,
                     r.get::<_, f64>(8)?,
                     r.get::<_, bool>(9)?,
+                    (r.get::<_, i64>(10)?, r.get::<_, i64>(11)?),
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(Some((name, created, seen, colour, ratings, recent)))
+        let stats = stats::player_stats(c, id)?;
+        Ok(Some((name, created, seen, colour, ratings, recent, stats)))
     })
     .await;
-    let (name, created, seen, colour, ratings, recent) = match found {
+    let (name, created, seen, colour, ratings, recent, stats) = match found {
         Ok(Some(found)) => found,
         Ok(None) => return not_found(&format!("No player is called {}.", esc(&name))),
         Err(e) => return *e,
@@ -863,6 +874,8 @@ async fn player(State(s): State<Shared>, Path(name): Path<String>) -> Response {
         time_html(created),
         time_html(seen)
     );
+    let (tiles, sections) = stats.as_ref().map(stats::player_html).unwrap_or_default();
+    h.push_str(&tiles);
     if ratings.is_empty() {
         h.push_str("<p class=\"muted\">Hasn't finished a round yet.</p>");
     } else {
@@ -881,18 +894,21 @@ async fn player(State(s): State<Shared>, Path(name): Path<String>) -> Response {
         }
         h.push_str("</tbody></table>");
     }
+    h.push_str(&sections);
     if !recent.is_empty() {
         h.push_str(
             "<h2>Recent rounds</h2><table><thead><tr><th class=n>#</th><th>Ended</th><th>Map</th><th>Mode</th>\
-             <th class=n>Score</th><th class=n>K</th><th class=n>D</th><th class=n>Change</th><th></th></tr></thead><tbody>",
+             <th class=n>Score</th><th class=n>K</th><th class=n>D</th><th class=n>Accuracy</th><th class=n>Change</th>\
+             <th></th></tr></thead><tbody>",
         );
-        for (id, ended, map, mode, score, kills, deaths, before, after, won) in &recent {
+        for (id, ended, map, mode, score, kills, deaths, before, after, won, (shots, hits)) in &recent {
             let _ = write!(
                 h,
-                r#"<tr><td class=n><a href="/matches/{id}">{id}</a></td><td>{}</td><td>{}</td><td>{}</td><td class=n>{score}</td><td class=n>{kills}</td><td class=n>{deaths}</td><td class=n>{}</td><td>{}</td></tr>"#,
+                r#"<tr><td class=n><a href="/matches/{id}">{id}</a></td><td>{}</td><td>{}</td><td>{}</td><td class=n>{score}</td><td class=n>{kills}</td><td class=n>{deaths}</td><td class=n>{}</td><td class=n>{}</td><td>{}</td></tr>"#,
                 time_html(*ended),
                 esc(map),
                 esc(mode),
+                pct(*hits, *shots),
                 delta_html(*before, *after),
                 if *won { "won" } else { "" },
             );
@@ -936,12 +952,13 @@ fn server_error(message: &str) -> Response {
 }
 
 /// Where the nav links go, by the title of the page they open.
-const NAV: [(&str, &str); 5] = [
+const NAV: [(&str, &str); 6] = [
     ("/", "Live"),
     ("/round", "New round"),
     ("/settings", "Settings"),
     ("/leaderboard", "Leaderboard"),
     ("/matches", "Rounds"),
+    ("/stats", "Stats"),
 ];
 
 fn page(title: &str, body: &str) -> Html<String> {
@@ -1031,7 +1048,7 @@ h2::before { content: '> '; color: var(--muted); }
 .up { color: var(--ok); }
 .down { color: var(--danger); }
 
-.stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .6em; margin: 0; }
+.stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .6em; margin: 0 0 1em; }
 .stats div { background: var(--panel); border: 1px solid var(--line); border-top: 2px solid var(--cyan);
              padding: .6em .8em; clip-path: polygon(0 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%); }
 .stats dt { font: .75em var(--mono); text-transform: uppercase; letter-spacing: .1em; color: var(--muted); }
@@ -1047,6 +1064,7 @@ th, td { text-align: left; padding: .5em .7em; border-bottom: 1px solid var(--li
 thead th { font: .75em var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted);
            background: var(--raised); border-bottom: 1px solid var(--cyan); }
 tbody th { font-weight: 600; text-transform: capitalize; }
+tbody th[scope=row] { text-transform: none; }
 tbody tr:hover { background: var(--raised); }
 tr.off th, tr.off td { color: var(--muted); }
 .n { text-align: right; }
@@ -1098,6 +1116,19 @@ input[type=number]:hover { border-color: var(--cyan); }
 .choice input:focus-visible { outline: none; }
 .choice-name { font-weight: 600; text-transform: capitalize; }
 .choice-info { grid-column: 2; font-size: .85em; color: var(--muted); }
+
+.chart { display: block; width: 100%; min-width: 30rem; height: auto; background: var(--panel);
+         border: 1px solid var(--line); }
+.chart text { fill: var(--muted); font: 12px var(--mono); }
+.chart text.value { fill: var(--fg); font-weight: 600; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .bar { fill: var(--cyan); pointer-events: none; }
+.chart .line { fill: none; stroke: var(--cyan); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round;
+               pointer-events: none; }
+.chart .dot { fill: var(--cyan); stroke: var(--panel); stroke-width: 2; pointer-events: none; }
+.chart .hit { fill: transparent; }
+.chart .hit:hover { fill: var(--raised); }
+.scroll + .scroll { margin-top: 1em; }
 
 .pulse { display: inline-block; width: .5em; height: .5em; margin-right: .5em; vertical-align: .15em;
          background: var(--ok); border-radius: 50%; }
@@ -1166,6 +1197,27 @@ fn kd(kills: i64, deaths: i64) -> String {
     format!("{:.2}", kills as f64 / deaths.max(1) as f64)
 }
 
+/// `n` as a whole percentage of `of`, or a muted dash when `of` is 0.
+fn pct(n: i64, of: i64) -> String {
+    if of == 0 {
+        return "<span class=\"muted\">-</span>".into();
+    }
+    format!("{:.0}%", n as f64 * 100.0 / of as f64)
+}
+
+/// "3h 05m", "12m 30s" or "45s": totals too long for `clock` to read well.
+fn duration(secs: i64) -> String {
+    let secs = secs.max(0);
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 {
+        format!("{h}h {m:02}m")
+    } else if m > 0 {
+        format!("{m}m {s:02}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
 fn winner_html(winner: &Option<String>) -> String {
     match winner {
         Some(name) => format!(r#"<a href="/players/{}">{}</a>"#, url_part(name), esc(name)),
@@ -1221,5 +1273,10 @@ mod tests {
         assert_eq!(clock(65), "1:05");
         assert_eq!(clock(3_725), "1:02:05");
         assert_eq!(clock(-3), "0:00");
+        assert_eq!(duration(45), "45s");
+        assert_eq!(duration(750), "12m 30s");
+        assert_eq!(duration(11_100), "3h 05m");
+        assert_eq!(pct(1, 3), "33%");
+        assert!(pct(0, 0).contains("muted"));
     }
 }
