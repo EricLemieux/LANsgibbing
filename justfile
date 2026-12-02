@@ -14,6 +14,10 @@ bots *args:
 client addr="127.0.0.1:7777" name=env_var("USER"):
     godot --path client -- --connect {{addr}} --name {{name}}
 
+# Open a client window that watches a server instead of playing, e.g. next to `just dev 0`
+spectate addr="127.0.0.1:7777" name="spectator":
+    godot --path client -- --connect {{addr}} --name {{name}} --spectate
+
 # Clients are named dev1, dev2, ... Extra args go to the server, e.g.
 # `just dev 3 --map maps/duel.map`; bots fill the rest of a 4-player lobby
 # (`--lobby 0` for none). Closing every window or Ctrl-C stops it all.

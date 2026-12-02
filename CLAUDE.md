@@ -9,6 +9,7 @@ LANsgibbing is a LAN-only multiplayer FPS: a Godot 4 client (`client/`) talks to
 ```
 just server [args]          # cargo run the server; `just server --help` lists options
 just client ADDR NAME       # Godot window that connects straight to a server
+just spectate [ADDR] [NAME] # same, but spectating (defaults 127.0.0.1:7777, "spectator")
 just dev [N] [server args]  # local playtest: server on 127.0.0.1:7777 (--lobby 4) + N client windows (default 1), bots fill the rest
 just bots [args]            # lansgibbing-bot: AI bots that join a server on their own; `just bots --help`
 just test                   # cargo test, then `just e2e`
