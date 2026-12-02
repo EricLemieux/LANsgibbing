@@ -578,6 +578,14 @@ impl Server {
                     }
                 }
                 Action::NewRound { map, weapons, spawn } => Ok(self.new_round(map, weapons, spawn)),
+                Action::SetLobby(n) => {
+                    self.bot_settings.lobby = n.min(MAX_PLAYERS);
+                    Ok(match n {
+                        0 => "No bots from now on.".to_string(),
+                        1 => "Bots fill the game to 1 player.".to_string(),
+                        n => format!("Bots fill the game to {n} players."),
+                    })
+                }
             };
             eprintln!("admin: {}", result.as_ref().unwrap_or_else(|e| e));
             done.push((reply, result));
@@ -667,6 +675,7 @@ impl Server {
             },
             secs_left: self.game.phase_ends_at().saturating_sub(tick) / TICK_RATE as u32,
             score_limit: self.game.score_limit(),
+            lobby: self.bot_settings.lobby,
             players,
         });
     }

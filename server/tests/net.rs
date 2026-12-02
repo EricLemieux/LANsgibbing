@@ -964,6 +964,28 @@ fn bots_fill_the_lobby_and_make_room() {
 }
 
 #[test]
+fn admin_sets_the_lobby_size() {
+    let (addr, web) = start_with_bots(BotSettings { lobby: 3, skill: (0, 0) });
+    assert!(wait_for_page(web, "/live", |_| true).contains(r#"name="lobby" type="number" min="0" max="16" value="3""#));
+    let mut ada = Client::connect(addr);
+    ada.hello("ada");
+    ada.wait_until(|c| bots(c).len() == 2);
+
+    let form = [("HX-Request", "true"), ("Content-Type", "application/x-www-form-urlencoded")];
+    let post = |body: &str| http_with(web, "POST", "/lobby", &form, body).1;
+    assert_eq!(http_with(web, "POST", "/lobby", &form[1..], "lobby=1").0, 403);
+    assert!(post("lobby=17").contains("from 0 to 16"));
+    assert!(post("lobby=many").contains("from 0 to 16"));
+    assert!(post("lobby=1").contains("Bots fill the game to 1 player."));
+    ada.wait_until(|c| bots(c).is_empty());
+    assert!(wait_for_page(web, "/live", |_| true).contains("<dd>Bots fill to 1</dd>"));
+    assert!(post("lobby=4").contains("Bots fill the game to 4 players."));
+    ada.wait_secs(10, |c| bots(c).len() == 3);
+    assert!(post("lobby=0").contains("No bots from now on."));
+    ada.wait_until(|c| bots(c).is_empty());
+}
+
+#[test]
 fn a_spectator_fills_the_lobby_with_bots_and_takes_no_place() {
     let (addr, web) = start_with_bots(BotSettings { lobby: 3, skill: (0, 0) });
     let mut eye = Client::connect(addr);

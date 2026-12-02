@@ -31,7 +31,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use tokio::sync::{oneshot, watch};
 
 use crate::map::{valid_map_name, Map};
-use crate::protocol::{Weapon, TICK_RATE};
+use crate::protocol::{Weapon, MAX_PLAYERS, TICK_RATE};
 use crate::sim::SpawnWeapon;
 
 const HTMX: &[u8] = include_bytes!("../admin/htmx.min.js");
@@ -51,6 +51,8 @@ pub struct Status {
     pub intermission: Option<Option<String>>,
     pub secs_left: u32,
     pub score_limit: i16,
+    /// How many players bots fill the game to while a person is in.
+    pub lobby: usize,
     pub players: Vec<PlayerStatus>,
 }
 
@@ -79,6 +81,9 @@ pub enum Action {
     /// Starts a new round now on `map`, with `weapons` (at least one) in play,
     /// and `spawn` as the spawn weapon from now on if set.
     NewRound { map: Arc<Map>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon> },
+    /// Bots fill the game to this many players from now on, at most
+    /// MAX_PLAYERS.
+    SetLobby(usize),
 }
 
 /// An action plus where to send the outcome: Ok or Err with a message for
@@ -145,6 +150,7 @@ fn router(state: Shared) -> Router {
         .route("/end-round", post(end_round))
         .route("/round", get(round))
         .route("/new-round", post(new_round))
+        .route("/lobby", post(set_lobby))
         .route("/leaderboard", get(leaderboard))
         .route("/matches", get(matches))
         .route("/matches/{id}", get(match_detail))
@@ -159,7 +165,8 @@ async fn htmx() -> impl IntoResponse {
 
 async fn index(State(s): State<Shared>) -> Html<String> {
     // Polling pauses while focus is inside the live view, so a keyboard user's
-    // place on a Kick button isn't swapped away under them.
+    // place on a Kick button, or a lobby size being typed, isn't swapped away
+    // under them.
     let body = format!(
         r#"<h1><span class="pulse" aria-hidden="true"></span>Live</h1>
 <div id="flash" aria-live="polite"></div>
@@ -189,6 +196,7 @@ fn live_html(s: &AppState) -> String {
     };
     let bots = st.players.iter().filter(|p| p.bot_skill.is_some()).count();
     let people = st.players.len() - bots;
+    let lobby = if st.lobby == 0 { "No bots".to_string() } else { format!("Bots fill to {}", st.lobby) };
     let _ = write!(
         h,
         r#"<dl class="stats">
@@ -199,6 +207,7 @@ fn live_html(s: &AppState) -> String {
 <div><dt>Score limit</dt><dd>{limit}</dd></div>
 <div><dt>Random spawn weapons</dt><dd>{random}</dd></div>
 <div><dt>Players</dt><dd>{people} + {bots} {}</dd></div>
+<div><dt>Lobby</dt><dd>{lobby}</dd></div>
 <div><dt>Uptime</dt><dd>{}</dd></div>
 </dl>"#,
         esc(&st.map),
@@ -214,6 +223,12 @@ fn live_html(s: &AppState) -> String {
     } else {
         h.push_str(r#"<p class="toolbar"><a class="button" href="/round">New round…</a></p>"#);
     }
+    let _ = write!(
+        h,
+        r##"<form class="lobby-form" hx-post="/lobby" hx-target="#flash"><label for="lobby">Lobby size</label> <input id="lobby" name="lobby" type="number" min="0" max="{MAX_PLAYERS}" value="{}" required aria-describedby="lobby-hint"> <button class="small">Set</button>
+<p class="hint" id="lobby-hint">While anyone is playing or watching, bots join until there are this many players, and one leaves for each person who joins. 0 for no bots.</p></form>"##,
+        st.lobby
+    );
     h.push_str(&weapons_table(&st));
     h.push_str("<h2>Players</h2>");
     if st.players.is_empty() {
@@ -455,6 +470,13 @@ async fn new_round(State(s): State<Shared>, headers: HeaderMap, Form(form): Form
         Ok(Ok(map)) => command(&s, &headers, Action::NewRound { map: Arc::new(map), weapons, spawn }).await,
         Ok(Err(e)) => flash("error", &format!("Can't load {name}.map: {e}")),
         Err(e) => flash("error", &e.to_string()),
+    }
+}
+
+async fn set_lobby(State(s): State<Shared>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
+    match form.get("lobby").and_then(|v| v.trim().parse::<usize>().ok()) {
+        Some(n) if n <= MAX_PLAYERS => command(&s, &headers, Action::SetLobby(n)).await,
+        _ => flash("error", &format!("The lobby size is a number from 0 to {MAX_PLAYERS}.")),
     }
 }
 
@@ -960,6 +982,11 @@ label[for] { display: block; font-weight: 600; margin-bottom: .3em; }
 select { font: inherit; min-height: 2.6em; min-width: 14rem; padding: .4em .6em; border: 1px solid var(--line);
          background: var(--bg); color: var(--fg); }
 select:hover { border-color: var(--cyan); }
+.lobby-form { margin: 1em 0; }
+.lobby-form label { display: inline; margin-right: .4em; }
+.lobby-form input { font: inherit; width: 5em; min-height: 2.2em; padding: .3em .5em; border: 1px solid var(--line);
+                    background: var(--bg); color: var(--fg); }
+.lobby-form input:hover { border-color: var(--cyan); }
 .choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: .5em; }
 .choice { display: grid; grid-template-columns: auto 1fr; column-gap: .6em; align-items: center; padding: .6em .8em;
           border: 1px solid var(--line); background: var(--bg); cursor: pointer; }
