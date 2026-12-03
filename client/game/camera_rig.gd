@@ -36,6 +36,9 @@ const SHAKE_SPEED := 18.0
 ## Your own gun: where its grip sits relative to the camera, and its size.
 const VIEWMODEL_GRIP := Vector3(0.14, -0.16, -0.28)
 const VIEWMODEL_SCALE := 1.0
+## Your arms reach from shoulders here, below and behind the camera, to the
+## gun's grip and Support node (see Models.arm).
+const SHOULDER := Vector3(0.2, -0.3, 0.2)
 ## Zoomed in, the gun comes up until its Sights node (the rear sight) is in
 ## the middle of the view, ADS_EYE_RELIEF metres in front of the camera, so
 ## you look through it and over the front sight to where you aim.
@@ -78,6 +81,9 @@ var _recoil := 0.0
 var _trauma := 0.0
 var _shake_noise := FastNoiseLite.new()
 var _viewmodel: Node3D
+## Your arms, in your colour, which main.gd sets.
+var sleeves := StandardMaterial3D.new()
+var _arms: Array[Node3D] = []
 
 
 func _ready() -> void:
@@ -89,6 +95,9 @@ func _ready() -> void:
 	_viewmodel.position = VIEWMODEL_GRIP
 	_viewmodel.scale = Vector3.ONE * VIEWMODEL_SCALE
 	add_child(_viewmodel)
+	for i in 2:
+		_arms.append(Models.arm(sleeves))
+		add_child(_arms[i])
 
 
 ## Looks out from `eye` along `yaw` and `pitch`.
@@ -199,7 +208,9 @@ func _jolt(delta: float) -> void:
 ## Places your gun between the hip and its sights, by how far it has come up, with the recoil on top.
 func _aim_gun() -> void:
 	var weapon: int = _viewmodel.get_meta("weapon")
-	if weapon == P.WEAPON_NONE:
+	for a in _arms:
+		a.visible = _viewmodel.visible
+	if not _viewmodel.visible:
 		return
 	var zoom := _ads
 	var sights := -Models.sights(weapon) * VIEWMODEL_SCALE + Vector3.FORWARD * ADS_EYE_RELIEF
@@ -208,4 +219,9 @@ func _aim_gun() -> void:
 	# Squeezing camera space across but not in depth undoes the zoom on
 	# screen without moving the gun out into walls.
 	var shrink := look_scale()
-	_viewmodel.transform = Transform3D(Basis.from_scale(Vector3(shrink, shrink, 1.0)), Vector3.ZERO) * hip
+	var squeeze := Transform3D(Basis.from_scale(Vector3(shrink, shrink, 1.0)), Vector3.ZERO)
+	_viewmodel.transform = squeeze * hip
+	Models.reach(_arms[0], SHOULDER, hip * Models.HAND)
+	Models.reach(_arms[1], SHOULDER * Vector3(-1, 1, 1), hip * Models.support(weapon))
+	for a in _arms:
+		a.transform = squeeze * a.transform

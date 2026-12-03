@@ -270,6 +270,7 @@ func _process(delta: float) -> void:
     var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty() and not mine.sprinting
     _zoom_on = _zoom_on and armed
     var zoomed := armed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and (Input.is_action_pressed("zoom") or _zoom_on)
+    _camera.sleeves.albedo_color = _colour_of(Net.player_id)
     _camera.update(delta, mine.weapon() if armed else P.WEAPON_NONE, zoomed)
     # Aiming down the sights, the gun's own sights take the crosshair's place.
     _hud.show_crosshair((riding.is_empty() or gun != null) and _camera.aiming() < 0.5)
@@ -302,6 +303,7 @@ func _spectate(delta: float) -> void:
         var rise := Input.get_axis("crouch", "jump")
         _spectator.fly(delta, move, rise, Input.is_action_pressed("sprint"), _yaw, _pitch)
     _spectator.place(_camera, _interp, _yaw, _pitch)
+    _camera.sleeves.albedo_color = _colour_of(_spectator.following)
     _camera.update(delta, _spectator.weapon(_interp), false)
     _hud.show_scope(0.0)
     _draw_others(delta)
@@ -343,10 +345,10 @@ func _draw_others(delta: float) -> void:
         if not c.visible:
             continue
         Models.swing_legs(c, s.pos - c.position, delta)
+        Models.show_gun(c.get_node("Upper/Gun"), P.WEAPON_NONE if s.sprinting else s.weapon)
         Models.pose(c, s.sprinting, s.crouched, delta)
         c.position = s.pos
         c.rotation = Vector3(0.0, s.yaw, 0.0)
-        Models.show_gun(c.get_node("Upper/Gun"), P.WEAPON_NONE if s.sprinting else s.weapon)
     _update_vehicles(delta)
     _rockets.update(_interp.render_tick)
 

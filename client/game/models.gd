@@ -19,9 +19,11 @@ const WEAPON_LOOKS := {
 ## Each weapon's model is models/NAME.glb (NAME from P.WEAPONS), exported from
 ## models_src/NAME.blend by `just export-models`. It has the grip at its
 ## origin and the barrel pointing forward (-Z), with a "Muzzle" node at the
-## end of the barrel and a "Sights" node where aiming down the sights looks
-## along the top of the gun.
+## end of the barrel, a "Sights" node where aiming down the sights looks
+## along the top of the gun and a "Support" node where the other hand holds
+## it. The right hand holds the grip, HAND below the origin.
 const GUN_MODELS := "res://models/%s.glb"
+const HAND := Vector3(0.0, -0.07, 0.025)
 const TYRE_WIDTH := 0.3
 ## Space between a tyre's inner face and the side of the car's body.
 const TYRE_GAP := 0.03
@@ -42,10 +44,11 @@ const STRIDE := 1.8
 const LEG_SWING := 0.6
 ## Sprinting, everything above the hips leans P.SPRINT_LEAN forward, as the
 ## hitboxes do, and two stick arms, ARM_SIZE, trail SPRINT_ARMS radians back
-## from hanging straight down. The lean eases in and out at LEAN_EASE per
-## second; the hitboxes lean at once.
+## from hanging straight down. Otherwise, with a gun out, they reach from
+## the shoulders to its grip and Support node. The lean eases in and out at
+## LEAN_EASE per second; the hitboxes lean at once.
 const SPRINT_ARMS := 1.4
-const ARM_SIZE := Vector3(0.06, 0.6, 0.06)
+const ARM_SIZE := Vector3(0.1, 0.6, 0.1)
 const LEAN_EASE := 8.0
 ## How fast the swing grows or settles, per second.
 const LEG_EASE := 10.0
@@ -106,8 +109,43 @@ static func sights(weapon: int) -> Vector3:
 	return _gun_model(weapon).sights
 
 
+## Where the other hand holds `weapon`, from its grip.
+static func support(weapon: int) -> Vector3:
+	return _gun_model(weapon).support
+
+
+## An arm: a box ARM_SIZE across hanging from the node, its shoulder, as a
+## child named "Mesh". reach() points it somewhere.
+static func arm(material: Material) -> Node3D:
+	var shoulder := Node3D.new()
+	var mesh := MeshInstance3D.new()
+	mesh.name = "Mesh"
+	var box := BoxMesh.new()
+	box.size = ARM_SIZE
+	mesh.mesh = box
+	mesh.material_override = material
+	mesh.position.y = -ARM_SIZE.y / 2
+	shoulder.add_child(mesh)
+	return shoulder
+
+
+## Puts an arm() at `from` in its parent's space and stretches it to reach
+## `to`.
+static func reach(shoulder: Node3D, from: Vector3, to: Vector3) -> void:
+	var length := from.distance_to(to)
+	if length < 0.001:
+		return
+	var y := (from - to) / length
+	var x := y.cross(Vector3.BACK)
+	x = (x if x.length() > 0.01 else y.cross(Vector3.RIGHT)).normalized()
+	shoulder.transform = Transform3D(Basis(x, y, x.cross(y)), from)
+	var mesh: Node3D = shoulder.get_node("Mesh")
+	mesh.scale.y = length / ARM_SIZE.y
+	mesh.position.y = -length / 2
+
+
 ## `weapon`'s model, loaded from GUN_MODELS the first time: {"scene": a
-## PackedScene, "muzzle" and "sights": where its Muzzle and Sights nodes
+## PackedScene, "muzzle", "sights" and "support": where those nodes
 ## are, "middle": the middle of its meshes' bounds}. The file is read at run
 ## time with GLTFDocument rather than imported, so nothing has to run
 ## Godot's importer first; its .import file keeps the editor from importing
@@ -121,7 +159,8 @@ static func _gun_model(weapon: int) -> Dictionary:
 	var err := doc.append_from_file(path, state)
 	if err != OK:
 		push_error("can't load %s: %s" % [path, error_string(err)])
-		return {"scene": PackedScene.new(), "muzzle": Vector3.ZERO, "sights": Vector3.ZERO, "middle": Vector3.ZERO}
+		return {"scene": PackedScene.new(), "muzzle": Vector3.ZERO, "sights": Vector3.ZERO, "support": Vector3.ZERO,
+			"middle": Vector3.ZERO}
 	var root: Node3D = doc.generate_scene(state)
 	var bounds := AABB()
 	var first := true
@@ -131,7 +170,7 @@ static func _gun_model(weapon: int) -> Dictionary:
 		bounds = box if first else bounds.merge(box)
 		first = false
 	var loaded := {"scene": PackedScene.new(), "middle": bounds.get_center()}
-	for marker in ["Muzzle", "Sights"]:
+	for marker in ["Muzzle", "Sights", "Support"]:
 		var node: Node3D = root.find_child(marker, true, false)
 		loaded[marker.to_lower()] = _from_root(node).origin if node != null else Vector3.ZERO
 	loaded.scene.pack(root)
@@ -163,8 +202,8 @@ static func paint(model: Node3D, colour: Color) -> void:
 
 ## A player: a ball head ("Upper/Head") and a box body ("Upper/Body") on two
 ## legs ("LeftLeg", "RightLeg"), together filling the server's hitboxes,
-## with eyes, a name tag ("Label"), a gun ("Upper/Gun") and arms for
-## sprinting that are only drawn. Everything above the hips hangs off
+## with eyes, a name tag ("Label"), a gun ("Upper/Gun") and arms that are
+## only drawn. Everything above the hips hangs off
 ## "Upper", which pose() leans and lowers. The legs are only drawn too:
 ## shots still hit the whole body box, and the legs swing out of it as
 ## swing_legs() walks them. Unpainted until paint().
@@ -184,21 +223,14 @@ static func player() -> Node3D:
 	body.material_override = StandardMaterial3D.new()
 	upper.add_child(body)
 
-	# Each arm turns about its shoulder, at the top. Hidden until sprinting.
-	var arm_box := BoxMesh.new()
-	arm_box.size = ARM_SIZE
+	# Each arm turns about its shoulder, at the top. Hidden until pose().
 	var sleeves := StandardMaterial3D.new()
 	for side in [["LeftArm", -1.0], ["RightArm", 1.0]]:
-		var shoulder := Node3D.new()
+		var shoulder := arm(sleeves)
 		shoulder.name = side[0]
-		shoulder.position = Vector3(side[1] * (P.BODY_HALF_WIDTH + ARM_SIZE.x / 2), P.BODY_HEIGHT - LEG_LENGTH - 0.05, 0.0)
+		shoulder.set_meta("rest", Vector3(side[1] * (P.BODY_HALF_WIDTH + ARM_SIZE.x / 2), P.BODY_HEIGHT - LEG_LENGTH - 0.05, 0.0))
+		shoulder.position = shoulder.get_meta("rest")
 		shoulder.visible = false
-		var arm := MeshInstance3D.new()
-		arm.name = "Mesh"
-		arm.mesh = arm_box
-		arm.material_override = sleeves
-		arm.position.y = -ARM_SIZE.y / 2
-		shoulder.add_child(arm)
 		upper.add_child(shoulder)
 
 	# Each leg turns about its hip, at the top.
@@ -252,7 +284,7 @@ static func player() -> Node3D:
 	# In the right hand, pointing where they face.
 	var held := gun()
 	held.name = "Gun"
-	held.position = Vector3(P.BODY_HALF_WIDTH + 0.05, 1.15 - LEG_LENGTH, -P.BODY_HALF_DEPTH)
+	held.position = Vector3(P.BODY_HALF_WIDTH, 1.15 - LEG_LENGTH, -P.BODY_HALF_DEPTH - 0.15)
 	upper.add_child(held)
 	return root
 
@@ -285,10 +317,18 @@ static func pose(model: Node3D, sprinting: bool, crouched: bool, delta: float) -
 	upper.rotation.x = -P.SPRINT_LEAN * lean
 	for leg in ["LeftLeg", "RightLeg"]:
 		model.get_node(leg).visible = not crouched
-	for arm in ["LeftArm", "RightArm"]:
-		var shoulder: Node3D = upper.get_node(arm)
-		shoulder.visible = lean > 0.0
-		shoulder.rotation.x = -SPRINT_ARMS * lean
+	var held: Node3D = upper.get_node("Gun")
+	var weapon: int = held.get_meta("weapon") if held.visible else P.WEAPON_NONE
+	for side in ["LeftArm", "RightArm"]:
+		var shoulder: Node3D = upper.get_node(side)
+		var rest: Vector3 = shoulder.get_meta("rest")
+		shoulder.visible = lean > 0.0 or weapon != P.WEAPON_NONE
+		if weapon != P.WEAPON_NONE:
+			reach(shoulder, rest, held.transform * (HAND if side == "RightArm" else support(weapon)))
+		else:
+			shoulder.transform = Transform3D(Basis(Vector3.RIGHT, -SPRINT_ARMS * lean), rest)
+			shoulder.get_node("Mesh").scale.y = 1.0
+			shoulder.get_node("Mesh").position.y = -ARM_SIZE.y / 2
 	model.get_node("Label").position.y = P.PLAYER_HEIGHT + 0.3 - (P.CROUCH_DROP if crouched else 0.0)
 
 
