@@ -25,6 +25,7 @@ class State:
 	## As the last input left them (see stance()).
 	var sprinting := false
 	var crouched := false
+	var zoomed := false
 	## The vehicle they're in, or -1 on foot.
 	var vehicle := -1
 	## During a round's countdown: inputs only turn and look.
@@ -42,6 +43,7 @@ class State:
 		s.prev_buttons = prev_buttons
 		s.sprinting = sprinting
 		s.crouched = crouched
+		s.zoomed = zoomed
 		s.vehicle = vehicle
 		s.frozen = frozen
 		return s
@@ -64,12 +66,14 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 	if not s.alive or s.vehicle >= 0:
 		s.sprinting = false
 		s.crouched = false
+		s.zoomed = false
 		s.spray = 0
 		return P.WEAPON_NONE
 	# Standing on something, or just bumped a ceiling, after the last input.
 	var resting := s.vel_y == 0.0
 	_crouch(s, buttons & P.BTN_CROUCH != 0, resting, map)
 	s.sprinting = sprinting(buttons, move.y, s.crouched)
+	s.zoomed = buttons & P.BTN_ZOOM != 0
 	if move.length() > 1.0:
 		move = move.normalized()
 	var sn := sin(yaw)
@@ -80,6 +84,8 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 		speed = P.SPRINT_SPEED
 	elif s.crouched and resting:
 		speed = P.CROUCH_SPEED
+	elif s.zoomed:
+		speed = P.ZOOM_SPEED
 	var stride := speed * DT
 	# right = (cos, 0, -sin), forward = (-sin, 0, -cos)
 	s.pos = map.walk_axis(s.pos, 0, (cs * move.x - sn * move.y) * stride, resting, s.crouched)
@@ -126,9 +132,9 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 
 ## Whether an input with `buttons` held, moving `move_y` forward, has a
 ## player on foot sprinting, given whether it left them crouched. Only
-## running forward standing up is sprinting.
+## running forward standing up, not zoomed, is sprinting.
 static func sprinting(buttons: int, move_y: float, crouched: bool) -> bool:
-	return buttons & P.BTN_SPRINT != 0 and not crouched and move_y > 0.0
+	return buttons & P.BTN_SPRINT != 0 and buttons & P.BTN_ZOOM == 0 and not crouched and move_y > 0.0
 
 
 ## Crouching and standing up, at the start of an input, if they `want` to
@@ -164,6 +170,21 @@ static func spray_pitch(s: State) -> float:
 	if weapon == P.WEAPON_NONE or s.spray == 0:
 		return 0.0
 	return mini(s.spray - 1, P.SPRAY_SHOTS) * P.WEAPONS[weapon].spray
+
+
+## How far a shot fired from the hip on input `seq` strays from the aim, as
+## radians of yaw (x) and pitch (y), up to `spread` away; see sim.rs
+## hip_spread. Only drawn, so it needn't match the server to the bit.
+static func hip_spread(seq: int, spread: float) -> Vector2:
+	var h := seq & 0xffffffff
+	h ^= h >> 16
+	h = (h * 0x7feb352d) & 0xffffffff
+	h ^= h >> 15
+	h = (h * 0x846ca68b) & 0xffffffff
+	h ^= h >> 16
+	var angle := (h & 0xffff) / 65536.0 * TAU
+	var r := sqrt((h >> 16) / 65536.0) * spread
+	return Vector2(r * cos(angle), r * sin(angle))
 
 
 ## Unit view vector. yaw 0 / pitch 0 looks down -Z; positive pitch looks up.

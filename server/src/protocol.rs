@@ -7,9 +7,11 @@ pub const MAX_PLAYERS: usize = 16;
 pub const MAX_SPECTATORS: usize = 4;
 pub const MAX_NAME_BYTES: usize = 16;
 pub const MOVE_SPEED: f32 = 6.0;
-/// Sprinting (held, moving forward, not crouched) and crouched speeds.
+/// Sprinting (held, moving forward, not crouched or zoomed), crouched and
+/// zoomed speeds.
 pub const SPRINT_SPEED: f32 = 9.0;
 pub const CROUCH_SPEED: f32 = 3.0;
+pub const ZOOM_SPEED: f32 = 3.5;
 pub const HELLO_TIMEOUT_MS: u64 = 5000;
 pub const MAX_PITCH: f32 = 1.55;
 /// A burst's spray stops climbing after this many shots.
@@ -92,6 +94,8 @@ pub const BTN_INTERACT: u8 = 1 << 2;
 pub const BTN_SWAP: u8 = 1 << 3;
 pub const BTN_SPRINT: u8 = 1 << 4;
 pub const BTN_CROUCH: u8 = 1 << 5;
+/// Aiming down the sights: slower, no sprinting, no hip spread.
+pub const BTN_ZOOM: u8 = 1 << 6;
 
 pub const FLAG_ALIVE: u8 = 1 << 0;
 /// The player has their second weapon slot in hand.
@@ -101,6 +105,7 @@ pub const FLAG_CROUCHED: u8 = 1 << 3;
 /// The round is counting down: the player can look around but not move,
 /// shoot or interact.
 pub const FLAG_FROZEN: u8 = 1 << 4;
+pub const FLAG_ZOOMED: u8 = 1 << 5;
 const NO_PLAYER: u8 = 0xff;
 const NO_WEAPON: u8 = 0;
 const NO_VEHICLE: u8 = 0xff;
@@ -134,13 +139,16 @@ pub struct WeaponStats {
     pub spray: f32,
     /// Metres a hitscan shot reaches. Rockets fly until they hit something.
     pub range: f32,
+    /// Radians a shot fired from the hip (not zoomed) can stray from the aim
+    /// (see sim::hip_spread).
+    pub hip_spread: f32,
 }
 
 const WEAPON_STATS: [WeaponStats; 4] = [
-    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 17, rocket: false, spray: 0.0, range: 100.0 },
-    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 7, rocket: false, spray: 0.004, range: 150.0 },
-    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 128, rocket: false, spray: 0.0, range: 300.0 },
-    WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 96, rocket: true, spray: 0.0, range: 100.0 },
+    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 17, rocket: false, spray: 0.0, range: 100.0, hip_spread: 0.025 },
+    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 7, rocket: false, spray: 0.004, range: 150.0, hip_spread: 0.035 },
+    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 128, rocket: false, spray: 0.0, range: 300.0, hip_spread: 0.1 },
+    WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 96, rocket: true, spray: 0.0, range: 100.0, hip_spread: 0.03 },
 ];
 
 impl Weapon {
@@ -462,6 +470,7 @@ pub struct EntityState {
     /// As their last simulated input left them.
     pub sprinting: bool,
     pub crouched: bool,
+    pub zoomed: bool,
     pub frozen: bool,
     /// What's in the player's two weapon slots, and which one is in hand.
     pub weapons: [Option<Weapon>; 2],
@@ -850,6 +859,7 @@ impl ServerMsg {
                         alive: flags & FLAG_ALIVE != 0,
                         sprinting: flags & FLAG_SPRINTING != 0,
                         crouched: flags & FLAG_CROUCHED != 0,
+                        zoomed: flags & FLAG_ZOOMED != 0,
                         frozen: flags & FLAG_FROZEN != 0,
                         weapons: [r.weapon()?, r.weapon()?],
                         active_slot: (flags & FLAG_SECOND_SLOT != 0) as u8,
@@ -1013,7 +1023,8 @@ impl ServerMsg {
                         | flag(e.active_slot == 1, FLAG_SECOND_SLOT)
                         | flag(e.sprinting, FLAG_SPRINTING)
                         | flag(e.crouched, FLAG_CROUCHED)
-                        | flag(e.frozen, FLAG_FROZEN));
+                        | flag(e.frozen, FLAG_FROZEN)
+                        | flag(e.zoomed, FLAG_ZOOMED));
                     e.weapons.iter().for_each(|&v| w.weapon(v));
                     e.cooldowns.iter().for_each(|&c| w.u8(c));
                     w.u8(e.spray);
@@ -1182,6 +1193,7 @@ mod tests {
                         alive: true,
                         sprinting: true,
                         crouched: false,
+                        zoomed: true,
                         frozen: true,
                         weapons: [Some(Weapon::Pistol), Some(Weapon::Sniper)],
                         active_slot: 1,
@@ -1200,6 +1212,7 @@ mod tests {
                         alive: false,
                         sprinting: false,
                         crouched: true,
+                        zoomed: false,
                         frozen: false,
                         weapons: [None; 2],
                         active_slot: 0,

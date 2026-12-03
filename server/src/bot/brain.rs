@@ -17,7 +17,7 @@ use super::nav::{flat_dist, Nav};
 use crate::map::{add, dot, len, scale, sub, Map, Vec3};
 use crate::protocol::{
     EntityState, Input, ServerMsg, VehicleState, Weapon, BODY_HALF_WIDTH, BTN_CROUCH, BTN_FIRE, BTN_INTERACT, BTN_JUMP,
-    BTN_SPRINT, BTN_SWAP, CROUCH_DROP, EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS,
+    BTN_SPRINT, BTN_SWAP, BTN_ZOOM, CROUCH_DROP, EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS,
     MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT, ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH,
 };
 use crate::rng::Rng;
@@ -381,6 +381,11 @@ impl Brain {
         let legs = self.steer(&me, &map, fighting);
         let walk = legs.walk;
         let mut buttons = legs.buttons() | self.handle_weapons(&me, &map, fighting.map(|pos| flat_dist(pos, me.pos)));
+        // With someone in sight to shoot, aim down the sights, for shots that
+        // go where they aim (and no sprinting).
+        if fighting.is_some() {
+            buttons |= BTN_ZOOM;
+        }
         // Shots leave from where this input puts our eye, going by where it
         // looks now.
         let yaw = self.view()[0];

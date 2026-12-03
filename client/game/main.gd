@@ -228,6 +228,10 @@ func _physics_process(_delta: float) -> void:
             buttons |= P.BTN_SPRINT
         if _crouch_on:
             buttons |= P.BTN_CROUCH
+        # Aiming down the sights, which slows us and steadies our shots.
+        if not in_vehicle and _prediction.state.weapon() != P.WEAPON_NONE \
+                and (Input.is_action_pressed("zoom") or _zoom_on):
+            buttons |= P.BTN_ZOOM
     # The server rewinds other players to the tick we're drawing them at, so
     # shots land where they looked like they did.
     var aim := _aim()
@@ -237,7 +241,7 @@ func _physics_process(_delta: float) -> void:
     if fired != P.WEAPON_NONE:
         _camera.kick(fired)
         if not P.WEAPONS[fired].rocket:
-            _local_tracer(fired)
+            _local_tracer(fired, seq)
 
 
 func _process(delta: float) -> void:
@@ -307,7 +311,7 @@ func _spectate(delta: float) -> void:
         _spectator.fly(delta, move, rise, Input.is_action_pressed("sprint"), _yaw, _pitch)
     _spectator.place(_camera, _interp, _yaw, _pitch)
     _camera.sleeves.albedo_color = _colour_of(_spectator.following)
-    _camera.update(delta, _spectator.weapon(_interp), false)
+    _camera.update(delta, _spectator.weapon(_interp), _spectator.zoomed(_interp))
     _hud.show_scope(0.0)
     _draw_others(delta)
     _hud.update(_last_tick)
@@ -349,7 +353,7 @@ func _draw_me(delta: float, on: bool) -> void:
     var pos := _prediction.render_pos()
     Models.swing_legs(me, pos - me.position, delta)
     Models.show_gun(me.get_node("Upper/Gun"), P.WEAPON_NONE if _prediction.state.sprinting else _prediction.state.weapon())
-    Models.pose(me, false, _prediction.state.crouched, delta)
+    Models.pose(me, false, _prediction.state.crouched, false, delta)
     me.position = pos
     me.rotation = Vector3(0.0, _yaw, 0.0)
     me.get_node("Upper").position.z = OWN_BODY_BACK
@@ -379,7 +383,7 @@ func _draw_others(delta: float) -> void:
             continue
         Models.swing_legs(c, s.pos - c.position, delta)
         Models.show_gun(c.get_node("Upper/Gun"), P.WEAPON_NONE if s.sprinting else s.weapon)
-        Models.pose(c, s.sprinting, s.crouched, delta)
+        Models.pose(c, s.sprinting, s.crouched, s.zoomed, delta)
         c.position = s.pos
         c.rotation = Vector3(0.0, s.yaw, 0.0)
     _update_vehicles(delta)
@@ -583,11 +587,14 @@ func _on_spawned(id: int, _pos: Vector3, yaw: float) -> void:
         _pitch = 0.0
 
 
-func _local_tracer(weapon: int) -> void:
+## Draws our own shot from `weapon` on input `seq` at once, rather than
+## waiting for the server's.
+func _local_tracer(weapon: int, seq: int) -> void:
     # The newest predicted position is where the server will fire from.
     var eye := _prediction.state.pos + Vector3.UP * Movement.eye_height(_prediction.state.crouched)
-    # Up a burst's spray, as the server fires it.
-    var dir := Movement.aim_dir(_yaw, minf(_pitch + Movement.spray_pitch(_prediction.state), PI / 2))
+    # Up a burst's spray, and off by the hip spread, as the server fires it.
+    var stray := Vector2.ZERO if _prediction.state.zoomed else Movement.hip_spread(seq, P.WEAPONS[weapon].hip_spread)
+    var dir := Movement.aim_dir(_yaw + stray.x, minf(_pitch + Movement.spray_pitch(_prediction.state) + stray.y, PI / 2))
     var dist: float = Net.map.raycast(eye, dir, P.WEAPONS[weapon].range)
     var aim := Basis.from_euler(Vector3(_pitch, _yaw, 0.0))
     var look: Dictionary = Models.WEAPON_LOOKS[weapon]

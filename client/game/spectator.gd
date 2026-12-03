@@ -108,6 +108,15 @@ func weapon(interp) -> int:
 	return s.weapon
 
 
+## Whether the player we're watching through the eyes of is aiming down
+## the sights.
+func zoomed(interp) -> bool:
+	if inside() < 0:
+		return false
+	var s: Dictionary = interp.sample(inside())
+	return not s.is_empty() and s.zoomed
+
+
 ## What the HUD says we're watching. `names` are players' names by ID.
 func describe(names: Dictionary) -> String:
 	if following >= 0:

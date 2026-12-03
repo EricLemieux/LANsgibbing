@@ -43,6 +43,7 @@ func _on_snapshot(tick: int, _seq: int, entities: Array, vehicles: Array) -> voi
 			_others.append(e.player_id)
 			e.sprinting = e.player_id % 3 == 1
 			e.crouched = e.player_id % 3 == 2
+			e.zoomed = e.player_id % 3 == 0
 	_vehicles = vehicles
 
 

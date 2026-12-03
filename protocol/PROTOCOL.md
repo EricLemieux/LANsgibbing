@@ -42,6 +42,7 @@ packet it can't decode.
 | `MOVE_SPEED` | 6.0 | m/s on the ground plane |
 | `SPRINT_SPEED` | 9.0 | m/s sprinting |
 | `CROUCH_SPEED` | 3.0 | m/s crouched |
+| `ZOOM_SPEED` | 3.5 | m/s zoomed (aiming down the sights) |
 | `CROUCH_DROP` | 0.7 | Crouched, the eye, the head and the top of the body hitbox are this much lower |
 | `SPRINT_LEAN` | 0.35 | Radians the head and upper body hitbox lean forward sprinting |
 | `GRAVITY` | 20.0 | m/s² |
@@ -102,6 +103,16 @@ the player aims. A player's `spray` counts the shots since fire was last
 let go; letting go, sprinting, swapping, picking up a weapon, dying, getting
 into a vehicle and respawning reset it. The other weapons have no spray.
 Vehicle guns don't spray.
+
+Fired from the hip (not zoomed), a shot also strays up to the weapon's
+`hip_spread` radians from where it aims: pistol 0.025, rifle 0.035, sniper
+0.1, rocket launcher 0.03. Zoomed, it doesn't stray. The stray comes from
+the input's `seq`, so the client can draw its own shot where the server
+fires it: `h = lowbias32(seq)` (`h ^= h >> 16; h *= 0x7feb352d; h ^= h >> 15;
+h *= 0x846ca68b; h ^= h >> 16`, all u32 wrapping), `angle = (h & 0xffff) /
+65536 × 2π`, `r = sqrt((h >> 16) / 65536) × hip_spread`, and the shot's yaw
+goes up by `r × cos angle` and its pitch (before the cap) by `r × sin
+angle`. Vehicle guns don't stray.
 
 Each player has two weapon slots and holds one of them. They spawn with the
 game's spawn weapon (see Rounds) in the first slot, in hand, and the second
@@ -308,8 +319,8 @@ has X right and Y forward, normalized if its length is over 1.
 yaw, pitch = input (pitch clamped to ±MAX_PITCH)
 cooldown[slot] = max(cooldown[slot] - 1, 0), for both slots
 pressed = buttons held now that weren't on the previous simulated input
-if dead: crouched = sprinting = false, spray = 0; stop
-if in a vehicle: crouched = sprinting = false, spray = 0
+if dead: crouched = sprinting = zoomed = false, spray = 0; stop
+if in a vehicle: crouched = sprinting = zoomed = false, spray = 0
     interact = interact pressed; stop (see Vehicles)
 resting = (vel_y == 0)
 if crouch held and not crouched:
@@ -319,9 +330,10 @@ else if crouch not held and crouched:
     try, in order, (pos.y - CROUCH_DROP) if not resting, then pos:
         the first standing player fits at: pos = there, crouched = false
     (no room: still crouched)
-sprinting = sprint held and not crouched and move_y > 0
+zoomed = zoom held
+sprinting = sprint held and not zoomed and not crouched and move_y > 0
 speed = SPRINT_SPEED if sprinting, CROUCH_SPEED if crouched and resting,
-        else MOVE_SPEED
+        ZOOM_SPEED if zoomed, else MOVE_SPEED
 step = (right * move_x + forward * move_y) * speed * dt
 walk(X, step.x), then walk(Z, step.z)
 clamp pos.x, pos.z so the collision box stays inside bounds
@@ -337,15 +349,17 @@ if fire not held or sprinting: spray = 0
 weapon = the one in hand; if there's none or sprinting: stop
 if (automatic ? fire held : fire pressed) and cooldown[in hand] == 0:
     fire weapon at pitch + min(spray, SPRAY_SHOTS) * weapon spray
-        (capped at straight up), cooldown[in hand] = fire_interval
+        (capped at straight up), plus the hip spread if not zoomed,
+        cooldown[in hand] = fire_interval
     spray += 1
 interact = interact pressed (the server resolves it last; see Server tick)
 ```
 
 The previous input's buttons are remembered even while dead, so fire held
 through a respawn isn't a press. `crouched` carries over from input to
-input, since a crouched player can't always stand up; `sprinting` is as the
-last input left it.
+input, since a crouched player can't always stand up; `sprinting` and
+`zoomed` are as the last input left them. Zooming is aiming down the
+sights: it stops a sprint, slows the player and takes away the hip spread.
 
 Crouching shortens the collision box from the top on the ground, and from
 the bottom in the air, keeping the head where it was. That's the crouch
@@ -782,7 +796,7 @@ going up by 1 each time. The server queues them per player and simulates one
 per server tick, so every input is simulated once. It keeps at most 8 queued
 and drops the oldest past that. Inputs with `seq` at or below the last one
 queued are dropped. `buttons`: bit 0 jump, bit 1 fire, bit 2 interact,
-bit 3 swap, bit 4 sprint, bit 5 crouch, all meaning "held this tick". While a player drives,
+bit 3 swap, bit 4 sprint, bit 5 crouch, bit 6 zoom, all meaning "held this tick". While a player drives,
 `move_x` and `move_y` steer and accelerate, `yaw` and `pitch` aim, and fire
 fires the vehicle's gun (see Vehicles). A press is a bit that's set and wasn't
 on the previous input the server simulated, so a tap shorter than a tick
@@ -820,7 +834,8 @@ after a frame hitch, stays well inside the allowance.
 
 Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand,
 bit 2 sprinting, bit 3 crouched (both as the last simulated input left them),
-bit 4 frozen by the round's countdown.
+bit 4 frozen by the round's countdown, bit 5 zoomed (as the last simulated
+input left them).
 `weapons` are the two slots' weapon IDs (0 = empty) and `cooldowns` each
 slot's inputs left before it can fire. `spray` is the shots fired since fire
 was last let go (see Weapons). A player's `vehicle` is the one

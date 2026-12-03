@@ -8,9 +8,11 @@ const MAX_PLAYERS := 16
 const MAX_SPECTATORS := 4
 const MAX_NAME_BYTES := 16
 const MOVE_SPEED := 6.0
-## Sprinting (held, moving forward, not crouched) and crouched speeds.
+## Sprinting (held, moving forward, not crouched or zoomed), crouched and
+## zoomed speeds.
 const SPRINT_SPEED := 9.0
 const CROUCH_SPEED := 3.0
+const ZOOM_SPEED := 3.5
 const MAX_PITCH := 1.55
 ## A burst's spray stops climbing after this many shots.
 const SPRAY_SHOTS := 8
@@ -76,6 +78,8 @@ const BTN_INTERACT := 1 << 2
 const BTN_SWAP := 1 << 3
 const BTN_SPRINT := 1 << 4
 const BTN_CROUCH := 1 << 5
+## Aiming down the sights: slower, no sprinting, no hip spread.
+const BTN_ZOOM := 1 << 6
 const FLAG_ALIVE := 1 << 0
 ## The player has their second weapon slot in hand.
 const FLAG_SECOND_SLOT := 1 << 1
@@ -84,6 +88,7 @@ const FLAG_CROUCHED := 1 << 3
 ## The round is counting down: the player can look around but not move,
 ## shoot or interact.
 const FLAG_FROZEN := 1 << 4
+const FLAG_ZOOMED := 1 << 5
 const NO_PLAYER := 0xff
 const NO_TEAM := 0xff
 ## Teams by ID, as in maps' spawns and the scoreboard: their name and the
@@ -132,12 +137,13 @@ const WEAPON_ROCKET := 4
 ## `fire_interval` is the simulated inputs after a shot before the next.
 ## `rocket` weapons fire rockets rather than hitscan shots. `spray` is the
 ## radians each shot of a burst climbs above the last (see SPRAY_SHOTS).
-## `range` is the metres a hitscan shot reaches.
+## `range` is the metres a hitscan shot reaches. `hip_spread` is the radians
+## a shot fired from the hip (not zoomed) can stray (see Movement.hip_spread).
 const WEAPONS := {
-	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 17, "rocket": false, "spray": 0.0, "range": 100.0},
-	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 7, "rocket": false, "spray": 0.004, "range": 150.0},
-	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 128, "rocket": false, "spray": 0.0, "range": 300.0},
-	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 96, "rocket": true, "spray": 0.0, "range": 100.0},
+	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 17, "rocket": false, "spray": 0.0, "range": 100.0, "hip_spread": 0.025},
+	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 7, "rocket": false, "spray": 0.004, "range": 150.0, "hip_spread": 0.035},
+	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 128, "rocket": false, "spray": 0.0, "range": 300.0, "hip_spread": 0.1},
+	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 96, "rocket": true, "spray": 0.0, "range": 100.0, "hip_spread": 0.03},
 }
 
 ## Vehicle kinds as on the wire, and their stats; see protocol.rs. `boxes`
@@ -489,6 +495,7 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				e.sprinting = flags & FLAG_SPRINTING != 0
 				e.crouched = flags & FLAG_CROUCHED != 0
 				e.frozen = flags & FLAG_FROZEN != 0
+				e.zoomed = flags & FLAG_ZOOMED != 0
 				e.weapons = [b.get_u8(), b.get_u8()]
 				e.cooldowns = [b.get_u8(), b.get_u8()]
 				e.spray = b.get_u8()

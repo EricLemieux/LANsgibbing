@@ -50,6 +50,12 @@ const LEG_SWING := 0.6
 const SPRINT_ARMS := 1.4
 const ARM_SIZE := Vector3(0.1, 0.6, 0.1)
 const LEAN_EASE := 8.0
+## A player's gun: at the hip, where its grip is from their feet; aiming
+## down the sights, where its Sights node is, in front of their right eye.
+## It moves between them in ADS_SECONDS.
+const HIP_GRIP := Vector3(P.BODY_HALF_WIDTH, 1.15, -P.BODY_HALF_DEPTH - 0.15)
+const ADS_SIGHTS := Vector3(0.085, P.EYE_HEIGHT, -0.3)
+const ADS_SECONDS := 0.12
 ## How fast the swing grows or settles, per second.
 const LEG_EASE := 10.0
 ## A map box with no colour of its own is a checker of this and a lighter
@@ -284,7 +290,7 @@ static func player() -> Node3D:
 	# In the right hand, pointing where they face.
 	var held := gun()
 	held.name = "Gun"
-	held.position = Vector3(P.BODY_HALF_WIDTH, 1.15 - LEG_LENGTH, -P.BODY_HALF_DEPTH - 0.15)
+	held.position = HIP_GRIP - Vector3.UP * LEG_LENGTH
 	upper.add_child(held)
 	return root
 
@@ -308,8 +314,9 @@ static func swing_legs(model: Node3D, moved: Vector3, delta: float) -> void:
 
 ## Stands a player() as the server has them: crouched, the legs go and the
 ## rest drops to the floor, the way the hitboxes do; sprinting, it leans
-## forward with its arms trailing behind, easing in over `delta` seconds.
-static func pose(model: Node3D, sprinting: bool, crouched: bool, delta: float) -> void:
+## forward with its arms trailing behind; `zoomed`, it raises the gun to its
+## eye. Both ease in over `delta` seconds.
+static func pose(model: Node3D, sprinting: bool, crouched: bool, zoomed: bool, delta: float) -> void:
 	var lean: float = move_toward(model.get_meta("lean", 0.0), 1.0 if sprinting else 0.0, LEAN_EASE * delta)
 	model.set_meta("lean", lean)
 	var upper: Node3D = model.get_node("Upper")
@@ -319,6 +326,10 @@ static func pose(model: Node3D, sprinting: bool, crouched: bool, delta: float) -
 		model.get_node(leg).visible = not crouched
 	var held: Node3D = upper.get_node("Gun")
 	var weapon: int = held.get_meta("weapon") if held.visible else P.WEAPON_NONE
+	var ads: float = move_toward(model.get_meta("ads", 0.0), 1.0 if zoomed else 0.0, delta / ADS_SECONDS)
+	model.set_meta("ads", ads)
+	if weapon != P.WEAPON_NONE:
+		held.position = HIP_GRIP.lerp(ADS_SIGHTS - sights(weapon), ads) - Vector3.UP * LEG_LENGTH
 	for side in ["LeftArm", "RightArm"]:
 		var shoulder: Node3D = upper.get_node(side)
 		var rest: Vector3 = shoulder.get_meta("rest")

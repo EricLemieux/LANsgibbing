@@ -278,11 +278,12 @@ func _process(delta: float) -> bool:
 				var d: Vector3 = aim_at + Vector3.UP * height - eye
 				var yaw := atan2(-d.x, -d.z)
 				var pitch := atan2(d.y, Vector2(d.x, d.z).length())
+				# Aimed down the sights, so shots go where they aim.
 				# Semi-automatic weapons need a new press for every shot.
-				var buttons := P.BTN_FIRE
+				var buttons := P.BTN_FIRE | P.BTN_ZOOM
 				var weapon := prediction.state.weapon()
 				if weapon != P.WEAPON_NONE and not P.WEAPONS[weapon].automatic and prediction.state.prev_buttons & P.BTN_FIRE:
-					buttons = 0
+					buttons = P.BTN_ZOOM
 				var seq: int = net.send_input(Vector2.ZERO, yaw, pitch, buttons, interp.render_tick)
 				prediction.apply(seq, Vector2.ZERO, yaw, buttons)
 		"round_end":
@@ -616,7 +617,7 @@ func _shoot_vehicle() -> void:
 	var d: Vector3 = seen.pos - eye
 	var yaw := atan2(-d.x, -d.z)
 	var pitch := atan2(d.y, Vector2(d.x, d.z).length())
-	var buttons := 0 if prediction.state.prev_buttons & P.BTN_FIRE else P.BTN_FIRE
+	var buttons := P.BTN_ZOOM | (0 if prediction.state.prev_buttons & P.BTN_FIRE else P.BTN_FIRE)
 	var seq: int = net.send_input(Vector2.ZERO, yaw, pitch, buttons, interp.render_tick)
 	prediction.apply(seq, Vector2.ZERO, yaw, buttons)
 

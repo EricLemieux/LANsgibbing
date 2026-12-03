@@ -5,7 +5,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use lansgibbing_server::protocol::{
-    is_bot_name, ClientMsg, Input, KillCause, RejectReason, ServerMsg, Weapon, BTN_FIRE, CHANNEL_COUNT,
+    is_bot_name, ClientMsg, Input, KillCause, RejectReason, ServerMsg, Weapon, BTN_FIRE, BTN_ZOOM, CHANNEL_COUNT,
     DEFAULT_COLOURS, CH_RELIABLE, CH_UNRELIABLE, MAX_SPECTATORS, MOVE_SPEED, PHASE_COUNTDOWN, PROTOCOL_VERSION, TICK_RATE,
 };
 use lansgibbing_server::bot::{self, NavCache};
@@ -353,7 +353,7 @@ fn spectators_have_a_limit_of_their_own_and_arent_bots() {
 
 /// Fire on odd seqs only, so every one is a new press of the pistol.
 fn click_at(yaw: f32) -> impl FnMut(u32) -> Input {
-    move |seq| Input { yaw, buttons: if seq % 2 == 1 { BTN_FIRE } else { 0 }, ..Default::default() }
+    move |seq| Input { yaw, buttons: if seq % 2 == 1 { BTN_FIRE | BTN_ZOOM } else { 0 }, ..Default::default() }
 }
 
 #[test]
@@ -872,7 +872,7 @@ fn health_packs_heal_whoever_stands_on_them_when_hurt() {
     // One pistol shot, at the body 24 m off.
     let pitch = (-0.9f32 / 24.0).atan();
     let yaw = std::f32::consts::FRAC_PI_2;
-    let input = |seq| Input { yaw, pitch, buttons: if seq == 1 { BTN_FIRE } else { 0 }, ..Default::default() };
+    let input = |seq| Input { yaw, pitch, buttons: if seq == 1 { BTN_FIRE | BTN_ZOOM } else { 0 }, ..Default::default() };
     a.play(0, input, |c| health_packs(c) == Some(vec![false]));
     let body_shot = |m: &ServerMsg| match m {
         ServerMsg::ShotFired { shooter, hit: Some(h), headshot, .. } => (*shooter, *h, *headshot) == (a_id, b_id, false),
@@ -906,7 +906,7 @@ fn a_pistol_shot_blows_up_a_barrel() {
     assert_eq!(barrels(&c), Some(vec![true]));
     let pitch = ((0.5 - lansgibbing_server::protocol::EYE_HEIGHT) / 6.0f32).atan();
     let yaw = std::f32::consts::FRAC_PI_2;
-    let input = |seq| Input { yaw, pitch, buttons: if seq == 1 { BTN_FIRE } else { 0 }, ..Default::default() };
+    let input = |seq| Input { yaw, pitch, buttons: if seq == 1 { BTN_FIRE | BTN_ZOOM } else { 0 }, ..Default::default() };
     c.play(0, input, |c| barrels(c) == Some(vec![false]));
     assert!(c.inbox.contains(&ServerMsg::BarrelExploded { barrel: 0, pos: [6.0, 0.5, 0.0] }), "{:?}", c.inbox);
     assert!(!c.inbox.iter().any(|m| matches!(m, ServerMsg::Killed { .. })), "{:?}", c.inbox);

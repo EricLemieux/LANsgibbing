@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::map::{add, dot, len, player_height, ray_aabb, scale, sub, Aabb, Map, Spawn, Vec3};
 use crate::protocol::{
     EntityState, Input, KillCause, VehicleState, Weapon, BARREL_HEALTH, BARREL_HEIGHT, BARREL_RADIUS,
-    BARREL_RESPAWN_TICKS, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_CROUCH,
+    BARREL_RESPAWN_TICKS, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_CROUCH, BTN_ZOOM, ZOOM_SPEED,
     BTN_FIRE, BTN_INTERACT, BTN_JUMP, BTN_SPRINT, BTN_SWAP, CROUCH_DROP, CROUCH_SPEED, DEFAULT_COLOURS, EYE_HEIGHT,
     GRAVITY, HEAD_RADIUS, HEALTH_PACK_HALF_WIDTH, HEALTH_PACK_HEIGHT, HEALTH_RESPAWN_TICKS, JUMP_SPEED, MAX_HEALTH, SPRAY_SHOTS,
     MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HALF_WIDTH, PLAYER_HEIGHT,
@@ -89,6 +89,7 @@ pub struct Player {
     /// As the last simulated input left them (see `stance`).
     pub sprinting: bool,
     pub crouched: bool,
+    pub zoomed: bool,
     queue: VecDeque<Input>,
     last_queued_seq: u32,
     /// Newest input seq that has been simulated; 0 before the first.
@@ -120,6 +121,7 @@ impl Player {
             prev_buttons: 0,
             sprinting: false,
             crouched: false,
+            zoomed: false,
             queue: VecDeque::new(),
             last_queued_seq: 0,
             last_input_seq: 0,
@@ -176,6 +178,8 @@ struct Action {
     fired: Option<Weapon>,
     /// Radians the shot climbs above the player's pitch (WeaponStats::spray).
     spray: f32,
+    /// Radians the shot strays from the aim, yaw then pitch (hip_spread).
+    stray: [f32; 2],
     /// Interact was pressed.
     interact: bool,
 }
@@ -610,7 +614,9 @@ impl World {
                 car.trigger = input.buttons & BTN_FIRE != 0;
                 car.view = input.view_time();
             }
-            let dir = aim_dir(p.yaw, (p.pitch + action.spray).min(std::f32::consts::FRAC_PI_2));
+            let [stray_yaw, stray_pitch] = action.stray;
+            let pitch = (p.pitch + action.spray + stray_pitch).min(std::f32::consts::FRAC_PI_2);
+            let dir = aim_dir(p.yaw + stray_yaw, pitch);
             let (shooter, origin) = (id as u8, p.eye());
             match action.fired {
                 Some(weapon) if weapon.stats().rocket => {
@@ -1101,6 +1107,7 @@ impl World {
                 alive: p.alive,
                 sprinting: p.sprinting,
                 crouched: p.crouched,
+                zoomed: p.zoomed,
                 frozen: self.frozen,
                 weapons: p.weapons,
                 active_slot: p.active_slot as u8,
@@ -1443,7 +1450,7 @@ fn step_player(p: &mut Player, input: &Input, map: &Map, frozen: bool) -> Action
     let pressed = input.buttons & !p.prev_buttons;
     p.prev_buttons = input.buttons;
     if !p.alive || p.vehicle.is_some() {
-        (p.sprinting, p.crouched, p.spray) = (false, false, 0);
+        (p.sprinting, p.crouched, p.zoomed, p.spray) = (false, false, false, 0);
     }
     if !p.alive {
         return Action::default();
@@ -1457,6 +1464,7 @@ fn step_player(p: &mut Player, input: &Input, map: &Map, frozen: bool) -> Action
     let feet = move_on_foot(map, feet, p.yaw, input.move_x, input.move_y, input.buttons);
     (p.pos, p.vel_y, p.crouched) = (feet.pos, feet.vel_y, feet.crouched);
     p.sprinting = sprinting(input.buttons, input.move_y, p.crouched);
+    p.zoomed = input.buttons & BTN_ZOOM != 0;
 
     let other = 1 - p.active_slot;
     if pressed & BTN_SWAP != 0 && p.weapons[other].is_some() {
@@ -1466,7 +1474,7 @@ fn step_player(p: &mut Player, input: &Input, map: &Map, frozen: bool) -> Action
     if input.buttons & BTN_FIRE == 0 || p.sprinting {
         p.spray = 0;
     }
-    let (mut fired, mut spray) = (None, 0.0);
+    let (mut fired, mut spray, mut stray) = (None, 0.0, [0.0; 2]);
     // Sprinting, the gun is put away.
     if let Some(weapon) = p.weapons[p.active_slot].filter(|_| !p.sprinting) {
         let stats = weapon.stats();
@@ -1476,16 +1484,34 @@ fn step_player(p: &mut Player, input: &Input, map: &Map, frozen: bool) -> Action
             fired = Some(weapon);
             spray = p.spray.min(SPRAY_SHOTS) as f32 * stats.spray;
             p.spray = p.spray.saturating_add(1);
+            if !p.zoomed {
+                stray = hip_spread(input.seq, stats.hip_spread);
+            }
         }
     }
-    Action { fired, spray, interact: pressed & BTN_INTERACT != 0 }
+    Action { fired, spray, stray, interact: pressed & BTN_INTERACT != 0 }
+}
+
+/// How far a shot fired from the hip on input `seq` strays from the aim, as
+/// radians of yaw and pitch, up to `spread` away. It comes from a hash of
+/// `seq`, so the client draws its own shots where they go.
+pub fn hip_spread(seq: u32, spread: f32) -> [f32; 2] {
+    let mut h = seq;
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb352d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846ca68b);
+    h ^= h >> 16;
+    let angle = (h & 0xffff) as f32 / 65536.0 * std::f32::consts::TAU;
+    let r = ((h >> 16) as f32 / 65536.0).sqrt() * spread;
+    [r * angle.cos(), r * angle.sin()]
 }
 
 /// Whether an input with `buttons` held, moving `move_y` forward, has a
 /// player on foot sprinting, given whether it left them crouched. Only
-/// running forward standing up is sprinting.
+/// running forward standing up, not zoomed, is sprinting.
 pub fn sprinting(buttons: u8, move_y: f32, crouched: bool) -> bool {
-    buttons & BTN_SPRINT != 0 && !crouched && move_y > 0.0
+    buttons & BTN_SPRINT != 0 && buttons & BTN_ZOOM == 0 && !crouched && move_y > 0.0
 }
 
 /// How far above their feet a player's eye is.
@@ -1522,6 +1548,8 @@ pub fn move_on_foot(map: &Map, s: OnFoot, yaw: f32, move_x: f32, move_y: f32, bu
         SPRINT_SPEED
     } else if crouched && resting {
         CROUCH_SPEED
+    } else if buttons & BTN_ZOOM != 0 {
+        ZOOM_SPEED
     } else {
         MOVE_SPEED
     };
@@ -1752,6 +1780,9 @@ mod tests {
     use super::*;
     use crate::protocol::{VehicleKind, PLAYER_HALF_WIDTH};
 
+    /// Fire aimed down the sights, so shots go exactly where they aim.
+    const FIRE_ADS: u8 = BTN_FIRE | BTN_ZOOM;
+
     /// No boxes, spawns on a 12 m cross facing the centre.
     const OPEN_MAP: &str = "\
 lansgibbing-map 1
@@ -1809,7 +1840,7 @@ spawn 0 0 -12 3.1416
     }
 
     fn fire(w: &mut World, seq: u32) {
-        press(w, seq, BTN_FIRE);
+        press(w, seq, FIRE_ADS);
     }
 
     /// Puts `weapon` in a player's first slot, in hand.
@@ -1825,7 +1856,7 @@ spawn 0 0 -12 3.1416
     fn click(w: &mut World, seq: &mut u32, count: u32) -> Vec<u32> {
         let mut fired = Vec::new();
         for _ in 0..count {
-            for buttons in [BTN_FIRE, 0] {
+            for buttons in [FIRE_ADS, 0] {
                 *seq += 1;
                 press(w, *seq, buttons);
                 if w.drain_events().iter().any(|e| matches!(e, GameEvent::Shot { shooter: 0, .. })) {
@@ -2061,7 +2092,7 @@ spawn 0 0 -12 3.1416
         seq = 3;
         assert_eq!(click(&mut w, &mut seq, 1), vec![4]);
         // Swap back: the sniper still waits out its two seconds.
-        press(&mut w, 6, BTN_SWAP | BTN_FIRE);
+        press(&mut w, 6, BTN_SWAP | FIRE_ADS);
         assert_eq!(w.player(0).unwrap().active_slot, 0);
         assert!(w.drain_events().is_empty());
         seq = 6;
@@ -2126,9 +2157,40 @@ spawn 0 0 -12 3.1416
     /// Fires at height `y` on a target `dist` metres straight ahead.
     fn fire_at_height(w: &mut World, seq: u32, dist: f32, y: f32) -> GameEvent {
         let pitch = ((y - EYE_HEIGHT) / dist).atan();
-        w.push_input(0, Input { seq, pitch, buttons: BTN_FIRE, ..Default::default() });
+        w.push_input(0, Input { seq, pitch, buttons: FIRE_ADS, ..Default::default() });
         w.step();
         w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Shot { .. })).unwrap()
+    }
+
+    #[test]
+    fn hip_spread_stays_inside_the_spread_and_varies() {
+        let strays: Vec<_> = (0..1000).map(|seq| hip_spread(seq, 0.1)).collect();
+        assert!(strays.iter().all(|[y, p]| (y * y + p * p).sqrt() <= 0.1 + 1e-6));
+        // Spread over the whole circle, not bunched up.
+        for quadrant in [[1.0, 1.0], [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]] {
+            let n = strays.iter().filter(|[y, p]| y * quadrant[0] > 0.0 && p * quadrant[1] > 0.0).count();
+            assert!(n > 200, "{quadrant:?}: {n}");
+        }
+        assert!(strays.iter().filter(|[y, p]| (y * y + p * p).sqrt() > 0.07).count() > 400);
+    }
+
+    #[test]
+    fn hip_fire_strays_and_aimed_fire_does_not() {
+        for (buttons, zoomed) in [(BTN_FIRE, false), (FIRE_ADS, true)] {
+            let mut w = duel(10.0);
+            place(&mut w, 1, [50.0, 0.0, 0.0]);
+            press(&mut w, 7, buttons);
+            assert_eq!(w.player(0).unwrap().zoomed, zoomed);
+            assert_eq!(w.snapshot()[0].zoomed, zoomed);
+            let shot = w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Shot { .. })).unwrap();
+            let GameEvent::Shot { origin, end, .. } = shot else { unreachable!() };
+            let d = sub(end, origin);
+            let dir = scale(d, 1.0 / len(d));
+            let [yaw, pitch] = if zoomed { [0.0; 2] } else { hip_spread(7, Weapon::Pistol.stats().hip_spread) };
+            let want = aim_dir(yaw, pitch);
+            assert!(len(sub(dir, want)) < 1e-4, "{dir:?} {want:?}");
+            assert!(zoomed || len(sub(dir, aim_dir(0.0, 0.0))) > 1e-3);
+        }
     }
 
     #[test]
@@ -2194,6 +2256,10 @@ spawn 0 0 -12 3.1416
             (0.0, 0.0, BTN_CROUCH, 0.0, false, true),
             // Crouching wins.
             (0.0, 1.0, BTN_SPRINT | BTN_CROUCH, CROUCH_SPEED, false, true),
+            // Zooming slows, stops a sprint and gives way to crouching.
+            (0.0, 1.0, BTN_ZOOM, ZOOM_SPEED, false, false),
+            (0.0, 1.0, BTN_SPRINT | BTN_ZOOM, ZOOM_SPEED, false, false),
+            (0.0, 1.0, BTN_CROUCH | BTN_ZOOM, CROUCH_SPEED, false, true),
         ];
         for (x, y, buttons, speed, sprinting, crouched) in cases {
             let (moved, s, c) = second_of(x, y, buttons);
@@ -2353,7 +2419,7 @@ spawn 0 0 0 0
             let mut w = sprinter();
             let d = sub(at, [0.0, EYE_HEIGHT, 0.0]);
             let (yaw, pitch) = ((-d[0]).atan2(-d[2]), d[1].atan2(d[0].hypot(d[2])));
-            w.push_input(0, Input { seq: 1, yaw, pitch, buttons: BTN_FIRE, ..Default::default() });
+            w.push_input(0, Input { seq: 1, yaw, pitch, buttons: FIRE_ADS, ..Default::default() });
             w.step();
             w.drain_events().into_iter().find_map(|e| match e {
                 GameEvent::Shot { hit, headshot, .. } => Some((hit, headshot)),
@@ -2381,7 +2447,7 @@ spawn 0 0 0 0
         w.drain_events();
         w.players[0].as_mut().unwrap().cooldowns = [0; 2];
         // Looking down 45 degrees from 1.6 m hits the floor 1.6 m ahead.
-        w.push_input(0, Input { seq: 10, pitch: -std::f32::consts::FRAC_PI_4, buttons: BTN_FIRE, ..Default::default() });
+        w.push_input(0, Input { seq: 10, pitch: -std::f32::consts::FRAC_PI_4, buttons: FIRE_ADS, ..Default::default() });
         w.step();
         let events = w.drain_events();
         let GameEvent::Shot { end, hit: None, .. } = events[0] else { panic!("{events:?}") };
@@ -2433,9 +2499,9 @@ spawn 0 0 0 0
         let mut w = duel(10.0);
         w.players[1].as_mut().unwrap().health = 1;
         w.players[0].as_mut().unwrap().health = 1;
-        w.push_input(0, Input { seq: 1, buttons: BTN_FIRE, ..Default::default() });
+        w.push_input(0, Input { seq: 1, buttons: FIRE_ADS, ..Default::default() });
         // Player 1 faces +Z, back toward player 0.
-        w.push_input(1, Input { seq: 1, yaw: std::f32::consts::PI, buttons: BTN_FIRE, ..Default::default() });
+        w.push_input(1, Input { seq: 1, yaw: std::f32::consts::PI, buttons: FIRE_ADS, ..Default::default() });
         w.step();
         assert!(!w.player(0).unwrap().alive);
         assert!(!w.player(1).unwrap().alive);
@@ -2886,7 +2952,7 @@ spawn 0 0 0 0
     }
 
     fn fire_seen(w: &mut World, seq: u32, view_tick: u32, view_frac: u8) -> Option<u8> {
-        w.push_input(0, Input { seq, buttons: BTN_FIRE, view_tick, view_frac, ..Default::default() });
+        w.push_input(0, Input { seq, buttons: FIRE_ADS, view_tick, view_frac, ..Default::default() });
         w.step();
         w.drain_events().into_iter().find_map(|e| match e {
             GameEvent::Shot { hit, .. } => Some(hit),
@@ -3066,7 +3132,7 @@ weapon 0 0 9 rifle
     fn nobody_shoots_from_inside() {
         let mut w = garage();
         let mut seq = drive_off(&mut w);
-        for buttons in [BTN_FIRE, 0, BTN_FIRE, BTN_SWAP] {
+        for buttons in [FIRE_ADS, 0, FIRE_ADS, BTN_SWAP] {
             seq += 1;
             act(&mut w, 0, seq, 0.0, buttons);
         }
@@ -3123,7 +3189,7 @@ weapon 0 0 9 rifle
         place(&mut w, 1, [0.0, 0.0, -2.0]);
         let pitch = ((0.75 - EYE_HEIGHT) / 6.0f32).atan();
         w.players[1].as_mut().unwrap().yaw = std::f32::consts::PI;
-        w.push_input(1, Input { seq: 1, yaw: std::f32::consts::PI, pitch, buttons: BTN_FIRE, ..Default::default() });
+        w.push_input(1, Input { seq: 1, yaw: std::f32::consts::PI, pitch, buttons: FIRE_ADS, ..Default::default() });
         w.step();
         let shot = w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Shot { .. })).unwrap();
         let GameEvent::Shot { hit, vehicle, end, .. } = shot else { unreachable!() };
@@ -3145,7 +3211,7 @@ weapon 0 0 9 rifle
         w.drain_events();
         w.vehicles[0].health = 40;
         let pitch = ((0.75 - EYE_HEIGHT) / 6.0f32).atan();
-        w.push_input(2, Input { seq: 1, yaw: std::f32::consts::PI, pitch, buttons: BTN_FIRE, ..Default::default() });
+        w.push_input(2, Input { seq: 1, yaw: std::f32::consts::PI, pitch, buttons: FIRE_ADS, ..Default::default() });
         w.step();
         let events = w.drain_events();
         assert!(events.iter().any(|e| matches!(e, GameEvent::VehicleDestroyed { vehicle: 0, .. })), "{events:?}");
@@ -3326,7 +3392,7 @@ vehicle 30 0 0 0 plane
         let mut fired = Vec::new();
         let mut events = Vec::new();
         for i in 0..ticks(10.0 / 3.0) {
-            aim(&mut w, 0, seq + i, 0.0, yaw, pitch, BTN_FIRE);
+            aim(&mut w, 0, seq + i, 0.0, yaw, pitch, FIRE_ADS);
             for e in w.drain_events() {
                 if let GameEvent::RocketFired { shooter, tick, origin, dir, speed, .. } = e {
                     fired.push((shooter, tick, origin, dir, speed));
@@ -3353,7 +3419,7 @@ vehicle 30 0 0 0 plane
         let (mut w, seq) = board(1, [27.5, 0.0, -15.0]);
         let mut shots = Vec::new();
         for i in 0..7 {
-            aim(&mut w, 0, seq + i, 0.0, 0.0, 0.0, BTN_FIRE);
+            aim(&mut w, 0, seq + i, 0.0, 0.0, 0.0, FIRE_ADS);
             shots.extend(w.drain_events().into_iter().filter(|e| matches!(e, GameEvent::Shot { .. })).map(|e| (w.tick, e)));
         }
         // Two volleys six ticks apart, a shot from each wing in each.
@@ -3376,12 +3442,12 @@ vehicle 30 0 0 0 plane
         place(&mut w, 1, [2.5, 0.0, 0.0]);
         act(&mut w, 1, 1, 0.0, BTN_INTERACT);
         for i in 0..10 {
-            aim(&mut w, 1, 2 + i, 0.0, 0.0, 0.0, BTN_FIRE);
+            aim(&mut w, 1, 2 + i, 0.0, 0.0, 0.0, FIRE_ADS);
         }
         let mut w2 = garage();
         let seq2 = drive_off(&mut w2);
         for i in 1..10 {
-            act(&mut w2, 0, seq2 + i, 0.0, BTN_FIRE);
+            act(&mut w2, 0, seq2 + i, 0.0, FIRE_ADS);
         }
         for e in w.drain_events().into_iter().chain(w2.drain_events()) {
             assert!(!matches!(e, GameEvent::RocketFired { .. } | GameEvent::Shot { .. }), "{e:?}");
@@ -3434,7 +3500,7 @@ vehicle 30 0 0 0 plane
         place(&mut w, 1, [10.0, 0.0, was[2]]);
         let pitch = ((was[1] - EYE_HEIGHT) / 10.0f32).atan();
         let yaw = std::f32::consts::FRAC_PI_2;
-        let aim = Input { seq: 1, yaw, pitch, buttons: BTN_FIRE, view_tick: seen, ..Default::default() };
+        let aim = Input { seq: 1, yaw, pitch, buttons: FIRE_ADS, view_tick: seen, ..Default::default() };
         w.push_input(1, aim);
         w.step();
         let shot = w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Shot { .. })).unwrap();
@@ -3444,7 +3510,7 @@ vehicle 30 0 0 0 plane
         w.push_input(1, aim);
         w.step();
         w.players[1].as_mut().unwrap().cooldowns = [0; 2];
-        let aim = Input { seq: 3, yaw, pitch, buttons: BTN_FIRE, ..Default::default() };
+        let aim = Input { seq: 3, yaw, pitch, buttons: FIRE_ADS, ..Default::default() };
         w.push_input(1, aim);
         w.step();
         let shot = w.drain_events().into_iter().find(|e| matches!(e, GameEvent::Shot { .. })).unwrap();
@@ -3568,7 +3634,7 @@ vehicle 30 0 0 0 plane
         place(&mut w, 0, [0.3, 0.0, 0.0]);
         arm(&mut w, 0, Weapon::Rocket);
         // Facing -X, toward the edge of the bounds at x -20.
-        let aim = |seq, pitch| Input { seq, yaw: std::f32::consts::FRAC_PI_2, pitch, buttons: BTN_FIRE, ..Default::default() };
+        let aim = |seq, pitch| Input { seq, yaw: std::f32::consts::FRAC_PI_2, pitch, buttons: FIRE_ADS, ..Default::default() };
         w.push_input(0, aim(1, 0.0));
         w.step();
         let (pos, hit, _) = fly(&mut w, ticks(1.0));
@@ -3601,7 +3667,7 @@ vehicle 30 0 0 0 plane
         place(&mut w, 1, [0.0, 0.0, -2.0]);
         arm(&mut w, 1, Weapon::Rocket);
         let pitch = ((0.75 - EYE_HEIGHT) / 6.0f32).atan();
-        w.push_input(1, Input { seq: 1, yaw: std::f32::consts::PI, pitch, buttons: BTN_FIRE, ..Default::default() });
+        w.push_input(1, Input { seq: 1, yaw: std::f32::consts::PI, pitch, buttons: FIRE_ADS, ..Default::default() });
         w.step();
         let (pos, hit, events) = fly(&mut w, ticks(0.5));
         assert!((pos[2] - 3.9).abs() < 0.1 && !hit, "{pos:?}");
@@ -3625,7 +3691,7 @@ vehicle 30 0 0 0 plane
                 seq += 1;
                 act(&mut w, 0, seq, 1.0, 0);
             }
-            let level = Input { seq: 1, yaw: std::f32::consts::PI, buttons: BTN_FIRE, ..Default::default() };
+            let level = Input { seq: 1, yaw: std::f32::consts::PI, buttons: FIRE_ADS, ..Default::default() };
             w.push_input(1, level);
             // Through the car, it would fly on to the bounds, 50 m away.
             let (_, _, events) = fly(&mut w, ticks(7.0 / 3.0));
@@ -3646,7 +3712,7 @@ vehicle 30 0 0 0 plane
             place(&mut w, 0, [0.0, 0.0, shift as f32 * 0.1]);
             arm(&mut w, 0, Weapon::Rocket);
             let pitch = (-0.6f32 / 18.0).atan();
-            w.push_input(0, Input { seq: 1, pitch, buttons: BTN_FIRE, ..Default::default() });
+            w.push_input(0, Input { seq: 1, pitch, buttons: FIRE_ADS, ..Default::default() });
             let mut events = Vec::new();
             for seq in 1..ticks(4.0 / 3.0) {
                 w.push_input(1, input(seq, 0.0, 1.0, std::f32::consts::PI));
@@ -3695,7 +3761,7 @@ vehicle 30 0 0 0 plane
         arm(&mut w, 0, Weapon::Rifle);
         let mut events = Vec::new();
         for seq in 1..ticks(1.0) {
-            w.push_input(0, at_barrel(seq, BTN_FIRE));
+            w.push_input(0, at_barrel(seq, FIRE_ADS));
             w.step();
             events.extend(w.drain_events());
             if events.iter().any(|e| matches!(e, GameEvent::BarrelExploded { .. })) {
@@ -3714,7 +3780,7 @@ vehicle 30 0 0 0 plane
         let gone = w.tick;
         // Shots go through where it was.
         w.players[0].as_mut().unwrap().cooldowns = [0; 2];
-        w.push_input(0, at_barrel(ticks(1.0), BTN_FIRE));
+        w.push_input(0, at_barrel(ticks(1.0), FIRE_ADS));
         w.step();
         let shot = w.drain_events().into_iter().find_map(|e| if let GameEvent::Shot { end, .. } = e { Some(end) } else { None });
         assert!(shot.is_some_and(|end| end[1] < 1e-3), "{shot:?}");
@@ -3771,7 +3837,7 @@ vehicle 30 0 0 0 plane
     fn rockets_blow_up_barrels_they_hit() {
         let mut w = barrel_range();
         arm(&mut w, 0, Weapon::Rocket);
-        w.push_input(0, at_barrel(1, BTN_FIRE));
+        w.push_input(0, at_barrel(1, FIRE_ADS));
         w.step();
         let (pos, hit, events) = fly(&mut w, ticks(0.5));
         // It stops BLAST_STANDOFF back along its path from the barrel's front.
