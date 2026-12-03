@@ -91,6 +91,13 @@ var _match_label: Label
 var _watching_box: PanelContainer
 var _watching_label: Label
 var _banner: Label
+## The countdown's seconds: black, with a red and a blue copy offset behind.
+var _countdown: Control
+var _countdown_labels: Array[Label] = []
+## The number the countdown shows, and the directions its red and blue
+## copies drift apart in, picked again for each number.
+var _countdown_shown := -1
+var _countdown_dirs: Array[Vector2] = [Vector2.LEFT, Vector2.RIGHT]
 var _scoreboard_panel: PanelContainer
 var _scoreboard_grid: GridContainer
 
@@ -119,9 +126,8 @@ func update(tick: int) -> void:
 	if _phase == P.PHASE_INTERMISSION:
 		_match_label.text = "next round in %s" % clock
 	elif _phase == P.PHASE_COUNTDOWN:
-		_match_label.text = "round starts in %s" % clock
-		# Counts 10 down to 1, with 1 showing for the last second.
-		_banner.text = str(ceili(maxi(_phase_ends_at - tick, 0) / float(P.TICK_RATE)))
+		_match_label.text = "get ready"
+		_animate_countdown(maxi(_phase_ends_at - tick, 0))
 	elif not _team_scores.is_empty():
 		var limit := " / %d" % _score_limit if _score_limit > 0 else ""
 		var teams := PackedStringArray()
@@ -133,6 +139,36 @@ func update(tick: int) -> void:
 		var you := "" if spectating else "  ·  you %d" % mine
 		_match_label.text = "%s%s  ·  best %d%s" % [clock, you, best, limit]
 	_scoreboard_panel.visible = _phase == P.PHASE_INTERMISSION or Input.is_action_pressed("scoreboard")
+
+
+## Counts 10 down to 1, with 1 showing for the last second. Through each
+## second the number grows as if coming at the screen, and its red and blue
+## copies spread away from it.
+func _animate_countdown(ticks_left: int) -> void:
+	var shown := ceili(ticks_left / float(P.TICK_RATE))
+	if shown != _countdown_shown:
+		_countdown_shown = shown
+		# Roughly opposite ways, so the colours don't blend into one blur.
+		var angle := randf() * TAU
+		_countdown_dirs[0] = Vector2.from_angle(angle)
+		_countdown_dirs[1] = Vector2.from_angle(angle + PI + randf_range(-1.0, 1.0))
+		for label in _countdown_labels:
+			label.text = str(shown)
+	# 0 as the number appears, 1 as it's replaced.
+	var t := 1.0 - (ticks_left - (shown - 1) * P.TICK_RATE) / float(P.TICK_RATE)
+	var eased := ease(t, 0.4)
+	var size := _countdown.size
+	for i in _countdown_labels.size():
+		var label := _countdown_labels[i]
+		label.size = size
+		label.pivot_offset = size / 2
+		label.scale = Vector2.ONE * lerpf(0.35, 1.0, eased)
+		var spread := 4.0 + 60.0 * eased
+		label.position = _countdown_dirs[i] * spread if i < 2 else Vector2.ZERO
+		# The black number fades in at the start; the colours fade out as they spread.
+		var colour := label.get_theme_color("font_color")
+		colour.a = minf(t * 6.0, 1.0) if i == 2 else 0.55 * (1.0 - t * 0.6)
+		label.add_theme_color_override("font_color", colour)
 
 
 ## What a spectator is watching, at the bottom of the screen.
@@ -332,11 +368,9 @@ func _on_match_state(phase: int, ends_at_tick: int, score_limit: int, winner: in
 		else:
 			_banner.text = "draw" if winner < 0 else "%s wins the round" % names.get(winner, "?")
 		_banner.show()
-	elif phase == P.PHASE_COUNTDOWN:
-		_banner.text = ""
-		_banner.show()
 	else:
 		_banner.hide()
+	_countdown.visible = phase == P.PHASE_COUNTDOWN
 
 
 func _build() -> void:
@@ -482,6 +516,26 @@ func _build() -> void:
 	board_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	board_stack.add_theme_constant_override("separation", 12)
 	board_center.add_child(board_stack)
+	_countdown = Control.new()
+	_countdown.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_countdown.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_countdown.hide()
+	_overlay.add_child(_countdown)
+	var bold := SystemFont.new()
+	bold.font_names = UiTheme.mono().base_font.font_names
+	bold.font_weight = 900
+	# Back to front: red, blue, then black on top. _animate_countdown moves,
+	# scales and fades them.
+	for layer in [Color.RED, Color(0, 0.4, 1), Color.BLACK]:
+		var label := Label.new()
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		label.add_theme_font_override("font", bold)
+		# Drawn this big and scaled down, so it stays sharp at full size.
+		label.add_theme_font_size_override("font_size", 360)
+		label.add_theme_color_override("font_color", layer)
+		_countdown.add_child(label)
+		_countdown_labels.append(label)
 	_banner = Label.new()
 	_banner.theme_type_variation = "Title"
 	_banner.uppercase = true
