@@ -35,6 +35,8 @@ const Movement := preload("res://net/movement.gd")
 const Prediction := preload("res://game/prediction.gd")
 const Interpolation := preload("res://game/interpolation.gd")
 const Controls := preload("res://game/controls.gd")
+## How far behind the eye your own body is above the hips (see _draw_me).
+const OWN_BODY_BACK := 0.4
 const Effects := preload("res://game/effects.gd")
 const Models := preload("res://game/models.gd")
 const Rockets := preload("res://game/rockets.gd")
@@ -260,6 +262,7 @@ func _process(delta: float) -> void:
     var riding := _interp.sample_vehicle(mine.vehicle) if mine.vehicle >= 0 else {}
     var driving := not riding.is_empty() and _driving(mine.vehicle)
     var gun = P.VEHICLES[riding.kind].gun if driving else null
+    _draw_me(delta, Net.state == Net.State.JOINED and mine.alive and riding.is_empty())
     if riding.is_empty():
         _camera.first_person(_prediction.render_eye(), _yaw, _pitch)
     elif gun != null:
@@ -327,6 +330,33 @@ func _spectator_input(event: InputEvent) -> void:
         var look: Array = _spectator.fly_free(_camera)
         _yaw = look[0]
         _pitch = look[1]
+
+
+## Your own body, seen looking down: the model where prediction has you,
+## with your legs under the eye and everything above the hips OWN_BODY_BACK
+## behind it, so looking down shows your legs and the front of your body
+## rather than the tops of your shoulders, and looking ahead shows nothing. The head, gun and arms only cast
+## shadows, since the camera is inside the head and draws its own gun and
+## arms. Upright even sprinting, since the camera doesn't lean.
+func _draw_me(delta: float, on: bool) -> void:
+    if not _models.has(Net.player_id):
+        return
+    var me: Node3D = _models[Net.player_id]
+    me.visible = on
+    if not on:
+        return
+    var pos := _prediction.render_pos()
+    Models.swing_legs(me, pos - me.position, delta)
+    Models.show_gun(me.get_node("Upper/Gun"), P.WEAPON_NONE if _prediction.state.sprinting else _prediction.state.weapon())
+    Models.pose(me, false, _prediction.state.crouched, delta)
+    me.position = pos
+    me.rotation = Vector3(0.0, _yaw, 0.0)
+    me.get_node("Upper").position.z = OWN_BODY_BACK
+    me.get_node("Label").visible = false
+    var body := me.get_node("Upper/Body")
+    for mesh: MeshInstance3D in me.get_node("Upper").find_children("*", "MeshInstance3D", true, false):
+        if mesh != body:
+            mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
 
 
 ## Places every other player's model where interpolation draws them, and
@@ -663,9 +693,8 @@ func _interact_prompt() -> String:
     return ""
 
 
-## Returns the model for a player, creating it on first use. Remote models
-## stay hidden until _process places them; your own is never shown because
-## the camera sits inside it.
+## Returns the model for a player, creating it on first use. Models stay
+## hidden until _process places them (yours in _draw_me).
 func _model(id: int) -> Node3D:
     if _models.has(id):
         return _models[id]
