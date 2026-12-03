@@ -35,7 +35,7 @@ const Movement := preload("res://net/movement.gd")
 const Prediction := preload("res://game/prediction.gd")
 const Interpolation := preload("res://game/interpolation.gd")
 const Controls := preload("res://game/controls.gd")
-## How far behind the eye your own body is above the hips (see _draw_me).
+## How far behind the eye your own body is (see _draw_me).
 const OWN_BODY_BACK := 0.4
 const Effects := preload("res://game/effects.gd")
 const Models := preload("res://game/models.gd")
@@ -333,9 +333,10 @@ func _spectator_input(event: InputEvent) -> void:
 
 
 ## Your own body, seen looking down: the model where prediction has you,
-## with your legs under the eye and everything above the hips OWN_BODY_BACK
-## behind it, so looking down shows your legs and the front of your body
-## rather than the tops of your shoulders, and looking ahead shows nothing. The head, gun and arms only cast
+## with everything OWN_BODY_BACK behind the eye and the legs at the front of
+## the body, so looking down shows your legs (swinging out ahead as you walk)
+## and the front of your body rather than the tops of your shoulders, and
+## looking ahead shows nothing. The head, gun and arms only cast
 ## shadows, since the camera is inside the head and draws its own gun and
 ## arms. Upright even sprinting, since the camera doesn't lean.
 func _draw_me(delta: float, on: bool) -> void:
@@ -352,6 +353,8 @@ func _draw_me(delta: float, on: bool) -> void:
     me.position = pos
     me.rotation = Vector3(0.0, _yaw, 0.0)
     me.get_node("Upper").position.z = OWN_BODY_BACK
+    for leg in ["LeftLeg", "RightLeg"]:
+        me.get_node(leg).position.z = OWN_BODY_BACK - P.BODY_HALF_DEPTH + Models.LEG_SIZE.z / 2
     me.get_node("Label").visible = false
     var body := me.get_node("Upper/Body")
     for mesh: MeshInstance3D in me.get_node("Upper").find_children("*", "MeshInstance3D", true, false):
