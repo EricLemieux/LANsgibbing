@@ -994,7 +994,7 @@ fn admin_changes_settings() {
     let (addr, web) = start_with_bots(BotSettings { lobby: 3, skill: (0, 0) });
     let page = http(web, "GET", "/settings", false).1;
     for field in [
-        r#"name="lobby" type="number" min="0" max="16" value="3""#,
+        r#"name="lobby" type="number" min="0" max="32" value="3""#,
         r#"name="skill_max" type="number" min="0" max="10" value="0""#,
         r#"name="score_limit" type="number" min="0" max="32767" value="20""#,
     ] {
@@ -1013,8 +1013,8 @@ fn admin_changes_settings() {
         http_with(web, "POST", "/settings", &form, &body).1
     };
     assert_eq!(http_with(web, "POST", "/settings", &form[1..], "lobby=1").0, 403);
-    assert!(post("17", ("0", "0"), "20").contains("The lobby size is a number from 0 to 16."));
-    assert!(post("many", ("0", "0"), "20").contains("The lobby size is a number from 0 to 16."));
+    assert!(post("33", ("0", "0"), "20").contains("The lobby size is a number from 0 to 32."));
+    assert!(post("many", ("0", "0"), "20").contains("The lobby size is a number from 0 to 32."));
     assert!(post("3", ("5", "4"), "20").contains("The lowest skill can&#39;t be over the highest."));
 
     // Fewer bots, and the ones left pick a skill from the new range at once.
@@ -1043,13 +1043,13 @@ fn a_spectator_fills_the_lobby_with_bots_and_takes_no_place() {
 
 #[test]
 fn a_person_takes_a_bots_place_in_a_full_game() {
-    let (addr, _) = start_with_bots(BotSettings { lobby: 16, skill: (0, 0) });
+    let (addr, _) = start_with_bots(BotSettings { lobby: 32, skill: (0, 0) });
     let mut ada = Client::connect(addr);
     ada.hello("ada");
-    ada.wait_secs(10, |c| bots(c).len() == 15);
+    ada.wait_secs(10, |c| bots(c).len() == 31);
     let mut bob = Client::connect(addr);
     let bob_id = bob.hello("bob");
-    ada.wait_until(|c| bots(c).len() == 14);
+    ada.wait_until(|c| bots(c).len() == 30);
     // Bob's ID is the one the dropped bot had.
     assert!(ada.inbox.iter().any(|m| matches!(m, ServerMsg::PlayerLeft { player_id } if *player_id == bob_id)));
 }

@@ -3,7 +3,7 @@
 
 const PROTOCOL_VERSION := 0
 const TICK_RATE := 64
-const MAX_PLAYERS := 16
+const MAX_PLAYERS := 32
 ## Spectators watch without a player ID, so they don't count toward MAX_PLAYERS.
 const MAX_SPECTATORS := 4
 const MAX_NAME_BYTES := 16

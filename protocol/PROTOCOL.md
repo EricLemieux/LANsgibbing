@@ -36,7 +36,7 @@ packet it can't decode.
 |---|---|---|
 | `PROTOCOL_VERSION` | 0 | |
 | `TICK_RATE` | 64 | Server sim and client input rate, in Hz |
-| `MAX_PLAYERS` | 16 | Player IDs are 0..15 |
+| `MAX_PLAYERS` | 32 | Player IDs are 0..31 |
 | `MAX_SPECTATORS` | 4 | Spectators at once, on top of `MAX_PLAYERS` (see Spectators) |
 | `MAX_NAME_BYTES` | 16 | |
 | `MOVE_SPEED` | 6.0 | m/s on the ground plane |

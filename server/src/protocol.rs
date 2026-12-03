@@ -2,7 +2,7 @@
 
 pub const PROTOCOL_VERSION: u16 = 0;
 pub const TICK_RATE: u16 = 64;
-pub const MAX_PLAYERS: usize = 16;
+pub const MAX_PLAYERS: usize = 32;
 /// Spectators watch without a player ID, so they don't count toward MAX_PLAYERS.
 pub const MAX_SPECTATORS: usize = 4;
 pub const MAX_NAME_BYTES: usize = 16;
@@ -358,7 +358,8 @@ pub const NO_COLOUR: u32 = 0xffff_ffff;
 /// Defaults by player ID for players with no colour of their own.
 pub const DEFAULT_COLOURS: [u32; MAX_PLAYERS] = [
     0xe6194b, 0x3cb44b, 0xffe119, 0x4363d8, 0xf58231, 0x911eb4, 0x42d4f4, 0xf032e6, 0xbfef45, 0xfabed4, 0x469990,
-    0xdcbeff, 0x9a6324, 0xfffac8, 0x800000, 0xaaffc3,
+    0xdcbeff, 0x9a6324, 0xfffac8, 0x800000, 0xaaffc3, 0x808000, 0xffd8b1, 0x000075, 0xa9a9a9, 0x2f4f4f, 0xff7f50,
+    0x7fffd4, 0xda70d6, 0x8b4513, 0x00ced1, 0xadff2f, 0xc71585, 0x1e90ff, 0xffa07a, 0x6b8e23, 0xf0e68c,
 ];
 
 /// Teams by ID: the name maps use for their spawns, and the colour every
