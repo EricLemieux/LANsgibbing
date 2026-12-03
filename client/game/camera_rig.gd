@@ -51,6 +51,15 @@ const ADS_EYE_RELIEF := 0.15
 ## than Godot's default of 0.05 m.
 const NEAR := 0.02
 const ADS_KICK := 0.3
+## Walking, the gun sways in a figure of eight, SWAY metres across and up
+## at walking speed (further sprinting), and rolls up to SWAY_ROLL radians:
+## across and back once every Models.STRIDE metres, in step with the legs,
+## and dipping with each step. Aiming down the sights cuts it to ADS_SWAY
+## of that. The sway eases in and out at SWAY_EASE per second.
+const SWAY := Vector2(0.012, 0.006)
+const SWAY_ROLL := 0.03
+const ADS_SWAY := 0.15
+const SWAY_EASE := 8.0
 ## In a vehicle the camera follows it from CHASE_DISTANCE away, looking at a
 ## point CHASE_LOOK_HEIGHT above its centre, from CHASE_ELEVATION radians
 ## above level when the mouse hasn't tilted it.
@@ -84,6 +93,11 @@ var _viewmodel: Node3D
 ## Your arms, in your colour, which main.gd sets.
 var sleeves := StandardMaterial3D.new()
 var _arms: Array[Node3D] = []
+## Where the camera was placed last frame, how far through a step the sway
+## is (radians) and how big it is, from 0 to about 1.3 sprinting.
+var _last_eye := Vector3.ZERO
+var _step := 0.0
+var _sway := 0.0
 
 
 func _ready() -> void:
@@ -142,6 +156,7 @@ func aim_chase(v: Dictionary, yaw: float, pitch: float) -> void:
 ## Once placed for this frame: tips and shakes the view, zooms in or out,
 ## and shows `weapon` in hand (P.WEAPON_NONE for none).
 func update(delta: float, weapon: int, zoomed: bool) -> void:
+	_walk(delta)
 	_jolt(delta)
 	var looks: Dictionary = Models.WEAPON_LOOKS.get(weapon, {})
 	var sights_fov: float = minf(looks.get("zoom_fov", base_fov), base_fov)
@@ -191,6 +206,18 @@ func reset() -> void:
 	_trauma = 0.0
 
 
+## Steps the sway by how far the camera moved across the ground since last
+## frame. More than a metre (a respawn, a switch) doesn't count as walking.
+func _walk(delta: float) -> void:
+	var walked := Vector2(position.x - _last_eye.x, position.z - _last_eye.z).length()
+	_last_eye = position
+	if walked > 1.0 or delta <= 0.0:
+		walked = 0.0
+	_step = fmod(_step + walked / Models.STRIDE * TAU, TAU)
+	var target := minf(walked / delta / P.MOVE_SPEED, P.SPRINT_SPEED / P.MOVE_SPEED)
+	_sway = lerpf(_sway, target, minf(SWAY_EASE * delta, 1.0))
+
+
 ## Tips the view up by the recoil and shakes it by the trauma, on top of
 ## where it was placed this frame, and eases both off.
 func _jolt(delta: float) -> void:
@@ -215,7 +242,10 @@ func _aim_gun() -> void:
 	var zoom := _ads
 	var sights := -Models.sights(weapon) * VIEWMODEL_SCALE + Vector3.FORWARD * ADS_EYE_RELIEF
 	var grip := VIEWMODEL_GRIP.lerp(sights, zoom) + Vector3.BACK * _recoil * RECOIL_KICK * lerpf(1.0, ADS_KICK, zoom)
-	var hip := Transform3D(Basis(Vector3.RIGHT, _recoil * RECOIL_RISE).scaled_local(Vector3.ONE * VIEWMODEL_SCALE), grip)
+	var sway := _sway * lerpf(1.0, ADS_SWAY, zoom)
+	grip += Vector3(sin(_step) * SWAY.x, -cos(2.0 * _step) * SWAY.y, 0.0) * sway
+	var tilt := Basis(Vector3.BACK, -sin(_step) * SWAY_ROLL * sway) * Basis(Vector3.RIGHT, _recoil * RECOIL_RISE)
+	var hip := Transform3D(tilt.scaled_local(Vector3.ONE * VIEWMODEL_SCALE), grip)
 	# Squeezing camera space across but not in depth undoes the zoom on
 	# screen without moving the gun out into walls.
 	var shrink := look_scale()
