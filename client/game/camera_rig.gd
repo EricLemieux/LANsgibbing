@@ -8,16 +8,14 @@ extends Camera3D
 
 const P := preload("res://net/protocol.gd")
 const Models := preload("res://game/models.gd")
-## Holding zoom on foot narrows the field of view to ZOOM_FOV degrees over
-## ZOOM_SECONDS. Looking slows to match (see look_scale), so the view
-## crosses the screen at the same speed, and your gun slides under the
-## crosshair (see ADS_GRIP_Z).
-const ZOOM_FOV := 30.0
-const ZOOM_SECONDS := 0.12
-## A sniper zooms further, to SCOPE_FOV, in the same time. Past ZOOM_FOV
+## Holding zoom on foot narrows the field of view to the weapon's zoom_fov
+## (Models.WEAPON_LOOKS) over ZOOM_SECONDS. Looking slows to match (see
+## look_scale), so the view crosses the screen at the same speed, and your
+## gun comes up until you look along its sights (see ADS_EYE_RELIEF).
+## A weapon with a scope_fov zooms on to it in the same time. Past zoom_fov
 ## you're looking through its scope (see scope()), and the gun goes once
 ## the scope is half way in.
-const SCOPE_FOV := 15.0
+const ZOOM_SECONDS := 0.12
 ## At full recoil your gun jumps RECOIL_KICK metres back with its barrel
 ## tipped up RECOIL_RISE radians, and the view tips up RECOIL_PUNCH degrees.
 ## The fraction of the kick left after one second is exp(-RECOIL_RETURN).
@@ -36,17 +34,19 @@ const SHAKE_DEGREES := Vector3(3.0, 3.0, 5.0)
 const SHAKE_SECONDS := 0.5
 const SHAKE_SPEED := 18.0
 ## Your own gun: where its grip sits relative to the camera, and its size.
-const VIEWMODEL_GRIP := Vector3(0.2, -0.22, -0.45)
-const VIEWMODEL_SCALE := 0.6
-## Zoomed in, the gun slides below the middle of the view, this far in
-## front of the camera, with the top of its box ADS_DROP metres below the
-## crosshair: low enough to see past, close enough that its back runs off
-## the bottom of the screen.
-## Both are as they'd look unzoomed: the gun stays the same size on screen
+const VIEWMODEL_GRIP := Vector3(0.14, -0.16, -0.28)
+const VIEWMODEL_SCALE := 1.0
+## Zoomed in, the gun comes up until its Sights node (the rear sight) is in
+## the middle of the view, ADS_EYE_RELIEF metres in front of the camera, so
+## you look through it and over the front sight to where you aim.
+## That is as it'd look unzoomed: the gun stays the same size on screen
 ## however far the view narrows. Recoil kicks it back ADS_KICK as far as at
 ## the hip, so it doesn't come through the camera.
-const ADS_GRIP_Z := -0.17
-const ADS_DROP := 0.05
+const ADS_EYE_RELIEF := 0.15
+## How close to the camera anything is drawn. Aiming down the sights puts
+## the back of the gun only a few centimetres from the eye, so it's nearer
+## than Godot's default of 0.05 m.
+const NEAR := 0.02
 const ADS_KICK := 0.3
 ## In a vehicle the camera follows it from CHASE_DISTANCE away, looking at a
 ## point CHASE_LOOK_HEIGHT above its centre, from CHASE_ELEVATION radians
@@ -65,8 +65,13 @@ const TURRET_TILT := 0.2
 
 ## The field of view in degrees when not zoomed.
 var base_fov := 75.0
+## How far the gun has come up to the sights, from 0 to 1.
+var _ads := 0.0
 ## How far into a sniper's scope we are, from 0 to 1.
 var _scope := 0.0
+## How many degrees the last weapon that zooms takes off the view, all the
+## way in, so zooming out takes ZOOM_SECONDS too.
+var _zoom_span := 1.0
 ## The kick from our last shot, times the weapon's `recoil`, easing to 0.
 var _recoil := 0.0
 ## How shaken the view is from 0 to 1, falling to 0 over SHAKE_SECONDS.
@@ -77,6 +82,7 @@ var _viewmodel: Node3D
 
 func _ready() -> void:
 	fov = base_fov
+	near = NEAR
 	# One wobble per unit, so SHAKE_SPEED sets how fast the view shakes.
 	_shake_noise.frequency = 1.0
 	_viewmodel = Models.gun()
@@ -128,11 +134,21 @@ func aim_chase(v: Dictionary, yaw: float, pitch: float) -> void:
 ## and shows `weapon` in hand (P.WEAPON_NONE for none).
 func update(delta: float, weapon: int, zoomed: bool) -> void:
 	_jolt(delta)
-	var zoom_fov := SCOPE_FOV if weapon == P.WEAPON_SNIPER else ZOOM_FOV
-	fov = move_toward(fov, zoom_fov if zoomed else base_fov, (base_fov - zoom_fov) / ZOOM_SECONDS * delta)
-	_scope = clampf(inverse_lerp(ZOOM_FOV, SCOPE_FOV, fov), 0.0, 1.0) if weapon == P.WEAPON_SNIPER else 0.0
+	var looks: Dictionary = Models.WEAPON_LOOKS.get(weapon, {})
+	var sights_fov: float = minf(looks.get("zoom_fov", base_fov), base_fov)
+	var end_fov: float = minf(looks.get("scope_fov", sights_fov), sights_fov)
+	if end_fov < base_fov:
+		_zoom_span = base_fov - end_fov
+	fov = move_toward(fov, end_fov if zoomed else base_fov, _zoom_span / ZOOM_SECONDS * delta)
+	_ads = clampf(inverse_lerp(base_fov, sights_fov, fov), 0.0, 1.0) if sights_fov < base_fov else 0.0
+	_scope = clampf(inverse_lerp(sights_fov, end_fov, fov), 0.0, 1.0) if end_fov < sights_fov else 0.0
 	Models.show_gun(_viewmodel, weapon if _scope < 0.5 else P.WEAPON_NONE)
 	_aim_gun()
+
+
+## How far the gun has come up to the sights, from 0 (at the hip) to 1.
+func aiming() -> float:
+	return _ads
 
 
 ## How far into a sniper's scope the view is, from 0 (not at all) to 1.
@@ -180,14 +196,13 @@ func _jolt(delta: float) -> void:
 	rotate_object_local(Vector3.BACK, deg_to_rad(amount.z * _shake_noise.get_noise_2d(t, 20.0)))
 
 
-## Places your gun between the hip and the middle of the view, by how far
-## the camera has zoomed, with the recoil on top.
+## Places your gun between the hip and its sights, by how far it has come up, with the recoil on top.
 func _aim_gun() -> void:
 	var weapon: int = _viewmodel.get_meta("weapon")
 	if weapon == P.WEAPON_NONE:
 		return
-	var zoom := clampf(inverse_lerp(base_fov, ZOOM_FOV, fov), 0.0, 1.0) if base_fov > ZOOM_FOV else 0.0
-	var sights := Vector3(0.0, -Models.sights(weapon).y * VIEWMODEL_SCALE - ADS_DROP, ADS_GRIP_Z)
+	var zoom := _ads
+	var sights := -Models.sights(weapon) * VIEWMODEL_SCALE + Vector3.FORWARD * ADS_EYE_RELIEF
 	var grip := VIEWMODEL_GRIP.lerp(sights, zoom) + Vector3.BACK * _recoil * RECOIL_KICK * lerpf(1.0, ADS_KICK, zoom)
 	var hip := Transform3D(Basis(Vector3.RIGHT, _recoil * RECOIL_RISE).scaled_local(Vector3.ONE * VIEWMODEL_SCALE), grip)
 	# Squeezing camera space across but not in depth undoes the zoom on

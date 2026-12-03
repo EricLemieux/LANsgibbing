@@ -6,12 +6,15 @@ extends RefCounted
 const P := preload("res://net/protocol.gd")
 ## How each weapon looks apart from its model: its tracer's colour, speed
 ## (m/s) and length (m), and how hard it kicks, from 0 to 1 (see camera_rig.gd's
-## RECOIL_KICK). Rockets draw themselves instead of a tracer.
+## RECOIL_KICK). Rockets draw themselves instead of a tracer. Aiming down the
+## sights narrows the view to `zoom_fov` degrees; a weapon with a `scope_fov`
+## then goes on into its scope, down to that (see camera_rig.gd).
 const WEAPON_LOOKS := {
-	P.WEAPON_PISTOL: {"tracer": Color(1.0, 0.85, 0.4), "tracer_speed": 180.0, "tracer_length": 1.5, "recoil": 0.6},
-	P.WEAPON_RIFLE: {"tracer": Color(1.0, 0.6, 0.25), "tracer_speed": 220.0, "tracer_length": 2.0, "recoil": 0.4},
-	P.WEAPON_SNIPER: {"tracer": Color(0.55, 0.9, 1.0), "tracer_speed": 350.0, "tracer_length": 4.0, "recoil": 1.0},
-	P.WEAPON_ROCKET: {"recoil": 0.9},
+	P.WEAPON_PISTOL: {"tracer": Color(1.0, 0.85, 0.4), "tracer_speed": 180.0, "tracer_length": 1.5, "recoil": 0.6, "zoom_fov": 55.0},
+	P.WEAPON_RIFLE: {"tracer": Color(1.0, 0.6, 0.25), "tracer_speed": 220.0, "tracer_length": 2.0, "recoil": 0.4, "zoom_fov": 40.0},
+	P.WEAPON_SNIPER: {"tracer": Color(0.55, 0.9, 1.0), "tracer_speed": 350.0, "tracer_length": 4.0, "recoil": 1.0,
+		"zoom_fov": 40.0, "scope_fov": 10.0},
+	P.WEAPON_ROCKET: {"recoil": 0.9, "zoom_fov": 50.0},
 }
 ## Each weapon's model is models/NAME.glb (NAME from P.WEAPONS), exported from
 ## models_src/NAME.blend by `just export-models`. It has the grip at its

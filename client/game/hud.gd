@@ -18,18 +18,31 @@ const HIGHLIGHT := UiTheme.YELLOW
 const LOW_HEALTH := 30
 ## Looking through a sniper's scope, the screen goes black outside a circle
 ## whose radius is SCOPE_RADIUS of the screen's height, and darkens over
-## SCOPE_RIM of the height inside its edge.
+## SCOPE_RIM of the height inside its edge. Its reticle is thin black lines
+## across the whole circle, thickening into posts SCOPE_POST of the radius
+## out from the middle, with a dot in the middle.
 const SCOPE_RADIUS := 0.46
 const SCOPE_RIM := 0.05
+const SCOPE_POST := 0.45
 const SCOPE_SHADER := """
 shader_type canvas_item;
 uniform float radius;
 uniform float rim;
+uniform float post;
 uniform float amount;
 void fragment() {
 	vec2 size = 1.0 / SCREEN_PIXEL_SIZE;
-	float r = length((SCREEN_UV - 0.5) * size) / size.y;
+	// In screen heights from the middle, and one pixel in those units.
+	vec2 p = (SCREEN_UV - 0.5) * size / size.y;
+	float px = 1.0 / size.y;
+	float r = length(p);
 	float dark = max(smoothstep(radius - rim, radius, r) * 0.85, step(radius, r));
+	vec2 a = abs(p);
+	float width = r > radius * post ? 4.0 * px : 0.75 * px;
+	float line = 1.0 - smoothstep(width, width + px, min(a.x, a.y));
+	float dot = 1.0 - smoothstep(2.5 * px, 3.5 * px, r);
+	// The reticle comes in with the second half of the zoom.
+	dark = max(dark, max(line, dot) * step(0.5, amount));
 	COLOR = vec4(0.0, 0.0, 0.0, dark * amount);
 }
 """
@@ -400,6 +413,7 @@ func _build() -> void:
 	_scope.material.shader = shader
 	_scope.material.set_shader_parameter("radius", SCOPE_RADIUS)
 	_scope.material.set_shader_parameter("rim", SCOPE_RIM)
+	_scope.material.set_shader_parameter("post", SCOPE_POST)
 	_scope.hide()
 	_overlay.add_child(_scope)
 	# Under the hurt flash, so a hit still shows around the scope.

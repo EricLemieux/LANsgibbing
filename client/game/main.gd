@@ -271,7 +271,8 @@ func _process(delta: float) -> void:
     _zoom_on = _zoom_on and armed
     var zoomed := armed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and (Input.is_action_pressed("zoom") or _zoom_on)
     _camera.update(delta, mine.weapon() if armed else P.WEAPON_NONE, zoomed)
-    _hud.show_crosshair(riding.is_empty() or gun != null)
+    # Aiming down the sights, the gun's own sights take the crosshair's place.
+    _hud.show_crosshair((riding.is_empty() or gun != null) and _camera.aiming() < 0.5)
     _hud.show_scope(_camera.scope())
     # A plane's guns fire along its nose, which turns toward the crosshair
     # but takes a while to get there.
