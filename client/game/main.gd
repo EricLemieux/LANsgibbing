@@ -273,12 +273,12 @@ func _process(delta: float) -> void:
         _camera.aim_chase(riding, _yaw, _pitch)
     else:
         _camera.chase(riding, _yaw, _pitch)
-    # Sprinting puts the gun away.
-    var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty() and not mine.sprinting
-    _zoom_on = _zoom_on and armed
-    var zoomed := armed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and (Input.is_action_pressed("zoom") or _zoom_on)
+    # Sprinting lowers the gun (the camera rig draws it held low) and stops zooming.
+    var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty()
+    _zoom_on = _zoom_on and armed and not mine.sprinting
+    var zoomed := armed and not mine.sprinting and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and (Input.is_action_pressed("zoom") or _zoom_on)
     _camera.sleeves.albedo_color = _colour_of(Net.player_id)
-    _camera.update(delta, mine.weapon() if armed else P.WEAPON_NONE, zoomed)
+    _camera.update(delta, mine.weapon() if armed else P.WEAPON_NONE, zoomed, armed and mine.sprinting)
     # Aiming down the sights, the gun's own sights take the crosshair's place.
     _hud.show_crosshair((riding.is_empty() or gun != null) and _camera.aiming() < 0.5)
     _hud.show_scope(_camera.scope())
@@ -311,7 +311,7 @@ func _spectate(delta: float) -> void:
         _spectator.fly(delta, move, rise, Input.is_action_pressed("sprint"), _yaw, _pitch)
     _spectator.place(_camera, _interp, _yaw, _pitch)
     _camera.sleeves.albedo_color = _colour_of(_spectator.following)
-    _camera.update(delta, _spectator.weapon(_interp), _spectator.zoomed(_interp))
+    _camera.update(delta, _spectator.weapon(_interp), _spectator.zoomed(_interp), _spectator.sprinting(_interp))
     _hud.show_scope(0.0)
     _draw_others(delta)
     _hud.update(_last_tick)

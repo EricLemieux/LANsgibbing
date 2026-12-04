@@ -103,9 +103,17 @@ func inside() -> int:
 ## we're in holds, as `interp` draws them, like their own view would.
 func weapon(interp) -> int:
 	var s: Dictionary = interp.sample(inside()) if inside() >= 0 else {}
-	if s.is_empty() or s.vehicle >= 0 or not s.alive or s.sprinting:
+	if s.is_empty() or s.vehicle >= 0 or not s.alive:
 		return P.WEAPON_NONE
 	return s.weapon
+
+
+## Whether the player we're watching through the eyes of is sprinting.
+func sprinting(interp) -> bool:
+	if inside() < 0:
+		return false
+	var s: Dictionary = interp.sample(inside())
+	return not s.is_empty() and s.sprinting
 
 
 ## Whether the player we're watching through the eyes of is aiming down

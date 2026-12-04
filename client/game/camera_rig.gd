@@ -60,6 +60,39 @@ const SWAY := Vector2(0.012, 0.006)
 const SWAY_ROLL := 0.03
 const ADS_SWAY := 0.15
 const SWAY_EASE := 8.0
+## Sprinting, the gun drops RUN_LOWER and turns RUN_TILT radians (pitch,
+## yaw, roll) across your chest, and shakes up to RUN_SHAKE metres and
+## RUN_SHAKE_ROLL radians, about RUN_SHAKE_SPEED wobbles a second. The edges
+## of the view blur by up to RUN_BLUR (the blur's radius in pixels at 1080
+## lines tall), leaving the middle RUN_CLEAR of the screen sharp. Both ease
+## in and out at RUN_EASE per second.
+const RUN_LOWER := Vector3(-0.04, -0.06, 0.04)
+const RUN_TILT := Vector3(-0.5, 0.6, 0.3)
+const RUN_SHAKE := 0.008
+const RUN_SHAKE_ROLL := 0.04
+const RUN_SHAKE_SPEED := 14.0
+const RUN_BLUR := 6.0
+const RUN_CLEAR := 0.35
+const RUN_EASE := 8.0
+const BLUR_SHADER := """
+shader_type canvas_item;
+uniform sampler2D screen: hint_screen_texture, filter_linear_mipmap;
+uniform float strength = 0.0;
+uniform float radius = 6.0;
+uniform float clear = 0.35;
+
+void fragment() {
+	vec2 from_middle = (SCREEN_UV - 0.5) * vec2(SCREEN_PIXEL_SIZE.y / SCREEN_PIXEL_SIZE.x, 1.0);
+	float edge = smoothstep(clear * 0.5, 0.75, length(from_middle)) * strength;
+	// Blur toward the middle, as if rushing forward, plus a little mip blur.
+	vec2 offset = (SCREEN_UV - 0.5) * radius * edge * SCREEN_PIXEL_SIZE.y;
+	vec3 sum = vec3(0.0);
+	for (int i = 0; i < 8; i++) {
+		sum += textureLod(screen, SCREEN_UV - offset * float(i), edge * 2.0).rgb;
+	}
+	COLOR = vec4(sum / 8.0, 1.0);
+}
+"""
 ## In a vehicle the camera follows it from CHASE_DISTANCE away, looking at a
 ## point CHASE_LOOK_HEIGHT above its centre, from CHASE_ELEVATION radians
 ## above level when the mouse hasn't tilted it.
@@ -98,6 +131,10 @@ var _arms: Array[Node3D] = []
 var _last_eye := Vector3.ZERO
 var _step := 0.0
 var _sway := 0.0
+## How far into sprinting the gun and blur are, from 0 to 1.
+var _run := 0.0
+var _blur: ShaderMaterial
+var _blur_rect: ColorRect
 
 
 func _ready() -> void:
@@ -112,6 +149,20 @@ func _ready() -> void:
 	for i in 2:
 		_arms.append(Models.arm(sleeves))
 		add_child(_arms[i])
+	# Under the HUD (layer 1), so the crosshair and text stay sharp.
+	var layer := CanvasLayer.new()
+	layer.layer = 0
+	add_child(layer)
+	_blur = ShaderMaterial.new()
+	_blur.shader = Shader.new()
+	_blur.shader.code = BLUR_SHADER
+	_blur.set_shader_parameter("clear", RUN_CLEAR)
+	_blur_rect = ColorRect.new()
+	_blur_rect.material = _blur
+	_blur_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_blur_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_blur_rect.visible = false
+	layer.add_child(_blur_rect)
 
 
 ## Looks out from `eye` along `yaw` and `pitch`.
@@ -154,9 +205,14 @@ func aim_chase(v: Dictionary, yaw: float, pitch: float) -> void:
 
 
 ## Once placed for this frame: tips and shakes the view, zooms in or out,
-## and shows `weapon` in hand (P.WEAPON_NONE for none).
-func update(delta: float, weapon: int, zoomed: bool) -> void:
+## and shows `weapon` in hand (P.WEAPON_NONE for none), held low and
+## shaking with the edges of the view blurred while `running`.
+func update(delta: float, weapon: int, zoomed: bool, running := false) -> void:
 	_walk(delta)
+	_run = move_toward(_run, 1.0 if running else 0.0, RUN_EASE * delta)
+	_blur_rect.visible = _run > 0.0
+	_blur.set_shader_parameter("strength", _run)
+	_blur.set_shader_parameter("radius", RUN_BLUR * get_viewport().get_visible_rect().size.y / 1080.0)
 	_jolt(delta)
 	var looks: Dictionary = Models.WEAPON_LOOKS.get(weapon, {})
 	var sights_fov: float = minf(looks.get("zoom_fov", base_fov), base_fov)
@@ -204,6 +260,7 @@ func muzzle(weapon: int) -> Vector3:
 func reset() -> void:
 	_recoil = 0.0
 	_trauma = 0.0
+	_run = 0.0
 
 
 ## Steps the sway by how far the camera moved across the ground since last
@@ -244,7 +301,12 @@ func _aim_gun() -> void:
 	var grip := VIEWMODEL_GRIP.lerp(sights, zoom) + Vector3.BACK * _recoil * RECOIL_KICK * lerpf(1.0, ADS_KICK, zoom)
 	var sway := _sway * lerpf(1.0, ADS_SWAY, zoom)
 	grip += Vector3(sin(_step) * SWAY.x, -cos(2.0 * _step) * SWAY.y, 0.0) * sway
-	var tilt := Basis(Vector3.BACK, -sin(_step) * SWAY_ROLL * sway) * Basis(Vector3.RIGHT, _recoil * RECOIL_RISE)
+	var t := Time.get_ticks_msec() / 1000.0 * RUN_SHAKE_SPEED
+	var jitter := Vector3(_shake_noise.get_noise_2d(t, 30.0), _shake_noise.get_noise_2d(t, 40.0), 0.0) * RUN_SHAKE
+	grip += (RUN_LOWER + jitter) * _run
+	var run_tilt := RUN_TILT * _run
+	run_tilt.z += _shake_noise.get_noise_2d(t, 50.0) * RUN_SHAKE_ROLL * _run
+	var tilt := Basis(Vector3.BACK, -sin(_step) * SWAY_ROLL * sway) * Basis.from_euler(run_tilt) * Basis(Vector3.RIGHT, _recoil * RECOIL_RISE)
 	var hip := Transform3D(tilt.scaled_local(Vector3.ONE * VIEWMODEL_SCALE), grip)
 	# Squeezing camera space across but not in depth undoes the zoom on
 	# screen without moving the gun out into walls.
