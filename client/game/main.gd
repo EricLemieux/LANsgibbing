@@ -526,6 +526,8 @@ func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, _head
     elif vehicle >= 0 or origin.distance_to(end) < P.WEAPONS[weapon].range - 0.01:
         # Short of full range with nobody hit means it stopped on a wall.
         _effects.spark(end, (end - origin).normalized())
+        if vehicle < 0:
+            _bullet_hole(origin, end)
     # Our own tracer was drawn when we fired, unless a vehicle's gun fired it.
     if shooter == Net.player_id and _prediction.state.vehicle < 0:
         return
@@ -579,12 +581,41 @@ func _on_map_loaded(map, mode: String) -> void:
         _yaw = 0.0
     _vehicle_models.clear()
     _level.build(map, mode)
+    _effects.clear_decals()
 
 
 func _on_spawned(id: int, _pos: Vector3, yaw: float) -> void:
     if id == Net.player_id:
         _yaw = yaw
         _pitch = 0.0
+
+
+## Leaves a bullet hole where a shot from `origin` stopped at `end`, if
+## that's on the map's boxes (not a barrel). The wall's facing comes from
+## two more rays just beside this one; a third on the other side has to
+## land on the same plane, or the shot hit near an edge and it's skipped.
+func _bullet_hole(origin: Vector3, end: Vector3) -> void:
+    if Net.map == null:
+        return
+    var dir := (end - origin).normalized()
+    var dist := origin.distance_to(end)
+    var reach := dist + 0.5
+    if absf(Net.map.raycast(origin, dir, reach) - dist) > 0.02:
+        return
+    var side := dir.cross(Vector3.UP if absf(dir.y) < 0.99 else Vector3.RIGHT).normalized() * 0.01
+    var up := dir.cross(side).normalized() * 0.01
+    var a: Vector3 = origin + side + dir * Net.map.raycast(origin + side, dir, reach)
+    var b: Vector3 = origin + up + dir * Net.map.raycast(origin + up, dir, reach)
+    var normal := (a - end).cross(b - end)
+    if normal.length_squared() < 1e-10:
+        return
+    normal = normal.normalized()
+    if normal.dot(dir) > 0.0:
+        normal = -normal
+    var c: Vector3 = origin - side - up + dir * Net.map.raycast(origin - side - up, dir, reach)
+    if absf((c - end).dot(normal)) > 0.002:
+        return
+    _effects.decal(end, normal)
 
 
 ## Draws our own shot from `weapon` on input `seq` at once, rather than

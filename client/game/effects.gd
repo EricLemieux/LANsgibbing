@@ -1,7 +1,9 @@
 extends Node3D
 ## One-off effects: tracers, explosions, blood, gibs and sparks. Each one
 ## builds its own nodes under this one, which sits at the origin, and frees
-## them when it's over. Nothing here knows about the game's state.
+## them when it's over. Bullet holes are the exception: they stay until
+## MAX_DECALS newer ones replace them or clear_decals(). Nothing here knows
+## about the game's state.
 
 const P := preload("res://net/protocol.gd")
 const BLOOD := Color(0.5, 0.0, 0.02)
@@ -12,6 +14,15 @@ const PUPIL := Color(0.05, 0.05, 0.08)
 ## P.SPLASH_RADIUS.
 const ROCKET_BLAST_SIZE := 0.6
 const VEHICLE_BLAST_SIZE := 1.6
+## Bullet holes are DECAL_SIZE metre squares DECAL_LIFT off the wall (so
+## they don't flicker into it), and only the newest MAX_DECALS stay.
+const DECAL_SIZE := 0.06
+const DECAL_LIFT := 0.003
+const MAX_DECALS := 200
+const DECAL_COLOUR := Color(0.06, 0.05, 0.05)
+
+var _decals: Array[MeshInstance3D] = []
+var _decal_mesh: QuadMesh
 
 
 ## A bright streak `length` long that flies from `from` to `to` at `speed`
@@ -195,6 +206,37 @@ func spark(at: Vector3, along: Vector3) -> void:
 	sparks.color_ramp = ramp
 	# Out of the wall, so they don't start inside it.
 	_play(at - along * 0.03, 0.4, [sparks])
+
+
+## Leaves a bullet hole at `at` on a wall facing `normal`.
+func decal(at: Vector3, normal: Vector3) -> void:
+	if _decal_mesh == null:
+		_decal_mesh = QuadMesh.new()
+		_decal_mesh.size = Vector2.ONE * DECAL_SIZE
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = DECAL_COLOUR
+		mat.roughness = 1.0
+		_decal_mesh.material = mat
+	var hole: MeshInstance3D
+	if _decals.size() >= MAX_DECALS:
+		hole = _decals.pop_front()
+	else:
+		hole = MeshInstance3D.new()
+		hole.mesh = _decal_mesh
+		hole.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(hole)
+	_decals.append(hole)
+	# A quad faces +Z; turn it to face out of the wall, at a random spin.
+	var up := Vector3.UP if absf(normal.y) < 0.99 else Vector3.RIGHT
+	var basis := Basis.looking_at(-normal, up).rotated(normal, randf() * TAU)
+	hole.transform = Transform3D(basis, at + normal * DECAL_LIFT)
+
+
+## Removes every bullet hole, for a new map.
+func clear_decals() -> void:
+	for hole in _decals:
+		hole.queue_free()
+	_decals.clear()
 
 
 ## Gibs for a player killed standing at `pos`: sprays and a mist of blood,
