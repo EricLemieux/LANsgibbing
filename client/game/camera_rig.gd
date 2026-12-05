@@ -33,6 +33,11 @@ const SHAKE_DAMAGE := 40.0
 const SHAKE_DEGREES := Vector3(3.0, 3.0, 5.0)
 const SHAKE_SECONDS := 0.5
 const SHAKE_SPEED := 18.0
+## An explosion of size 1 (Effects.explode) shakes the view within
+## BLAST_SHAKE_RANGE metres, by up to BLAST_SHAKE right on top of it, less
+## further off. Smaller blasts reach and shake less.
+const BLAST_SHAKE_RANGE := 25.0
+const BLAST_SHAKE := 1.0
 ## Your own gun: where its grip sits relative to the camera, and its size.
 const VIEWMODEL_GRIP := Vector3(0.14, -0.16, -0.28)
 const VIEWMODEL_SCALE := 1.0
@@ -249,6 +254,14 @@ func kick(weapon: int) -> void:
 ## Shakes the view for a hit of `damage`.
 func shake(damage: int) -> void:
 	_trauma = minf(_trauma + damage / SHAKE_DAMAGE, 1.0)
+
+
+## Shakes the view for an explosion of `size` at `at`.
+func blast(at: Vector3, size: float) -> void:
+	var reach := BLAST_SHAKE_RANGE * sqrt(size)
+	var near := 1.0 - global_position.distance_to(at) / reach
+	if near > 0.0:
+		_trauma = minf(_trauma + BLAST_SHAKE * minf(size, 1.0) * near * near * 1.5, 1.0)
 
 
 ## The end of the gun's barrel, as if it held `weapon`, relative to the

@@ -38,6 +38,8 @@ const DEFAULTS := {
 	## Vertical, in degrees, when not zoomed.
 	"display/fov": 75.0,
 	"display/show_stats": true,
+	## Times the usual blood and gibs; 0 is none.
+	"display/gore": 1.0,
 	## Times main.gd's MOUSE_SENSITIVITY.
 	"mouse/sensitivity": 1.0,
 	"mouse/invert_y": false,

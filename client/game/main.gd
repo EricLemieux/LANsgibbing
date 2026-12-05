@@ -125,6 +125,7 @@ func _ready() -> void:
     _build_ui()
     _apply_settings()
     _settings.changed.connect(_apply_settings)
+    _effects.exploded.connect(_camera.blast)
     Net.welcomed.connect(_on_welcomed)
     Net.player_joined.connect(_on_player_joined)
     Net.player_colour.connect(_on_player_colour)
@@ -184,6 +185,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _apply_settings(key := "") -> void:
     _settings.apply_display(get_window(), key)
     _camera.base_fov = _settings.get_value("display/fov")
+    _effects.gore = _settings.get_value("display/gore")
     _sun.shadow_enabled = _settings.get_value("display/shadows") > 0
     if not _settings.get_value("display/show_stats"):
         _hud.set_stats("")

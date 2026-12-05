@@ -309,6 +309,9 @@ func _graphics_tab() -> Control:
 	]), "Smooths every edge on screen after drawing, softening the picture a little.")
 	_row(grid, "TAA", _check("display/taa"), "Smooths edges over several frames. Blurs a little in motion.")
 	_row(grid, "Shadows", _choice("display/shadows", [["Off", 0], ["Low", 1], ["Medium", 2], ["High", 3]]))
+	_row(grid, "Gore", _slider("display/gore", 0.0, 2.0, 0.1,
+		func(v: float) -> String: return "Off" if v <= 0.0 else "%d%%" % roundi(v * 100)),
+		"How much blood and how many gibs fly from hits and kills.")
 	return grid
 
 

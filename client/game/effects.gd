@@ -21,6 +21,11 @@ const DECAL_LIFT := 0.003
 const MAX_DECALS := 200
 const DECAL_COLOUR := Color(0.06, 0.05, 0.05)
 
+## Emitted by explode(), so the camera can shake for blasts nearby.
+signal exploded(at: Vector3, size: float)
+
+## How much blood and gibs to throw, times the usual: 0 is none.
+var gore := 1.0
 var _decals: Array[MeshInstance3D] = []
 var _decal_mesh: QuadMesh
 
@@ -36,7 +41,7 @@ func tracer(from: Vector3, to: Vector3, color: Color, speed: float, length: floa
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.albedo_color = color
 	var box := BoxMesh.new()
-	box.size = Vector3(0.03, 0.03, 1.0)
+	box.size = Vector3(0.045, 0.045, 1.0)
 	box.material = mat
 	var streak := MeshInstance3D.new()
 	streak.mesh = box
@@ -67,8 +72,8 @@ func explode(at: Vector3, size := 1.0) -> void:
 	add_child(node)
 
 	var puff := SphereMesh.new()
-	puff.radius = 0.4
-	puff.height = 0.8
+	puff.radius = 0.6
+	puff.height = 1.2
 	puff.radial_segments = 8
 	puff.rings = 4
 	var puff_mat := StandardMaterial3D.new()
@@ -78,20 +83,20 @@ func explode(at: Vector3, size := 1.0) -> void:
 	puff.material = puff_mat
 	var fire := CPUParticles3D.new()
 	fire.mesh = puff
-	fire.amount = int(64 * size)
+	fire.amount = int(80 * size)
 	fire.lifetime = 1.2
 	fire.one_shot = true
 	fire.explosiveness = 1.0
 	fire.direction = Vector3.UP
 	fire.spread = 180.0
-	fire.initial_velocity_min = 3.0 * size
-	fire.initial_velocity_max = 9.0 * size
+	fire.initial_velocity_min = 4.0 * size
+	fire.initial_velocity_max = 12.0 * size
 	fire.damping_min = 4.0
 	fire.damping_max = 6.0
 	# Hot gas rises.
 	fire.gravity = Vector3(0, 2.0, 0)
-	fire.scale_amount_min = 0.6 * maxf(size, 1.0)
-	fire.scale_amount_max = 1.8 * maxf(size, 1.0)
+	fire.scale_amount_min = 0.8 * maxf(size, 1.0)
+	fire.scale_amount_max = 2.4 * maxf(size, 1.0)
 	var ramp := Gradient.new()
 	ramp.set_color(0, Color(1.0, 0.95, 0.6))
 	ramp.set_color(1, Color(0.12, 0.12, 0.12, 0.0))
@@ -101,13 +106,13 @@ func explode(at: Vector3, size := 1.0) -> void:
 	node.add_child(fire)
 
 	var bit := BoxMesh.new()
-	bit.size = Vector3.ONE * 0.18
+	bit.size = Vector3.ONE * 0.22
 	var bit_mat := StandardMaterial3D.new()
 	bit_mat.albedo_color = Color(0.15, 0.15, 0.15)
 	bit.material = bit_mat
 	var debris := CPUParticles3D.new()
 	debris.mesh = bit
-	debris.amount = int(20 * size)
+	debris.amount = int(28 * size)
 	debris.lifetime = 1.6
 	debris.one_shot = true
 	debris.explosiveness = 1.0
@@ -137,6 +142,7 @@ func explode(at: Vector3, size := 1.0) -> void:
 		smoke.emitting = true
 		seconds = smoke.lifetime * 2.0
 	get_tree().create_timer(seconds).timeout.connect(node.queue_free)
+	exploded.emit(at, size)
 
 
 ## Dark smoke that keeps rising from a big explosion for a few seconds,
@@ -183,9 +189,11 @@ func _smoke_column(size: float) -> CPUParticles3D:
 ## Blood from a hit at `at`, most of it carried on `along` the shot and a
 ## little splashing back toward the shooter.
 func bleed(at: Vector3, along: Vector3) -> void:
+	if gore <= 0.0:
+		return
 	_play(at, 1.0, [
-		_chunks(BLOOD, 14, 0.06, along, 30.0, Vector2(1.5, 4.5), 0.5),
-		_chunks(BLOOD, 6, 0.05, -along, 45.0, Vector2(1.0, 2.5), 0.4),
+		_chunks(BLOOD, _gory(14), 0.06, along, 30.0, Vector2(1.5, 4.5), 0.5),
+		_chunks(BLOOD, _gory(6), 0.05, -along, 45.0, Vector2(1.0, 2.5), 0.4),
 	])
 
 
@@ -243,6 +251,8 @@ func clear_decals() -> void:
 ## chunks thrown up from their whole body, some in their colour, and their
 ## eyes out of their head.
 func gib(pos: Vector3, colour: Color) -> void:
+	if gore <= 0.0:
+		return
 	var spray := _chunks(BLOOD, 96, 0.07, Vector3.UP, 180.0, Vector2(2.0, 6.0), 0.9)
 	var gush := _chunks(BLOOD, 30, 0.11, Vector3.UP, 50.0, Vector2(4.0, 9.0), 1.1)
 	var meat := _chunks(GIB, 12, 0.16, Vector3.UP, 60.0, Vector2(3.0, 7.0), 1.0)
@@ -252,7 +262,15 @@ func gib(pos: Vector3, colour: Color) -> void:
 		p.emission_box_extents = Vector3(P.BODY_HALF_WIDTH, P.BODY_HEIGHT / 2, P.BODY_HALF_DEPTH)
 	var eyes := _eyes()
 	eyes.position.y = P.PLAYER_HEIGHT - P.HEAD_RADIUS - P.BODY_HEIGHT / 2
-	_play(pos + Vector3.UP * P.BODY_HEIGHT / 2, 2.0, [spray, gush, _blood_mist(), meat, cloth, eyes])
+	var mist := _blood_mist()
+	for p in [spray, gush, mist, meat]:
+		p.amount = _gory(p.amount)
+	_play(pos + Vector3.UP * P.BODY_HEIGHT / 2, 2.0, [spray, gush, mist, meat, cloth, eyes])
+
+
+## `amount` particles scaled by `gore`, at least one.
+func _gory(amount: int) -> int:
+	return maxi(roundi(amount * gore), 1)
 
 
 ## A red cloud that bursts out of a gibbed body and hangs for a moment.
