@@ -169,14 +169,13 @@ func _animate_countdown(ticks_left: int) -> void:
 			label.text = str(shown)
 	# 0 as the number appears, 1 as it's replaced.
 	var t := 1.0 - (ticks_left - (shown - 1) * P.TICK_RATE) / float(P.TICK_RATE)
-	var eased := ease(t, 0.4)
 	var size := _countdown.size
 	for i in _countdown_labels.size():
 		var label := _countdown_labels[i]
 		label.size = size
 		label.pivot_offset = size / 2
-		label.scale = Vector2.ONE * lerpf(0.35, 1.0, eased)
-		var spread := 4.0 + 60.0 * eased
+		label.scale = Vector2.ONE * lerpf(0.35, 1.8, t)
+		var spread := 4.0 + 90.0 * t
 		label.position = _countdown_dirs[i] * spread if i < 2 else Vector2.ZERO
 		# The black number fades in at the start; the colours fade out as they spread.
 		var colour := label.get_theme_color("font_color")
