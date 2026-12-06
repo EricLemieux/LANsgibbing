@@ -2277,6 +2277,78 @@ albedo_color = Color(0.38, 0.37, 0.36, 1)
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_lw0b3"]
 albedo_color = Color(0.08, 0.08, 0.09, 1)
 
+[sub_resource type="PrismMesh" id="PrismMesh_baseramp"]
+left_to_right = 0.0
+size = Vector3(10, 4.5, 6)
+
+[sub_resource type="PrismMesh" id="PrismMesh_caveramp"]
+left_to_right = 0.0
+size = Vector3(13, 4.5, 3)
+
+[sub_resource type="PrismMesh" id="PrismMesh_ridgeramp"]
+left_to_right = 0.0
+size = Vector3(10, 4.5, 5)
+
+[sub_resource type="PrismMesh" id="PrismMesh_stairsup"]
+left_to_right = 0.0
+size = Vector3(11, 4.4, 3)
+
+[sub_resource type="PrismMesh" id="PrismMesh_stairsroof"]
+left_to_right = 0.0
+size = Vector3(11, 4, 3)
+
+[sub_resource type="PrismMesh" id="PrismMesh_rooframp"]
+left_to_right = 0.0
+size = Vector3(10, 3.3, 2.5)
+
+[sub_resource type="PrismMesh" id="PrismMesh_loftramp"]
+left_to_right = 0.0
+size = Vector3(3.4, 2.1, 2.5)
+
+[sub_resource type="PrismMesh" id="PrismMesh_baseramp_e"]
+left_to_right = 0.0
+size = Vector3(10, 4.5, 6)
+
+[sub_resource type="PrismMesh" id="PrismMesh_caveramp_e"]
+left_to_right = 0.0
+size = Vector3(13, 4.5, 3)
+
+[sub_resource type="PrismMesh" id="PrismMesh_ridgeramp_e"]
+left_to_right = 0.0
+size = Vector3(10, 4.5, 5)
+
+[sub_resource type="PrismMesh" id="PrismMesh_stairsup_e"]
+left_to_right = 0.0
+size = Vector3(11, 4.4, 3)
+
+[sub_resource type="PrismMesh" id="PrismMesh_stairsroof_e"]
+left_to_right = 0.0
+size = Vector3(11, 4, 3)
+
+[sub_resource type="PrismMesh" id="PrismMesh_rooframp_e"]
+left_to_right = 0.0
+size = Vector3(10, 3.3, 2.5)
+
+[sub_resource type="PrismMesh" id="PrismMesh_loftramp_e"]
+left_to_right = 0.0
+size = Vector3(3.4, 2.1, 2.5)
+
+[sub_resource type="PrismMesh" id="PrismMesh_northfordwest"]
+left_to_right = 0.0
+size = Vector3(6, 2.35, 10)
+
+[sub_resource type="PrismMesh" id="PrismMesh_northfordeast"]
+left_to_right = 0.0
+size = Vector3(6, 2.35, 10)
+
+[sub_resource type="PrismMesh" id="PrismMesh_southfordwest"]
+left_to_right = 0.0
+size = Vector3(6, 2.35, 10)
+
+[sub_resource type="PrismMesh" id="PrismMesh_southfordeast"]
+left_to_right = 0.0
+size = Vector3(6, 2.35, 10)
+
 [node name="Vale" type="Node3D" unique_id=2127234995]
 metadata/palette = PackedColorArray(0.34, 0.52, 0.22, 1, 0.27, 0.43, 0.19, 1, 0.37, 0.5, 0.24, 1, 0.3, 0.47, 0.2, 1, 0.16, 0.16, 0.18, 1, 0.62, 0.6, 0.56, 1, 0.92, 0.9, 0.8, 1, 0.5, 0.4, 0.27, 1, 0.42, 0.35, 0.24, 1, 0.4, 0.27, 0.16, 1, 0.48, 0.47, 0.45, 1, 0.36, 0.35, 0.34, 1, 0.25, 0.42, 0.7, 1, 0.45, 0.45, 0.46, 1, 0.55, 0.42, 0.24, 1, 0.52, 0.35, 0.2, 1, 0.55, 0.22, 0.16, 1, 0.8, 0.7, 0.38, 1, 0.47, 0.45, 0.42, 1, 0.42, 0.4, 0.38, 1, 0.38, 0.37, 0.36, 1, 0.36, 0.25, 0.15, 1, 0.13, 0.3, 0.16, 1, 0.24, 0.44, 0.18, 1, 0.3, 0.5, 0.2, 1, 0.36, 0.52, 0.18, 1, 0.15, 0.34, 0.18, 1, 0.11, 0.27, 0.15, 1, 0.27, 0.45, 0.17, 1, 0.22, 0.4, 0.16, 1, 0.72, 0.26, 0.22, 1, 0.2, 0.42, 0.62, 1, 0.85, 0.92, 0.95, 1, 0.08, 0.08, 0.09, 1)
 
@@ -2574,10 +2646,10 @@ transform = Transform3D(0.985351, 0.170541, 0, -0.170541, 0.985351, 0, 0, 0, 1, 
 size = Vector3(26.38655, 0.5, 6)
 material = SubResource("StandardMaterial3D_9be2u")
 
-[node name="BaseRamp" type="CSGBox3D" parent="West/Terrain" unique_id=1091257032]
-transform = Transform3D(0.911922, 0.410365, 0, -0.410365, 0.911922, 0, 0, 0, 1, -51.205182, 4.294039, 17)
-size = Vector3(10.965856, 1, 6)
-material = SubResource("StandardMaterial3D_66mr2")
+[node name="BaseRamp" type="MeshInstance3D" parent="West/Terrain" unique_id=1091257032]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -51, 4.75, 17)
+mesh = SubResource("PrismMesh_baseramp")
+material_override = SubResource("StandardMaterial3D_66mr2")
 
 [node name="Ridge" type="Node3D" parent="West" unique_id=1145221749]
 
@@ -2626,15 +2698,15 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -34, 6.25, -66)
 size = Vector3(4, 1.5, 4)
 material = SubResource("StandardMaterial3D_932by")
 
-[node name="CaveRamp" type="CSGBox3D" parent="West/Ridge" unique_id=2115450157]
-transform = Transform3D(0.944986, 0.327111, 0, -0.327111, 0.944986, 0, 0, 0, 1, -37.663555, 4.277507, -73.5)
-size = Vector3(13.756816, 1, 3)
-material = SubResource("StandardMaterial3D_7s6eh")
+[node name="CaveRamp" type="MeshInstance3D" parent="West/Ridge" unique_id=2115450157]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -37.5, 4.75, -73.5)
+mesh = SubResource("PrismMesh_caveramp")
+material_override = SubResource("StandardMaterial3D_7s6eh")
 
-[node name="RidgeRamp" type="CSGBox3D" parent="West/Ridge" unique_id=85014979]
-transform = Transform3D(1, 0, 0, 0, 0.911922, -0.410365, 0, 0.410365, 0.911922, -19.5, 4.294039, -59.205182)
-size = Vector3(5, 1, 10.965856)
-material = SubResource("StandardMaterial3D_ogfqr")
+[node name="RidgeRamp" type="MeshInstance3D" parent="West/Ridge" unique_id=85014979]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -19.5, 4.75, -59)
+mesh = SubResource("PrismMesh_ridgeramp")
+material_override = SubResource("StandardMaterial3D_ogfqr")
 
 [node name="Base" type="Node3D" parent="West" unique_id=1945402620]
 
@@ -2718,10 +2790,10 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -82.5, 11.2, 1.5)
 size = Vector3(7, 0.4, 20)
 material = SubResource("StandardMaterial3D_dfy6s")
 
-[node name="StairsUp" type="CSGBox3D" parent="West/Base" unique_id=338299411]
-transform = Transform3D(0.928477, 0.371391, 0, -0.371391, 0.928477, 0, 0, 0, 1, -80.592848, 8.967881, -10)
-size = Vector3(11.847363, 0.5, 3)
-material = SubResource("StandardMaterial3D_psc3l")
+[node name="StairsUp" type="MeshInstance3D" parent="West/Base" unique_id=338299411]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -80.5, 9.2, -10)
+mesh = SubResource("PrismMesh_stairsup")
+material_override = SubResource("StandardMaterial3D_psc3l")
 
 [node name="RailFloor" type="CSGBox3D" parent="West/Base" unique_id=2065420853]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -82.5, 11.9, -8.4)
@@ -2868,10 +2940,10 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -89.5, 15.2, 11.75)
 size = Vector3(7, 0.4, 0.5)
 material = SubResource("StandardMaterial3D_vauvz")
 
-[node name="StairsRoof" type="CSGBox3D" parent="West/Base" unique_id=139537805]
-transform = Transform3D(0.939793, -0.341743, 0, 0.341743, 0.939793, 0, 0, 0, 1, -91.414564, 13.165052, 10)
-size = Vector3(11.7047, 0.5, 3)
-material = SubResource("StandardMaterial3D_masqx")
+[node name="StairsRoof" type="MeshInstance3D" parent="West/Base" unique_id=139537805]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, -91.5, 13.4, 10)
+mesh = SubResource("PrismMesh_stairsroof")
+material_override = SubResource("StandardMaterial3D_masqx")
 
 [node name="RailRoof" type="CSGBox3D" parent="West/Base" unique_id=1622759757]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -89.5, 15.9, 8.4)
@@ -3037,10 +3109,10 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -24.85, 6.1, -22.15)
 size = Vector3(0.3, 0.6, 8.3)
 material = SubResource("StandardMaterial3D_v0xzm")
 
-[node name="RoofRamp" type="CSGBox3D" parent="West/Bunker" unique_id=2082755756]
-transform = Transform3D(0.949629, 0.313377, 0, -0.313377, 0.949629, 0, 0, 0, 1, -29.094013, 3.865111, -27.55)
-size = Vector3(10.530432, 0.6, 2.5)
-material = SubResource("StandardMaterial3D_s6en5")
+[node name="RoofRamp" type="MeshInstance3D" parent="West/Bunker" unique_id=2082755756]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -29, 4.15, -27.55)
+mesh = SubResource("PrismMesh_rooframp")
+material_override = SubResource("StandardMaterial3D_s6en5")
 
 [node name="Table" type="CSGBox3D" parent="West/Bunker" unique_id=475544817]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -32.25, 2.95, -24.6)
@@ -3134,10 +3206,10 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -22, 4.45, 63.375)
 size = Vector3(11.5, 0.3, 4.75)
 material = SubResource("StandardMaterial3D_3yq15")
 
-[node name="LoftRamp" type="CSGBox3D" parent="West/Barn" unique_id=1304068530]
-transform = Transform3D(1, 0, 0, 0, 0.850798, 0.525493, 0, -0.525493, 0.850798, -26.5, 3.37984, 59.405099)
-size = Vector3(2.5, 0.4, 3.996248)
-material = SubResource("StandardMaterial3D_5latj")
+[node name="LoftRamp" type="MeshInstance3D" parent="West/Barn" unique_id=1304068530]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -26.5, 3.55, 59.3)
+mesh = SubResource("PrismMesh_loftramp")
+material_override = SubResource("StandardMaterial3D_5latj")
 
 [node name="Hay" type="CSGBox3D" parent="West/Barn" unique_id=1683268619]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19, 3, 59.1)
@@ -4646,10 +4718,10 @@ transform = Transform3D(0.985351, 0.170541, 0, -0.170541, 0.985351, 0, 0, 0, 1, 
 size = Vector3(26.38655, 0.5, 6)
 material = SubResource("StandardMaterial3D_g7oj0")
 
-[node name="BaseRamp" type="CSGBox3D" parent="East/Terrain" unique_id=204122055]
-transform = Transform3D(0.911922, 0.410365, 0, -0.410365, 0.911922, 0, 0, 0, 1, -51.205182, 4.294039, 17)
-size = Vector3(10.965856, 1, 6)
-material = SubResource("StandardMaterial3D_wimr7")
+[node name="BaseRamp" type="MeshInstance3D" parent="East/Terrain" unique_id=204122055]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -51, 4.75, 17)
+mesh = SubResource("PrismMesh_baseramp_e")
+material_override = SubResource("StandardMaterial3D_wimr7")
 
 [node name="Ridge" type="Node3D" parent="East" unique_id=1586489226]
 
@@ -4698,15 +4770,15 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -34, 6.25, -66)
 size = Vector3(4, 1.5, 4)
 material = SubResource("StandardMaterial3D_1abdq")
 
-[node name="CaveRamp" type="CSGBox3D" parent="East/Ridge" unique_id=1331423022]
-transform = Transform3D(0.944986, 0.327111, 0, -0.327111, 0.944986, 0, 0, 0, 1, -37.663555, 4.277507, -73.5)
-size = Vector3(13.756816, 1, 3)
-material = SubResource("StandardMaterial3D_5t8t8")
+[node name="CaveRamp" type="MeshInstance3D" parent="East/Ridge" unique_id=1331423022]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -37.5, 4.75, -73.5)
+mesh = SubResource("PrismMesh_caveramp_e")
+material_override = SubResource("StandardMaterial3D_5t8t8")
 
-[node name="RidgeRamp" type="CSGBox3D" parent="East/Ridge" unique_id=996965960]
-transform = Transform3D(1, 0, 0, 0, 0.911922, -0.410365, 0, 0.410365, 0.911922, -19.5, 4.294039, -59.205182)
-size = Vector3(5, 1, 10.965856)
-material = SubResource("StandardMaterial3D_1771y")
+[node name="RidgeRamp" type="MeshInstance3D" parent="East/Ridge" unique_id=996965960]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -19.5, 4.75, -59)
+mesh = SubResource("PrismMesh_ridgeramp_e")
+material_override = SubResource("StandardMaterial3D_1771y")
 
 [node name="Base" type="Node3D" parent="East" unique_id=768180792]
 
@@ -4790,10 +4862,10 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -82.5, 11.2, 1.5)
 size = Vector3(7, 0.4, 20)
 material = SubResource("StandardMaterial3D_aujpw")
 
-[node name="StairsUp" type="CSGBox3D" parent="East/Base" unique_id=749243249]
-transform = Transform3D(0.928477, 0.371391, 0, -0.371391, 0.928477, 0, 0, 0, 1, -80.592848, 8.967881, -10)
-size = Vector3(11.847363, 0.5, 3)
-material = SubResource("StandardMaterial3D_kcrge")
+[node name="StairsUp" type="MeshInstance3D" parent="East/Base" unique_id=749243249]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -80.5, 9.2, -10)
+mesh = SubResource("PrismMesh_stairsup_e")
+material_override = SubResource("StandardMaterial3D_kcrge")
 
 [node name="RailFloor" type="CSGBox3D" parent="East/Base" unique_id=472549299]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -82.5, 11.9, -8.4)
@@ -4940,10 +5012,10 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -89.5, 15.2, 11.75)
 size = Vector3(7, 0.4, 0.5)
 material = SubResource("StandardMaterial3D_k1mtj")
 
-[node name="StairsRoof" type="CSGBox3D" parent="East/Base" unique_id=1224420572]
-transform = Transform3D(0.939793, -0.341743, 0, 0.341743, 0.939793, 0, 0, 0, 1, -91.414564, 13.165052, 10)
-size = Vector3(11.7047, 0.5, 3)
-material = SubResource("StandardMaterial3D_c9tlo")
+[node name="StairsRoof" type="MeshInstance3D" parent="East/Base" unique_id=1224420572]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, -91.5, 13.4, 10)
+mesh = SubResource("PrismMesh_stairsroof_e")
+material_override = SubResource("StandardMaterial3D_c9tlo")
 
 [node name="RailRoof" type="CSGBox3D" parent="East/Base" unique_id=2009346186]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -89.5, 15.9, 8.4)
@@ -5109,10 +5181,10 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -24.85, 6.1, -22.15)
 size = Vector3(0.3, 0.6, 8.3)
 material = SubResource("StandardMaterial3D_mnxac")
 
-[node name="RoofRamp" type="CSGBox3D" parent="East/Bunker" unique_id=1420829054]
-transform = Transform3D(0.949629, 0.313377, 0, -0.313377, 0.949629, 0, 0, 0, 1, -29.094013, 3.865111, -27.55)
-size = Vector3(10.530432, 0.6, 2.5)
-material = SubResource("StandardMaterial3D_61jse")
+[node name="RoofRamp" type="MeshInstance3D" parent="East/Bunker" unique_id=1420829054]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -29, 4.15, -27.55)
+mesh = SubResource("PrismMesh_rooframp_e")
+material_override = SubResource("StandardMaterial3D_61jse")
 
 [node name="Table" type="CSGBox3D" parent="East/Bunker" unique_id=942086940]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -32.25, 2.95, -24.6)
@@ -5206,10 +5278,10 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -22, 4.45, 63.375)
 size = Vector3(11.5, 0.3, 4.75)
 material = SubResource("StandardMaterial3D_an3th")
 
-[node name="LoftRamp" type="CSGBox3D" parent="East/Barn" unique_id=1970326748]
-transform = Transform3D(1, 0, 0, 0, 0.850798, 0.525493, 0, -0.525493, 0.850798, -26.5, 3.37984, 59.405099)
-size = Vector3(2.5, 0.4, 3.996248)
-material = SubResource("StandardMaterial3D_i1fmh")
+[node name="LoftRamp" type="MeshInstance3D" parent="East/Barn" unique_id=1970326748]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -26.5, 3.55, 59.3)
+mesh = SubResource("PrismMesh_loftramp_e")
+material_override = SubResource("StandardMaterial3D_i1fmh")
 
 [node name="Hay" type="CSGBox3D" parent="East/Barn" unique_id=1773027943]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19, 3, 59.1)
@@ -6430,25 +6502,25 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.075, 0)
 size = Vector3(16, 0.15, 154)
 material = SubResource("StandardMaterial3D_z7shq")
 
-[node name="NorthFordWest" type="CSGBox3D" parent="River" unique_id=1293098498]
-transform = Transform3D(0.931128, 0.364692, 0, -0.364692, 0.931128, 0, 0, 0, 1, -5.182346, 0.859436, -44)
-size = Vector3(6.443795, 1, 10)
-material = SubResource("StandardMaterial3D_ac8tw")
+[node name="NorthFordWest" type="MeshInstance3D" parent="River" unique_id=1293098498]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5, 1.325, -44)
+mesh = SubResource("PrismMesh_northfordwest")
+material_override = SubResource("StandardMaterial3D_ac8tw")
 
-[node name="NorthFordEast" type="CSGBox3D" parent="River" unique_id=207026310]
-transform = Transform3D(0.931128, -0.364692, 0, 0.364692, 0.931128, 0, 0, 0, 1, 5.182346, 0.859436, -44)
-size = Vector3(6.443795, 1, 10)
-material = SubResource("StandardMaterial3D_xqpe9")
+[node name="NorthFordEast" type="MeshInstance3D" parent="River" unique_id=207026310]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 5, 1.325, -44)
+mesh = SubResource("PrismMesh_northfordeast")
+material_override = SubResource("StandardMaterial3D_xqpe9")
 
-[node name="SouthFordWest" type="CSGBox3D" parent="River" unique_id=2077249408]
-transform = Transform3D(0.931128, 0.364692, 0, -0.364692, 0.931128, 0, 0, 0, 1, -5.182346, 0.859436, 44)
-size = Vector3(6.443795, 1, 10)
-material = SubResource("StandardMaterial3D_0htkl")
+[node name="SouthFordWest" type="MeshInstance3D" parent="River" unique_id=2077249408]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5, 1.325, 44)
+mesh = SubResource("PrismMesh_southfordwest")
+material_override = SubResource("StandardMaterial3D_0htkl")
 
-[node name="SouthFordEast" type="CSGBox3D" parent="River" unique_id=843037575]
-transform = Transform3D(0.931128, -0.364692, 0, 0.364692, 0.931128, 0, 0, 0, 1, 5.182346, 0.859436, 44)
-size = Vector3(6.443795, 1, 10)
-material = SubResource("StandardMaterial3D_hzzvz")
+[node name="SouthFordEast" type="MeshInstance3D" parent="River" unique_id=843037575]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 5, 1.325, 44)
+mesh = SubResource("PrismMesh_southfordeast")
+material_override = SubResource("StandardMaterial3D_hzzvz")
 
 [node name="Bridge" type="Node3D" parent="." unique_id=1073336615]
 
