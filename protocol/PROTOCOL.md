@@ -187,6 +187,8 @@ box MIN_X MIN_Y MIN_Z MAX_X MAX_Y MAX_Z [YAW PITCH ROLL] [colour RRGGBB]
                                     solid, up to 2048
 hull X Y Z X Y Z ... | I I I ... | I I I ... [colour RRGGBB]
                                     convex solid, up to 512
+decor box ... | decor hull ...      decoration: a box or hull that is
+                                    drawn but not solid
 spawn X Y Z YAW [TEAM]              up to 64; at least one. TEAM is a
                                     team from the table in Rounds, or
                                     leave it out for any team
@@ -227,6 +229,13 @@ cross product is shorter than `1e-6` and their dot product positive; they
 should be one face), or an edge doesn't appear exactly once in each direction
 (the faces don't close). `colour` works as it does for boxes.
 
+`decor` in front of a `box` or `hull` statement makes it decoration. The
+server checks it like any other box or hull, and it counts toward their
+limits, but then drops it: nothing collides with decoration, so players,
+shots, rockets, vehicles and AI bots' navigation go through it, and the
+spawn and spawner checks below ignore it. Clients draw it like a solid but
+leave it out of collision too, so prediction stays exact.
+
 The server rejects maps over 256 KiB, boxes with min not below max, spawns,
 weapon spawners or health packs outside the bounds or where a player
 standing there would overlap a box, barrels outside the bounds or below the
@@ -241,7 +250,9 @@ the editor's Map tab): `CSGBox3D` nodes, or
 `MeshInstance3D` nodes with a `BoxMesh`, become boxes, and `SpawnPoint` nodes
 (`client/tools/spawn_point.gd`) and other `Marker3D` nodes named `Spawn*`
 become spawns that face along their Y rotation, for the team picked in a
-`SpawnPoint`'s inspector or any team.
+`SpawnPoint`'s inspector or any team. A box or hull is written as `decor`
+when it or a node above it has `decor` metadata set to true (the Map tab's
+Decoration checkbox), and the bounds come from the other boxes and hulls.
 `WeaponSpawner` nodes (`client/tools/weapon_spawner.gd`) become weapon
 spawners, for the weapon picked in their inspector or a random one, and
 `VehicleSpawner` nodes (`client/tools/vehicle_spawner.gd`) become vehicle

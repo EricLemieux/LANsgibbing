@@ -4,7 +4,8 @@ extends VBoxContainer
 ## palette on the left adds blocks, ramps, spawns, health packs, barrels and
 ## weapon and vehicle spawners where the view is looking. The view (map_view.gd) selects,
 ## moves, turns and resizes them. The panel on the right edits the numbers a
-## map file keeps (a spawn's team among them), and blocks' colours, picked freely or from the map's
+## map file keeps (a spawn's team among them), whether blocks are decoration
+## (drawn, but nothing collides with them), and blocks' colours, picked freely or from the map's
 ## palette (kept on the scene root, see PALETTE). Changing a palette colour
 ## changes the blocks that have it too. Saving a map scene writes maps/NAME.map with
 ## tools/map_export.gd. For anything else, the 3D tab edits the same scene
@@ -45,6 +46,9 @@ const PILLAR_SIDES := 8
 ## PackedColorArray of colours to give blocks, so a map keeps to a few. Only
 ## the editor uses it; the map file has each block's own colour.
 const PALETTE := "palette"
+## What the Decoration checkbox applies to: blocks, hulls, and groups and
+## blueprint copies, for every block inside.
+const DECOR_KINDS := [MapExport.Kind.BOX, MapExport.Kind.HULL, MapExport.Kind.NONE]
 const HINT := "Click selects, Shift+click adds. Drag a node to slide it. Middle drag orbits, Shift pans. Hold right and press WASD to fly. F frames."
 
 var undo: EditorUndoRedoManager
@@ -436,7 +440,10 @@ func _rebuild_props() -> void:
 	var node: Node3D = nodes.back()
 	_props_node = node
 	var kind := MapExport.kind_of(node)
-	var title := "%s: %s" % [_kind_name(node, kind), node.name]
+	var kind_name := _kind_name(node, kind)
+	if kind in [MapExport.Kind.BOX, MapExport.Kind.HULL] and MapExport.is_decor(node):
+		kind_name += " (decoration)"
+	var title := "%s: %s" % [kind_name, node.name]
 	if nodes.size() > 1:
 		title += " (and %d more)" % (nodes.size() - 1)
 	_props.add_child(_heading(title))
@@ -474,6 +481,8 @@ func _rebuild_props() -> void:
 		_choice_row("Vehicle", choices, node, "kind")
 	if kind == MapExport.Kind.BOX or kind == MapExport.Kind.HULL:
 		_colour_rows()
+	if kind in DECOR_KINDS:
+		_decor_row(node)
 	if not node.scene_file_path.is_empty():
 		_blueprint_rows(node)
 	if (kind == MapExport.Kind.BOX or kind == MapExport.Kind.HULL) and MapView.size_of(node) == Vector3.ZERO:
@@ -596,6 +605,41 @@ func _unlink(node: Node3D) -> void:
 	undo.add_undo_method(node, "set_scene_file_path", node.scene_file_path)
 	undo.commit_action()
 	_rebuild_props()
+
+
+## Whether the selection is decoration, which the game draws but nothing
+## collides with. Greyed out, and ticked, when a group above it is.
+func _decor_row(node: Node3D) -> void:
+	var check := CheckBox.new()
+	check.text = "Decoration"
+	check.toggled.connect(_set_decor)
+	_props.add_child(check)
+	_updaters.append(func() -> void:
+		var inherited: bool = not node.get_meta(MapExport.DECOR, false) and MapExport.is_decor(node)
+		check.set_pressed_no_signal(MapExport.is_decor(node))
+		check.disabled = inherited
+		check.tooltip_text = "A group above this is decoration." if inherited else \
+			"Drawn in the game, but players, bullets, rockets and vehicles go through it, and it doesn't widen the play area. On a group or blueprint copy, it covers every block inside.")
+
+
+## Makes the selected blocks, hulls, groups and blueprint copies decoration,
+## or solid again.
+func _set_decor(on: bool) -> void:
+	var nodes := _selected().filter(func(n: Node3D) -> bool: return MapExport.kind_of(n) in DECOR_KINDS)
+	if nodes.is_empty():
+		return
+	var what: String = nodes[0].name if nodes.size() == 1 else "%d nodes" % nodes.size()
+	undo.create_action(("Make %s decoration" if on else "Make %s solid") % what)
+	for node in nodes:
+		if on:
+			undo.add_do_method(node, "set_meta", MapExport.DECOR, true)
+		else:
+			undo.add_do_method(node, "remove_meta", MapExport.DECOR)
+		if node.has_meta(MapExport.DECOR):
+			undo.add_undo_method(node, "set_meta", MapExport.DECOR, node.get_meta(MapExport.DECOR))
+		else:
+			undo.add_undo_method(node, "remove_meta", MapExport.DECOR)
+	undo.commit_action()
 
 
 ## The selected blocks' colour: a picker, buttons to save the picked colour
@@ -822,11 +866,14 @@ func _kind_name(node: Node, kind: int) -> String:
 func _summary() -> String:
 	var counts := {}
 	var copies := 0
+	var decor := 0
 	var stack: Array[Node] = [_root]
 	while not stack.is_empty():
 		var node: Node = stack.pop_back()
 		var kind := MapExport.kind_of(node)
 		counts[kind] = counts.get(kind, 0) + 1
+		if kind in [MapExport.Kind.BOX, MapExport.Kind.HULL] and MapExport.is_decor(node):
+			decor += 1
 		if node != _root and not node.scene_file_path.is_empty():
 			copies += 1
 		stack.append_array(node.get_children())
@@ -834,12 +881,14 @@ func _summary() -> String:
 		counts.get(MapExport.Kind.BOX, 0), counts.get(MapExport.Kind.HULL, 0), counts.get(MapExport.Kind.SPAWN, 0),
 		counts.get(MapExport.Kind.WEAPON, 0), counts.get(MapExport.Kind.VEHICLE, 0),
 		counts.get(MapExport.Kind.HEALTH, 0), counts.get(MapExport.Kind.BARREL, 0)]
+	if decor > 0:
+		text += " %d of the blocks and hulls are decoration." % decor
 	if copies > 0:
 		text += " %d blueprint copies." % copies
 	if _is_blueprint(_root):
 		return text + "\n\nThis is a blueprint. Saving it changes every copy of it and re-exports the maps that use it."
-	if counts.get(MapExport.Kind.BOX, 0) + counts.get(MapExport.Kind.HULL, 0) == 0 or counts.get(MapExport.Kind.SPAWN, 0) == 0:
-		text += "\n\nA map needs at least one block and one spawn."
+	if counts.get(MapExport.Kind.BOX, 0) + counts.get(MapExport.Kind.HULL, 0) == decor or counts.get(MapExport.Kind.SPAWN, 0) == 0:
+		text += "\n\nA map needs at least one block that isn't decoration, and one spawn."
 	return text + "\n\nAdd something from the left, or click a block in the view."
 
 

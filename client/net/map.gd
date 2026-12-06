@@ -93,6 +93,10 @@ var vehicles: Array[Dictionary] = []
 var health_packs := PackedVector3Array()
 ## Where each barrel stands, in map order: the middle of its bottom.
 var barrels := PackedVector3Array()
+## The `decor box` and `decor hull` statements, parsed as a map of their own
+## (same name and bounds) so they're drawn but never collide; null if there
+## are none.
+var decor = null
 ## Empty if the text parsed.
 var error := ""
 
@@ -106,6 +110,11 @@ static func parse(text: String):
 	# Hulls go after every rotated box in the shape arrays, so they're built
 	# once all the lines are read: [line number, vertices, faces].
 	var hulls := []
+	# The decor map's text: its statements, the magic, name and bounds, each
+	# on its own line so errors give the right line number.
+	var decor_lines := PackedStringArray()
+	decor_lines.resize(lines.size())
+	var has_decor := false
 	for i in lines.size():
 		var line := lines[i].get_slice("#", 0).strip_edges()
 		if line.is_empty():
@@ -115,8 +124,18 @@ static func parse(text: String):
 				m.error = "line %d: expected \"%s\"" % [i + 1, MAGIC]
 				return m
 			saw_magic = true
+			decor_lines[i] = line
 			continue
 		var words := line.split(" ", false)
+		if words[0] == "name" or words[0] == "bounds":
+			decor_lines[i] = line
+		elif words[0] == "decor":
+			if words.size() < 2 or (words[1] != "box" and words[1] != "hull"):
+				m.error = "line %d: decor takes a box or hull" % (i + 1)
+				return m
+			decor_lines[i] = " ".join(words.slice(1))
+			has_decor = true
+			continue
 		# `weapon X Y Z NAME` and `vehicle X Y Z YAW KIND`: the names aren't
 		# numbers.
 		var weapon_name := ""
@@ -229,6 +248,9 @@ static func parse(text: String):
 				m.error = "line %d: hull %s" % [hull[0], why]
 				return m
 		m._build_grid()
+		if has_decor:
+			m.decor = parse("\n".join(decor_lines))
+			m.error = m.decor.error
 	return m
 
 

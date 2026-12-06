@@ -19,6 +19,11 @@ extends RefCounted
 ##   in one plane become one face, and it must stay within the hull limits in
 ##   net/map.gd (32 faces, 64 vertices), so a cylinder wants 30 sides or
 ##   fewer and one ring.
+## - A box or hull is decoration if it, or any node above it, has DECOR
+##   metadata set to true (the Map tab's Decoration checkbox). Clients draw
+##   decoration, but nothing collides with it: players, bullets, rockets and
+##   vehicles go through. It leaves out the play area. Spawns and other
+##   markers under a decoration group still export as usual.
 ## - Every SpawnPoint node (tools/spawn_point.gd; Add Node > SpawnPoint), and
 ##   every other Marker3D whose name starts with "Spawn", is a spawn point.
 ##   Its Y rotation is the direction players face when they spawn there. A
@@ -36,7 +41,7 @@ extends RefCounted
 ##   barrel standing on its origin.
 ## - A scene instanced in the map (a Map tab blueprint, from
 ##   maps_src/blueprints/) counts as the nodes in it, where the instance is.
-## - The play area is the X/Z extent of all boxes. The floor is y = 0.
+## - The play area is the X/Z extent of all solid boxes and hulls. The floor is y = 0.
 ## - The map name is the output file's name without the extension.
 
 const P := preload("res://net/protocol.gd")
@@ -54,6 +59,9 @@ const WELD := 0.001
 const MapScript := preload("res://net/map.gd")## Rotations are written in radians to this step: 10 micrometres of error
 ## at 1 m from a box's centre.
 const ANGLE_DECIMALS := 0.00001
+## The metadata entry that makes a node, and every box and hull under it,
+## decoration.
+const DECOR := "decor"
 
 ## What a node in a map scene becomes in the map file.
 enum Kind { NONE, BOX, SPAWN, WEAPON, VEHICLE, HEALTH, BARREL, HULL }
@@ -75,6 +83,18 @@ static func kind_of(node: Node) -> Kind:
 	if node.get_script() == SpawnPointScript or (node is Marker3D and node.get_script() == null and node.name.begins_with("Spawn")):
 		return Kind.SPAWN
 	return Kind.NONE
+
+
+## True if `node` is decoration: it or a node above it has DECOR metadata.
+## Stops at the scene root, so the editor's own nodes above it don't count.
+static func is_decor(node: Node) -> bool:
+	while node != null:
+		if node.get_meta(DECOR, false):
+			return true
+		if node.owner == null:
+			return false
+		node = node.get_parent()
+	return false
 
 
 ## The box's size before its transform, or zero if the node isn't a box.
@@ -109,8 +129,8 @@ static func box_colour(node: Node) -> Color:
 ## path. `source`, the scene's path, goes in a comment at the top. Returns
 ## {"ok": bool, "message": String}: what it wrote, or why it didn't.
 static func write(root: Node, out: String, source: String) -> Dictionary:
-	var boxes: Array[Dictionary] = []  # {aabb: AABB in the scene, size, centre, angles: (yaw, pitch, roll), colour}
-	var hulls: Array[Dictionary] = []  # {aabb, verts: PackedVector3Array, faces: Array[PackedInt32Array], colour}
+	var boxes: Array[Dictionary] = []  # {aabb: AABB in the scene, size, centre, angles: (yaw, pitch, roll), colour, decor}
+	var hulls: Array[Dictionary] = []  # {aabb, verts: PackedVector3Array, faces: Array[PackedInt32Array], colour, decor}
 	var spawns: Array[Dictionary] = []  # {transform: Transform3D, team: String}, team "" for any
 	var weapons: Array[Dictionary] = []  # {pos: Vector3, name: String}, name "" for random
 	var vehicles: Array[Dictionary] = []  # {transform: Transform3D, name: String}
@@ -118,17 +138,19 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 	var barrels: Array[Vector3] = []
 	var errors: Array[String] = []
 	_collect(root, boxes, hulls, spawns, weapons, vehicles, health_packs, barrels, errors)
-	if boxes.is_empty() and hulls.is_empty():
-		errors.append("no boxes")
+	var solids := (boxes + hulls).filter(func(b: Dictionary) -> bool: return not b.decor)
+	if solids.is_empty():
+		errors.append("no boxes that aren't decoration")
 	if spawns.is_empty():
 		errors.append("no Spawn markers")
 	if not errors.is_empty():
 		return {"ok": false, "message": "\n".join(errors)}
 
-	var extent: AABB = boxes[0].aabb if not boxes.is_empty() else hulls[0].aabb
+	var extent: AABB = solids[0].aabb
 	var rotated := 0
 	var coloured := 0
-	for b in boxes + hulls:
+	var decor := 0
+	for b in solids:
 		extent = extent.merge(b.aabb)
 	var lines: Array[String] = [
 		"lansgibbing-map 1",
@@ -136,6 +158,8 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 		"name %s" % out.get_file().get_basename(),
 		"bounds %s" % _nums([extent.position.x, extent.position.z, extent.end.x, extent.end.z]),
 	]
+	# Decoration goes after the solids, in the same order.
+	var decor_lines: Array[String] = []
 	for b in boxes:
 		var lo: Vector3 = b.centre - b.size / 2
 		var hi: Vector3 = b.centre + b.size / 2
@@ -147,7 +171,11 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 		if b.colour.a > 0:
 			line += " colour " + b.colour.to_html(false)
 			coloured += 1
-		lines.append(line)
+		if b.decor:
+			decor_lines.append("decor " + line)
+			decor += 1
+		else:
+			lines.append(line)
 	for h in hulls:
 		var parts: Array[String] = []
 		for v in h.verts:
@@ -161,7 +189,12 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 		if h.colour.a > 0:
 			line += " colour " + h.colour.to_html(false)
 			coloured += 1
-		lines.append(line)
+		if h.decor:
+			decor_lines.append("decor " + line)
+			decor += 1
+		else:
+			lines.append(line)
+	lines.append_array(decor_lines)
 	for s in spawns:
 		var t: Transform3D = s.transform
 		var line := "spawn %s" % _nums([t.origin.x, t.origin.y, t.origin.z, t.basis.get_euler().y])
@@ -182,8 +215,8 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 		return {"ok": false, "message": "can't write %s: %s" % [out, error_string(FileAccess.get_open_error())]}
 	f.store_string("\n".join(lines) + "\n")
 	f.close()
-	return {"ok": true, "message": "wrote %s: %d boxes (%d rotated), %d hulls, %d coloured, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels" % [
-		out, boxes.size(), rotated, hulls.size(), coloured, spawns.size(), weapons.size(), vehicles.size(), health_packs.size(), barrels.size()]}
+	return {"ok": true, "message": "wrote %s: %d boxes (%d rotated), %d hulls, %d coloured, %d decoration, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels" % [
+		out, boxes.size(), rotated, hulls.size(), coloured, decor, spawns.size(), weapons.size(), vehicles.size(), health_packs.size(), barrels.size()]}
 
 
 static func _collect(node: Node, boxes: Array[Dictionary], hulls: Array[Dictionary], spawns: Array[Dictionary], weapons: Array[Dictionary], vehicles: Array[Dictionary], health_packs: Array[Vector3], barrels: Array[Vector3], errors: Array[String]) -> void:
@@ -194,6 +227,7 @@ static func _collect(node: Node, boxes: Array[Dictionary], hulls: Array[Dictiona
 				errors.append("%s: %s" % [node.name, h.error])
 			else:
 				h["colour"] = box_colour(node)
+				h["decor"] = is_decor(node)
 				hulls.append(h)
 		Kind.BOX:
 			var size := box_size(node)
@@ -211,10 +245,10 @@ static func _collect(node: Node, boxes: Array[Dictionary], hulls: Array[Dictiona
 			if turn.determinant() < 0:
 				turn.x = -turn.x
 			if _quarter_turns(turn):
-				boxes.append({"aabb": aabb, "size": aabb.size, "centre": aabb.get_center(), "angles": Vector3.ZERO, "colour": box_colour(node)})
+				boxes.append({"aabb": aabb, "size": aabb.size, "centre": aabb.get_center(), "angles": Vector3.ZERO, "colour": box_colour(node), "decor": is_decor(node)})
 			else:
 				var e := turn.get_euler()
-				boxes.append({"aabb": aabb, "size": size * scale, "centre": t.origin, "angles": Vector3(e.y, e.x, e.z), "colour": box_colour(node)})
+				boxes.append({"aabb": aabb, "size": size * scale, "centre": t.origin, "angles": Vector3(e.y, e.x, e.z), "colour": box_colour(node), "decor": is_decor(node)})
 		Kind.WEAPON:
 			if node.weapon != P.WEAPON_NONE and not P.WEAPONS.has(node.weapon):
 				errors.append("%s: no weapon with ID %d" % [node.name, node.weapon])

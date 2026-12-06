@@ -26,6 +26,7 @@ Read the "Maps" section of `protocol/PROTOCOL.md` for the format and its limits,
 | `HealthPack`, `Barrel` (`tools/health_pack.gd`, `tools/barrel.gd`) | health pack, barrel, standing on their origin |
 | an instanced scene (a blueprint) | whatever is inside it |
 | plain `Node3D` | nothing; use them to group (`Walls`, `Cover`, `Spawns`, ...) |
+| any of the above with `decor` metadata `true` (`metadata/decor = true` in a `.tscn`), or under a node with it | boxes and hulls in it become decoration: drawn, but nothing collides with them and they don't widen the play area |
 
 A block's colour is a `StandardMaterial3D` with `albedo_color`, one per block, never shared. The play area is the X/Z extent of all boxes and the floor is y = 0, so a map needs a floor only where it wants something other than y = 0.
 

@@ -230,9 +230,19 @@ impl Map {
         let mut vehicles = Vec::new();
         let mut health_packs = Vec::new();
         let mut barrels = Vec::new();
+        // Decoration is checked like any box or hull and counts toward their
+        // limits, then dropped: only clients draw it, and nothing collides with it.
+        let (mut decor_boxes, mut decor_hulls) = (0, 0);
         for (n, line) in lines.filter(|(_, l)| !l.is_empty()) {
             let mut words = line.split_whitespace();
-            let keyword = words.next().unwrap();
+            let mut keyword = words.next().unwrap();
+            let decor = keyword == "decor";
+            if decor {
+                keyword = words.next().unwrap_or("");
+                if keyword != "box" && keyword != "hull" {
+                    return Err(err(n, "decor takes a box or hull".into()));
+                }
+            }
             let rest: Vec<&str> = words.collect();
             let nums = |words: &[&str]| -> Result<Vec<f32>, MapError> {
                 words
@@ -273,8 +283,12 @@ impl Map {
                     if (0..3).any(|a| b.min[a] >= b.max[a]) {
                         return Err(err(n, "box min must be below max on every axis".into()));
                     }
-                    if boxes.len() + obbs.len() == MAX_BOXES {
+                    if boxes.len() + obbs.len() + decor_boxes == MAX_BOXES {
                         return Err(err(n, format!("more than {MAX_BOXES} boxes")));
+                    }
+                    if decor {
+                        decor_boxes += 1;
+                        continue;
                     }
                     match v[6..] {
                         [yaw, pitch, roll] if [yaw, pitch, roll] != [0.0; 3] => obbs.push(Obb::new(&b, yaw, pitch, roll)),
@@ -290,10 +304,15 @@ impl Map {
                     let verts = coords.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
                     let index = |w: &&str| w.parse::<usize>().map_err(|_| err(n, format!("bad index {w:?}")));
                     let faces = groups.map(|g| g.iter().map(index).collect()).collect::<Result<_, _>>()?;
-                    if hulls.len() == MAX_HULLS {
+                    if hulls.len() + decor_hulls == MAX_HULLS {
                         return Err(err(n, format!("more than {MAX_HULLS} hulls")));
                     }
-                    hulls.push(Hull::new(verts, faces).map_err(|m| err(n, format!("hull {m}")))?);
+                    let hull = Hull::new(verts, faces).map_err(|m| err(n, format!("hull {m}")))?;
+                    if decor {
+                        decor_hulls += 1;
+                    } else {
+                        hulls.push(hull);
+                    }
                 }
                 "spawn" => {
                     let (coords, team) = match rest[..] {
@@ -1356,6 +1375,8 @@ barrel 3 0 -4
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1 1 colour 36c\nspawn 5 0 5 0\n", "RRGGBB"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1 1 colour #3366cc\nspawn 5 0 5 0\n", "bad number \"colour\""),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 4 0 4 6 1 6\nspawn 5 0 5 0\n", "overlaps a box"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\ndecor spawn 5 0 5 0\n", "decor takes a box or hull"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\ndecor box 2 0 0 1 1 1\nspawn 5 0 5 0\n", "below max"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 20 0 5 0\n", "outside"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 nan 0\n", "bad number"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0 green\n", "unknown team \"green\""),
@@ -1557,6 +1578,26 @@ spawn 0 0 10 0
         // Straight sides and a flat top, so stepping up can't get past it.
         assert!(m.hulls[1].shape.upright);
         assert_eq!(m.hulls[1].faces.len(), 10);
+    }
+
+    #[test]
+    fn decor_does_not_collide() {
+        let tet = "4 0 6  6 0 6  4 0 4  4 2 6";
+        let faces = "0 2 1 | 0 1 3 | 0 3 2 | 1 2 3";
+        // Both over the spawn, which would be rejected if they were solid.
+        let source = format!(
+            "lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1 1\n\
+             decor box 4 0 4 6 3 6 0.3 0 0 colour 3366cc\ndecor hull {tet} | {faces}\nspawn 5 0 5 0\n"
+        );
+        let m = Map::parse(&source).unwrap();
+        assert_eq!((m.boxes.len(), m.obbs.len(), m.hulls.len()), (1, 0, 0));
+        assert_eq!(m.raycast([5.0, 1.0, 0.0], [0.0, 0.0, 1.0], 10.0), 10.0);
+        // Decoration counts toward the limits all the same.
+        let many = "decor box 0 0 0 1 1 1\n".repeat(MAX_BOXES);
+        let source = format!("lansgibbing-map 1\nname x\nbounds 0 0 10 10\n{many}spawn 5 0 5 0\n");
+        assert!(Map::parse(&source).is_ok());
+        let source = format!("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1 1\n{many}spawn 5 0 5 0\n");
+        assert!(Map::parse(&source).unwrap_err().message.contains("more than"));
     }
 
     #[test]

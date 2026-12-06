@@ -1,6 +1,6 @@
 extends Node3D
-## The map as drawn: floor, boxes, hulls, weapon spawner pads with the weapon each
-## holds turning above it, health packs and barrels. build() replaces it all
+## The map as drawn: floor, boxes and hulls (decoration too), weapon spawner
+## pads with the weapon each holds turning above it, health packs and barrels. build() replaces it all
 ## for a new map. main.gd puts vehicle models here too, so they go with the map.
 
 const P := preload("res://net/protocol.gd")
@@ -54,22 +54,9 @@ func build(map, mode: String) -> void:
 	# its vertices.
 	var box_mats := [Models.box_material(false), Models.box_material(true)]
 	var chunks := {}
-	for i in map.box_min.size():
-		var half: Vector3 = (map.box_max[i] - map.box_min[i]) / 2
-		var centre: Vector3 = map.box_min[i] + half
-		_add_box(_chunk(chunks, map.box_colour[i], centre), centre, half, Basis.IDENTITY, map.box_colour[i])
-	for i in map.obb_centre.size():
-		var axes: PackedVector3Array = map.obb_axes.slice(3 * i, 3 * i + 3)
-		_add_box(_chunk(chunks, map.obb_colour[i], map.obb_centre[i]), map.obb_centre[i], map.obb_half[i],
-			Basis(axes[0], axes[1], axes[2]), map.obb_colour[i])
-	for i in map.hull_colour.size():
-		var first: int = map.hull_vert_first[i]
-		var last: int = map.hull_vert_first[i + 1]
-		var centre := Vector3.ZERO
-		for k in range(first, last):
-			centre += map.hull_verts[k]
-		centre /= last - first
-		_add_hull(_chunk(chunks, map.hull_colour[i], centre), map, i, map.hull_colour[i])
+	_add_solids(chunks, map)
+	if map.decor != null:
+		_add_solids(chunks, map.decor)
 	for key in chunks:
 		var chunk := MeshInstance3D.new()
 		chunk.mesh = chunks[key].commit()
@@ -122,9 +109,30 @@ func build(map, mode: String) -> void:
 		node.visible = false
 		add_child(node)
 		_barrel_nodes.append(node)
-	print("map %s (%s): %d boxes, %d of them rotated, %d hulls, %d weapon spawners, %d health packs, %d barrels, %d vehicles" % [
-		map.name, mode, map.box_min.size() + map.obb_centre.size(), map.obb_centre.size(), map.hull_colour.size(),
+	var decor: int = 0 if map.decor == null else map.decor.box_min.size() + map.decor.obb_centre.size() + map.decor.hull_colour.size()
+	print("map %s (%s): %d boxes, %d of them rotated, %d hulls, %d decorations, %d weapon spawners, %d health packs, %d barrels, %d vehicles" % [
+		map.name, mode, map.box_min.size() + map.obb_centre.size(), map.obb_centre.size(), map.hull_colour.size(), decor,
 		map.weapons.size(), map.health_packs.size(), map.barrels.size(), map.vehicles.size()])
+
+
+## Adds every box and hull in `m` (a parsed net/map.gd) to `chunks`.
+static func _add_solids(chunks: Dictionary, m) -> void:
+	for i in m.box_min.size():
+		var half: Vector3 = (m.box_max[i] - m.box_min[i]) / 2
+		var centre: Vector3 = m.box_min[i] + half
+		_add_box(_chunk(chunks, m.box_colour[i], centre), centre, half, Basis.IDENTITY, m.box_colour[i])
+	for i in m.obb_centre.size():
+		var axes: PackedVector3Array = m.obb_axes.slice(3 * i, 3 * i + 3)
+		_add_box(_chunk(chunks, m.obb_colour[i], m.obb_centre[i]), m.obb_centre[i], m.obb_half[i],
+			Basis(axes[0], axes[1], axes[2]), m.obb_colour[i])
+	for i in m.hull_colour.size():
+		var first: int = m.hull_vert_first[i]
+		var last: int = m.hull_vert_first[i + 1]
+		var centre := Vector3.ZERO
+		for k in range(first, last):
+			centre += m.hull_verts[k]
+		centre /= last - first
+		_add_hull(_chunk(chunks, m.hull_colour[i], centre), m, i, m.hull_colour[i])
 
 
 ## The SurfaceTool that takes a box of `colour` centred at `centre`: its
