@@ -1,0 +1,82 @@
+[gd_scene format=3 uid="uid://bj8g5f77ugxt6"]
+
+[ext_resource type="Script" uid="uid://dleysx7hissa3" path="res://tools/vehicle_spawner.gd" id="1_lnwsx"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_is0j8"]
+albedo_color = Color(0.16, 0.16, 0.18, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_yojfl"]
+albedo_color = Color(0.92, 0.9, 0.8, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ooa5l"]
+albedo_color = Color(0.92, 0.9, 0.8, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_saj08"]
+albedo_color = Color(0.92, 0.9, 0.8, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ui6d3"]
+albedo_color = Color(0.92, 0.9, 0.8, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_9zzzz"]
+albedo_color = Color(0.92, 0.9, 0.8, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_4zdme"]
+albedo_color = Color(0.92, 0.9, 0.8, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_n2khv"]
+albedo_color = Color(0.92, 0.9, 0.8, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_dgaj8"]
+albedo_color = Color(0.92, 0.9, 0.8, 1)
+
+[node name="Runway" type="Node3D" unique_id=2110796966]
+
+[node name="Plateau6" type="CSGBox3D" parent="." unique_id=1098284323]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+size = Vector3(12, 7, 160)
+material = SubResource("StandardMaterial3D_is0j8")
+
+[node name="RunwayDash" type="CSGBox3D" parent="." unique_id=145044034]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 7.01, -62.5)
+size = Vector3(0.6, 0.02, 7)
+material = SubResource("StandardMaterial3D_yojfl")
+
+[node name="RunwayDash2" type="CSGBox3D" parent="." unique_id=829721167]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 7.01, -46.5)
+size = Vector3(0.6, 0.02, 7)
+material = SubResource("StandardMaterial3D_ooa5l")
+
+[node name="RunwayDash3" type="CSGBox3D" parent="." unique_id=382551960]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 7.01, -30.5)
+size = Vector3(0.6, 0.02, 7)
+material = SubResource("StandardMaterial3D_saj08")
+
+[node name="RunwayDash4" type="CSGBox3D" parent="." unique_id=1431248673]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 7.01, -14.5)
+size = Vector3(0.6, 0.02, 7)
+material = SubResource("StandardMaterial3D_ui6d3")
+
+[node name="RunwayDash5" type="CSGBox3D" parent="." unique_id=459032180]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 7.01, 1.5)
+size = Vector3(0.6, 0.02, 7)
+material = SubResource("StandardMaterial3D_9zzzz")
+
+[node name="RunwayDash6" type="CSGBox3D" parent="." unique_id=1488997546]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 7.01, 17.5)
+size = Vector3(0.6, 0.02, 7)
+material = SubResource("StandardMaterial3D_4zdme")
+
+[node name="RunwayDash7" type="CSGBox3D" parent="." unique_id=995723265]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 7.01, 33.5)
+size = Vector3(0.6, 0.02, 7)
+material = SubResource("StandardMaterial3D_n2khv")
+
+[node name="RunwayDash8" type="CSGBox3D" parent="." unique_id=1488933977]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 7.01, 49.5)
+size = Vector3(0.6, 0.02, 7)
+material = SubResource("StandardMaterial3D_dgaj8")
+
+[node name="Plane" type="Marker3D" parent="." unique_id=1782541404]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 7, 62)
+script = ExtResource("1_lnwsx")
+kind = 3

@@ -46,6 +46,9 @@ albedo_color = Color(0.30859375, 0.25245786, 0.19407654, 1)
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_l40ly"]
 albedo_color = Color(0.13595581, 0.163383, 0.38671875, 1)
 
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_geq7h"]
+albedo_color = Color(0.2578125, 0.15759814, 0.053375244, 1)
+
 [node name="Shipment" type="Node3D" unique_id=1376375468]
 metadata/palette = PackedColorArray(0.13595581, 0.163383, 0.38671875, 1, 0.17020369, 0.3359375, 0.15615845, 1, 0.30859375, 0.25245786, 0.19407654, 1, 0.671875, 0.671875, 0.671875, 1)
 
@@ -160,6 +163,11 @@ material = SubResource("StandardMaterial3D_rua5m")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 0.5, 13)
 size = Vector3(8, 2.5, 4)
 material = SubResource("StandardMaterial3D_l40ly")
+
+[node name="Block11" type="CSGBox3D" parent="Blocks" unique_id=1620727958]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.4999981, 0)
+size = Vector3(32, 1, 31)
+material = SubResource("StandardMaterial3D_geq7h")
 
 [node name="Vehicles" type="Node3D" parent="." unique_id=14684557]
 
