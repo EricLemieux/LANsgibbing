@@ -207,6 +207,17 @@ func frame(all := false) -> void:
 	var nodes: Array = [] if all else _selected()
 	if nodes.is_empty():
 		nodes = [_root] if _has_root() else []
+	var box := bounds(nodes)
+	if box != AABB():
+		# Far enough back that a ball around the box fits the view's height.
+		_focus = box.get_center()
+		_distance = clampf(box.size.length() / 2 / tan(deg_to_rad(_camera.fov) / 2) * 1.1, 3.0, 1000.0)
+	_update_camera()
+
+
+## The box round the solid parts of `nodes` and every map node under them,
+## or AABB() if they have none.
+func bounds(nodes: Array) -> AABB:
 	var box := AABB()
 	var any := false
 	for node in nodes:
@@ -214,11 +225,7 @@ func frame(all := false) -> void:
 			var b: AABB = s[0] * s[1]
 			box = b if not any else box.merge(b)
 			any = true
-	if any:
-		# Far enough back that a ball around the box fits the view's height.
-		_focus = box.get_center()
-		_distance = clampf(box.size.length() / 2 / tan(deg_to_rad(_camera.fov) / 2) * 1.1, 3.0, 1000.0)
-	_update_camera()
+	return box
 
 
 ## The size the Map tab resizes a node by: a CSGBox3D block's, a wedge's
@@ -652,7 +659,7 @@ func _shapes_under(node: Node) -> Array:
 
 
 ## The node under the mouse and where the ray meets it: {node, point}, or
-## empty. Spawns, weapons, health packs and barrels are drawn through walls,
+## empty. A node inside a blueprint copy picks the copy, which moves as one. Spawns, weapons, health packs and barrels are drawn through walls,
 ## so they win over blocks and vehicles; otherwise the nearest wins, and a
 ## selected node wins a tie, so a duplicate on top of its original can be
 ## dragged off it.
@@ -675,7 +682,21 @@ func _pick(m: Vector2) -> Dictionary:
 				best = {"node": item.node, "point": o + d * t}
 				best_t = t
 				best_marker = marker
+	if not best.is_empty():
+		best.node = _blueprint_of(best.node)
 	return best
+
+
+## The outermost blueprint copy (an instanced scene) that `node` is in, or
+## `node` if it's in none.
+func _blueprint_of(node: Node3D) -> Node3D:
+	var out := node
+	var n := node.get_parent()
+	while n != null and n != _root:
+		if not n.scene_file_path.is_empty():
+			out = n
+		n = n.get_parent()
+	return out
 
 
 ## Distance along the ray to where it enters the box `aabb` placed by `t`,

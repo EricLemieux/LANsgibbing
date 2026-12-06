@@ -34,6 +34,8 @@ extends RefCounted
 ##   health pack sitting at its origin.
 ## - Every Barrel node (tools/barrel.gd; Add Node > Barrel) is an explosive
 ##   barrel standing on its origin.
+## - A scene instanced in the map (a Map tab blueprint, from
+##   maps_src/blueprints/) counts as the nodes in it, where the instance is.
 ## - The play area is the X/Z extent of all boxes. The floor is y = 0.
 ## - The map name is the output file's name without the extension.
 

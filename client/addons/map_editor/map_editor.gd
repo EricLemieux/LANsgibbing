@@ -9,6 +9,13 @@ extends VBoxContainer
 ## changes the blocks that have it too. Saving a map scene writes maps/NAME.map with
 ## tools/map_export.gd. For anything else, the 3D tab edits the same scene
 ## and selection.
+##
+## Blueprints are scenes in BLUEPRINTS that any map can use: a building, a
+## crate stack. Saving the selection as one puts a copy of it in the
+## selection's place. A copy is an instance of the blueprint's scene, so it
+## moves as one node, and changing the blueprint changes every copy. Saving a
+## blueprint re-exports the maps that use it. Unlinking a copy makes its
+## blocks the map's own.
 
 const MapView := preload("res://addons/map_editor/map_view.gd")
 const MapExport := preload("res://tools/map_export.gd")
@@ -20,6 +27,9 @@ const HealthPack := preload("res://tools/health_pack.gd")
 const Barrel := preload("res://tools/barrel.gd")
 const Models := preload("res://game/models.gd")
 const MAPS_SRC := "res://maps_src/"
+## Inside MAPS_SRC, so the Map tab edits blueprints too and exports leave
+## them out, like map scenes.
+const BLUEPRINTS := "res://maps_src/blueprints/"
 ## What the server accepts in a map's `name` line.
 const NAME_PATTERN := "^[A-Za-z0-9_-]{1,32}$"
 ## A ramp rises 2 m over 6 m, like those on the ramps map.
@@ -59,6 +69,8 @@ var _top_button: Button
 var _snap_step: EditorSpinSlider
 var _angle_step: EditorSpinSlider
 var _export_on_save: CheckBox
+var _blueprints: VBoxContainer
+var _blueprint_name: LineEdit
 
 
 func _ready() -> void:
@@ -109,6 +121,7 @@ func scene_changed(root: Node) -> void:
 	_view.set_root(_root)
 	_rebuild_props()
 	_list_maps()
+	_list_blueprints()
 
 
 func selection_changed() -> void:
@@ -129,6 +142,11 @@ func scene_saved(path: String) -> void:
 	if current != null and path == current.scene_file_path and _is_map(current) != (_root != null):
 		# Saving an untitled scene into maps_src makes it a map.
 		scene_changed(current)
+	if path.begins_with(BLUEPRINTS):
+		_list_blueprints()
+		if _export_on_save.button_pressed:
+			_report(_export_users(path))
+		return
 	if not path.begins_with(MAPS_SRC) or not _export_on_save.button_pressed:
 		return
 	for root in EditorInterface.get_open_scene_roots():
@@ -138,6 +156,10 @@ func scene_saved(path: String) -> void:
 
 func _is_map(root: Node) -> bool:
 	return root is Node3D and root.scene_file_path.begins_with(MAPS_SRC)
+
+
+func _is_blueprint(root: Node) -> bool:
+	return root != null and root.scene_file_path.begins_with(BLUEPRINTS)
 
 
 # Layout
@@ -186,14 +208,15 @@ func _make_toolbar() -> Control:
 	bar.add_child(spacer)
 	_export_on_save = CheckBox.new()
 	_export_on_save.text = "Export on save"
-	_export_on_save.tooltip_text = "Write maps/NAME.map each time this map scene is saved"
+	_export_on_save.tooltip_text = "Write maps/NAME.map each time this map scene is saved, and each map that uses a blueprint when it's saved"
 	var settings := EditorInterface.get_editor_settings()
 	_export_on_save.button_pressed = settings.get_project_metadata("map_editor", "export_on_save", true)
 	_export_on_save.toggled.connect(func(on: bool) -> void: settings.set_project_metadata("map_editor", "export_on_save", on))
 	bar.add_child(_export_on_save)
-	var export := _icon_button("Save", "Write maps/NAME.map now")
+	var export := _icon_button("Save", "Write maps/NAME.map now, or for a blueprint, every map that uses it")
 	export.text = "Export"
-	export.pressed.connect(func() -> void: _report(_export(_root)))
+	export.pressed.connect(func() -> void:
+		_report(_export_users(_root.scene_file_path) if _is_blueprint(_root) else _export(_root)))
 	bar.add_child(export)
 	var to_3d := _icon_button("Node3D", "Edit this scene in the 3D tab, with the same selection")
 	to_3d.text = "3D tab"
@@ -240,6 +263,14 @@ func _make_palette() -> Control:
 	for kind in P.VEHICLES:
 		var kind_name: String = P.VEHICLES[kind].name
 		list.add_child(_palette_button(kind_name.capitalize(), "VehicleBody3D", "A %s spawner, facing away from the camera" % kind_name, _add_vehicle.bind(kind)))
+	list.add_child(_heading("Blueprints"))
+	_blueprints = VBoxContainer.new()
+	list.add_child(_blueprints)
+	_blueprint_name = LineEdit.new()
+	_blueprint_name.placeholder_text = "new blueprint name"
+	_blueprint_name.text_submitted.connect(func(_text: String) -> void: _save_blueprint())
+	list.add_child(_blueprint_name)
+	list.add_child(_palette_button("Save selection", "Save", "Save the selection as a blueprint with the name above, for any map to use, and put a copy of it in the selection's place", _save_blueprint))
 	list.add_child(_heading("Selection"))
 	list.add_child(_palette_button("Duplicate", "Duplicate", "Copy the selection in place (Ctrl+D)", _duplicate))
 	list.add_child(_palette_button("Delete", "Remove", "Delete the selection (Delete)", _delete))
@@ -281,15 +312,64 @@ func _make_start() -> Control:
 func _list_maps() -> void:
 	for child in _maps.get_children():
 		child.queue_free()
-	var files := Array(DirAccess.get_files_at(MAPS_SRC)).filter(func(f: String) -> bool: return f.get_extension() == "tscn")
-	files.sort()
+	for dir in [MAPS_SRC, BLUEPRINTS]:
+		for file in _scene_files(dir):
+			var b := Button.new()
+			b.text = ("Open %s" if dir == MAPS_SRC else "Open blueprint %s") % file.get_basename()
+			b.icon = get_theme_icon("PackedScene", "EditorIcons")
+			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			b.pressed.connect(EditorInterface.open_scene_from_path.bind(dir + file))
+			_maps.add_child(b)
+
+
+## The palette's blueprints: a button that adds a copy of each, and one that
+## opens it. The edited blueprint, and any that have it in them, can't go
+## into it.
+func _list_blueprints() -> void:
+	for child in _blueprints.get_children():
+		_blueprints.remove_child(child)
+		child.queue_free()
+	var editing := _root.scene_file_path if _is_blueprint(_root) else ""
+	var files := _scene_files(BLUEPRINTS)
 	for file in files:
-		var b := Button.new()
-		b.text = "Open %s" % file.get_basename()
-		b.icon = get_theme_icon("PackedScene", "EditorIcons")
-		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.pressed.connect(EditorInterface.open_scene_from_path.bind(MAPS_SRC + file))
-		_maps.add_child(b)
+		var path: String = BLUEPRINTS + file
+		var row := HBoxContainer.new()
+		var add := _palette_button(file.get_basename(), "PackedScene", "Add a copy of the %s blueprint on the surface in the middle of the view" % file.get_basename(), _add_blueprint.bind(path))
+		add.size_flags_horizontal = SIZE_EXPAND_FILL
+		add.clip_text = true
+		add.disabled = not editing.is_empty() and (path == editing or _uses(path, editing))
+		row.add_child(add)
+		var edit := _icon_button("Edit", "Open the %s blueprint to change it. Saving it changes every copy and re-exports the maps that use it." % file.get_basename())
+		edit.pressed.connect(EditorInterface.open_scene_from_path.bind(path))
+		row.add_child(edit)
+		_blueprints.add_child(row)
+	if files.is_empty():
+		var empty := Label.new()
+		empty.text = "None yet. Select some blocks, name them below and save."
+		empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_blueprints.add_child(empty)
+
+
+## The scene files in `dir`, sorted, or none if it doesn't exist.
+static func _scene_files(dir: String) -> Array:
+	if not DirAccess.dir_exists_absolute(dir):
+		return []
+	var files := Array(DirAccess.get_files_at(dir)).filter(func(f: String) -> bool: return f.get_extension() == "tscn")
+	files.sort()
+	return files
+
+
+## True if the scene at `file` has the scene at `target` in it, itself or
+## inside another scene it has.
+static func _uses(file: String, target: String, seen := {}) -> bool:
+	for dep: String in ResourceLoader.get_dependencies(file):
+		var path := dep.get_slice("::", 2) if dep.contains("::") else dep
+		if path.get_extension() != "tscn" or seen.has(path):
+			continue
+		seen[path] = true
+		if path == target or _uses(path, target, seen):
+			return true
+	return false
 
 
 func _heading(text: String) -> Label:
@@ -394,6 +474,8 @@ func _rebuild_props() -> void:
 		_choice_row("Vehicle", choices, node, "kind")
 	if kind == MapExport.Kind.BOX or kind == MapExport.Kind.HULL:
 		_colour_rows()
+	if not node.scene_file_path.is_empty():
+		_blueprint_rows(node)
 	if (kind == MapExport.Kind.BOX or kind == MapExport.Kind.HULL) and MapView.size_of(node) == Vector3.ZERO:
 		var note := Label.new()
 		note.text = "Resize this mesh in the 3D tab, or by its scale; the Map tab resizes CSGBox3D blocks, wedges and pillars."
@@ -473,6 +555,47 @@ func _team_row(node: Node) -> void:
 	_updaters.append(func() -> void:
 		var team: int = node.team if node.get_script() == SpawnPoint else -1
 		options.select(options.get_item_index(team)))
+
+
+## What a blueprint copy is, and buttons to open its blueprint or unlink it.
+func _blueprint_rows(node: Node3D) -> void:
+	var about := Label.new()
+	about.text = "A copy of the %s blueprint. Changing the blueprint changes every copy, in every map." % node.scene_file_path.get_file().get_basename()
+	about.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_props.add_child(about)
+	var open := Button.new()
+	open.text = "Open blueprint"
+	open.icon = get_theme_icon("Edit", "EditorIcons")
+	open.pressed.connect(EditorInterface.open_scene_from_path.bind(node.scene_file_path))
+	_props.add_child(open)
+	var unlink := Button.new()
+	unlink.text = "Unlink"
+	unlink.icon = get_theme_icon("Unlinked", "EditorIcons")
+	unlink.tooltip_text = "Make this copy's blocks this map's own, to change them here. The blueprint no longer changes them."
+	unlink.pressed.connect(_unlink.bind(node))
+	_props.add_child(unlink)
+
+
+## Makes a blueprint copy's nodes the map's own, so they save with the map
+## and the blueprint no longer changes them. Blueprints inside it stay
+## copies.
+func _unlink(node: Node3D) -> void:
+	var inside: Array[Node] = []
+	var stack: Array[Node] = node.get_children()
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n.owner == node:
+			inside.append(n)
+			stack.append_array(n.get_children())
+	undo.create_action("Unlink %s" % node.name)
+	undo.add_do_method(node, "set_scene_file_path", "")
+	for n in inside:
+		undo.add_do_method(n, "set_owner", _root)
+	for n in inside:
+		undo.add_undo_method(n, "set_owner", node)
+	undo.add_undo_method(node, "set_scene_file_path", node.scene_file_path)
+	undo.commit_action()
+	_rebuild_props()
 
 
 ## The selected blocks' colour: a picker, buttons to save the picked colour
@@ -605,7 +728,9 @@ func _boxes_coloured(c: Color) -> Array[Node3D]:
 			var own := MapExport.box_colour(node)
 			if own.a > 0 and own.to_html(false) == c.to_html(false):
 				out.append(node)
-		stack.append_array(node.get_children())
+		# A blueprint copy's blocks are the blueprint's to colour.
+		if node == _root or node.scene_file_path.is_empty():
+			stack.append_array(node.get_children())
 	return out
 
 
@@ -671,6 +796,8 @@ func _set_palette(palette: PackedColorArray, action: String) -> void:
 
 
 func _kind_name(node: Node, kind: int) -> String:
+	if not node.scene_file_path.is_empty():
+		return "Blueprint"
 	match kind:
 		MapExport.Kind.BOX:
 			return "Block"
@@ -690,19 +817,27 @@ func _kind_name(node: Node, kind: int) -> String:
 	return "Group" if node.get_child_count() > 0 else node.get_class()
 
 
-## What the map has, and what it still needs to export.
+## What the map has, blueprint copies' insides included, and what it still
+## needs to export.
 func _summary() -> String:
 	var counts := {}
+	var copies := 0
 	var stack: Array[Node] = [_root]
 	while not stack.is_empty():
 		var node: Node = stack.pop_back()
 		var kind := MapExport.kind_of(node)
 		counts[kind] = counts.get(kind, 0) + 1
+		if node != _root and not node.scene_file_path.is_empty():
+			copies += 1
 		stack.append_array(node.get_children())
 	var text := "%d blocks, %d hulls, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels." % [
 		counts.get(MapExport.Kind.BOX, 0), counts.get(MapExport.Kind.HULL, 0), counts.get(MapExport.Kind.SPAWN, 0),
 		counts.get(MapExport.Kind.WEAPON, 0), counts.get(MapExport.Kind.VEHICLE, 0),
 		counts.get(MapExport.Kind.HEALTH, 0), counts.get(MapExport.Kind.BARREL, 0)]
+	if copies > 0:
+		text += " %d blueprint copies." % copies
+	if _is_blueprint(_root):
+		return text + "\n\nThis is a blueprint. Saving it changes every copy of it and re-exports the maps that use it."
 	if counts.get(MapExport.Kind.BOX, 0) + counts.get(MapExport.Kind.HULL, 0) == 0 or counts.get(MapExport.Kind.SPAWN, 0) == 0:
 		text += "\n\nA map needs at least one block and one spawn."
 	return text + "\n\nAdd something from the left, or click a block in the view."
@@ -890,10 +1025,98 @@ func _add_vehicle(kind: int) -> void:
 	_add(spawner, "Vehicles", false, Transform3D(Basis(Vector3.UP, _view.facing()), _view.drop_point()))
 
 
+func _add_blueprint(path: String) -> void:
+	var packed := load(path) as PackedScene
+	var node: Node = packed.instantiate(PackedScene.GEN_EDIT_STATE_INSTANCE) if packed != null else null
+	if not node is Node3D:
+		if node != null:
+			node.free()
+		_report({"ok": false, "message": "%s isn't a blueprint scene" % path})
+		return
+	_add(node, "Blueprints", true, Transform3D(Basis(), _view.drop_point()))
+
+
+## Saves the selection as BLUEPRINTS/NAME.tscn, NAME from the palette, with
+## its origin at the bottom middle of the selection, and puts a copy of it in
+## the selection's place. Undo puts the selection back, but the blueprint
+## stays saved.
+func _save_blueprint() -> void:
+	var nodes := _top_selected()
+	var bp_name := _blueprint_name.text.strip_edges()
+	var path := BLUEPRINTS + bp_name + ".tscn"
+	var problem := ""
+	if nodes.is_empty():
+		problem = "select the blocks to save first"
+	elif RegEx.create_from_string(NAME_PATTERN).search(bp_name) == null:
+		problem = "a blueprint name is 1 to 32 letters, digits, _ and -"
+	elif FileAccess.file_exists(path):
+		problem = "%s already exists. Open it to change it, or pick another name" % path
+	if not problem.is_empty():
+		_report({"ok": false, "message": problem}, "Blueprint not saved")
+		return
+
+	var box := _view.bounds(nodes)
+	var pivot: Vector3 = nodes.back().global_position if box == AABB() else Vector3(box.get_center().x, box.position.y, box.get_center().z)
+	if _view.snap:
+		pivot.x = snappedf(pivot.x, _view.snap_step)
+		pivot.z = snappedf(pivot.z, _view.snap_step)
+	var origin := Transform3D(Basis(), pivot)
+	var blueprint := Node3D.new()
+	blueprint.name = bp_name.to_pascal_case()
+	for node in nodes:
+		var copy: Node3D = node.duplicate()
+		copy.transform = origin.affine_inverse() * node.global_transform
+		blueprint.add_child(copy, true)
+		_own(copy, blueprint)
+	var packed := PackedScene.new()
+	var err := packed.pack(blueprint)
+	blueprint.free()
+	if err == OK:
+		err = DirAccess.make_dir_recursive_absolute(BLUEPRINTS)
+	if err == OK:
+		err = ResourceSaver.save(packed, path)
+	if err != OK:
+		_report({"ok": false, "message": "couldn't save %s: %s" % [path, error_string(err)]}, "Blueprint not saved")
+		return
+	EditorInterface.get_resource_filesystem().update_file(path)
+	_blueprint_name.text = ""
+	_blueprint_name.release_focus()
+	_list_blueprints()
+
+	var saved := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE) as PackedScene
+	var instance := saved.instantiate(PackedScene.GEN_EDIT_STATE_INSTANCE) as Node3D
+	var last: Node3D = nodes.back()
+	var parent := last.get_parent()
+	var parent_t: Transform3D = parent.global_transform if parent is Node3D else Transform3D()
+	instance.transform = parent_t.affine_inverse() * origin
+	undo.create_action("Save blueprint %s" % bp_name)
+	for node in nodes:
+		undo.add_do_method(node.get_parent(), "remove_child", node)
+		undo.add_undo_method(node.get_parent(), "add_child", node, true)
+		undo.add_undo_method(node.get_parent(), "move_child", node, node.get_index())
+		undo.add_undo_reference(node)
+	undo.add_do_method(parent, "add_child", instance, true)
+	undo.add_do_method(instance, "set_owner", _root)
+	undo.add_do_reference(instance)
+	undo.add_undo_method(parent, "remove_child", instance)
+	undo.commit_action()
+	_select([instance])
+	_report({"ok": true, "message": "saved %s, and put a copy of it in the selection's place" % path})
+
+
+## Makes `owner_` the owner of `node` and everything under it, except the
+## insides of blueprint copies, which their own scene owns.
+static func _own(node: Node, owner_: Node) -> void:
+	node.owner = owner_
+	if node.scene_file_path.is_empty():
+		for child in node.get_children():
+			_own(child, owner_)
+
+
 ## Adds `node` at `t` in the scene, undoably, and selects it. Spawners go in
-## the root's child named `group`, made if it's missing. Blocks
-## (`follow_selection`) go next to the selected block or into the selected
-## group if there is one.
+## the root's child named `group`, made if it's missing. Blocks and
+## blueprint copies (`follow_selection`) go next to the selected block or
+## copy, or into the selected group, if there is one.
 func _add(node: Node3D, group: String, follow_selection: bool, t: Transform3D) -> void:
 	if _root == null:
 		node.free()
@@ -902,11 +1125,11 @@ func _add(node: Node3D, group: String, follow_selection: bool, t: Transform3D) -
 	var selected := _selected()
 	if follow_selection and not selected.is_empty():
 		var last: Node3D = selected.back()
-		match MapExport.kind_of(last):
-			MapExport.Kind.BOX, MapExport.Kind.HULL:
-				parent = last.get_parent()
-			MapExport.Kind.NONE:
-				parent = last
+		var kind := MapExport.kind_of(last)
+		if kind == MapExport.Kind.BOX or kind == MapExport.Kind.HULL or not last.scene_file_path.is_empty():
+			parent = last.get_parent()
+		elif kind == MapExport.Kind.NONE:
+			parent = last
 	var new_group: Node3D = null
 	if parent == null:
 		new_group = Node3D.new()
@@ -944,7 +1167,9 @@ func _duplicate() -> void:
 		while not owned.is_empty():
 			var n: Node = owned.pop_back()
 			undo.add_do_method(n, "set_owner", _root)
-			owned.append_array(n.get_children())
+			# A blueprint copy's insides stay its own.
+			if n.scene_file_path.is_empty():
+				owned.append_array(n.get_children())
 		undo.add_do_reference(copy)
 		undo.add_undo_method(parent, "remove_child", copy)
 		copies.append(copy)
@@ -997,21 +1222,56 @@ func _select(nodes: Array[Node3D]) -> void:
 
 # Files
 
-## Writes maps/NAME.map for a map scene. Returns MapExport.write's result.
-func _export(root: Node) -> Dictionary:
+## Writes maps/NAME.map for a map scene, whose file is `path` (by default
+## the scene's own). Returns MapExport.write's result.
+func _export(root: Node, path := "") -> Dictionary:
 	if root == null:
 		return {"ok": false, "message": "no map scene is open"}
-	var map_name := root.scene_file_path.get_file().get_basename()
+	if path.is_empty():
+		path = root.scene_file_path
+	var map_name := path.get_file().get_basename()
 	if RegEx.create_from_string(NAME_PATTERN).search(map_name) == null:
-		return {"ok": false, "message": "%s: map names are 1 to 32 letters, digits, _ and -" % root.scene_file_path}
+		return {"ok": false, "message": "%s: map names are 1 to 32 letters, digits, _ and -" % path}
 	var repo := ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
-	var result := MapExport.write(root, repo.path_join("maps/%s.map" % map_name), root.scene_file_path)
+	var result := MapExport.write(root, repo.path_join("maps/%s.map" % map_name), path)
 	result.message = result.message.replace(repo + "/", "")
 	return result
 
 
-func _report(result: Dictionary) -> void:
-	var message: String = result.message if result.ok else "Map not exported: %s" % result.message.replace("\n", "; ")
+## Re-exports every map scene that has the blueprint at `path` in it, from
+## the saved files, so a map's unsaved changes wait for it to be saved.
+## Returns {ok, message} like _export.
+func _export_users(path: String) -> Dictionary:
+	var wrote: Array[String] = []
+	var errors: Array[String] = []
+	for file in _scene_files(MAPS_SRC):
+		var map_path: String = MAPS_SRC + file
+		if not _uses(map_path, path):
+			continue
+		# Deep, so the blueprints come from disk too, whatever's cached.
+		var packed := ResourceLoader.load(map_path, "", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
+		if packed == null:
+			errors.append("can't load %s" % map_path)
+			continue
+		var scene := packed.instantiate()
+		var result := _export(scene, map_path)
+		scene.free()
+		if result.ok:
+			wrote.append(file.get_basename())
+		else:
+			errors.append("%s: %s" % [file.get_basename(), result.message.replace("\n", "; ")])
+	var bp_name := path.get_file().get_basename()
+	if not errors.is_empty():
+		return {"ok": false, "message": "; ".join(errors)}
+	if wrote.is_empty():
+		return {"ok": true, "message": "no maps use the %s blueprint yet" % bp_name}
+	return {"ok": true, "message": "re-exported the maps that use the %s blueprint: %s" % [bp_name, ", ".join(wrote)]}
+
+
+## Shows `result` in the status line and a toast, after `failed` if it
+## failed.
+func _report(result: Dictionary, failed := "Map not exported") -> void:
+	var message: String = result.message if result.ok else "%s: %s" % [failed, result.message.replace("\n", "; ")]
 	_status.text = message
 	_status.tooltip_text = message
 	var severity := EditorToaster.SEVERITY_INFO if result.ok else EditorToaster.SEVERITY_WARNING

@@ -70,6 +70,16 @@ Undo, the Scene dock and the inspector all work as usual. For anything else,
 like renaming or regrouping nodes, the 3D tab edits the same scene with the
 same selection.
 
+Blueprints are pieces for reuse across maps, like a building or a stack of
+crates. Select the blocks, type a name under Blueprints in the palette and
+click Save selection. That writes `client/maps_src/blueprints/NAME.tscn` and
+puts a copy of it where the blocks were. Every blueprint is listed in the
+palette, and clicking one adds a copy. A copy moves and turns as one piece.
+To change every copy at once, open the blueprint with the pencil beside it
+(or Open blueprint on a selected copy), edit it like a map and save it.
+Saving re-exports every map that uses it. Unlink turns one copy back into
+plain blocks that belong to that map.
+
 ## Releases
 
 ```
@@ -96,7 +106,7 @@ archives to a GitHub release for the tag.
 | `protocol/PROTOCOL.md` | Wire format, shared constants, movement, collision and round rules |
 | `server/` | Rust server: `sim` (world), `vehicle` (vehicle physics), `game` + `mode` (rounds), `map`, `server` (ENet + tick loop), `persist` + `rating` (SQLite), `admin` (web admin), `bot` (bots, and `lansgibbing-bot` to run them on their own) |
 | `client/` | Godot project: `net/` (connection, codec, map, movement), `game/` (scene, prediction, interpolation), `tests/bot.gd`, `demo/` (the scripted demo), `addons/map_editor/` (the editor's Map tab) |
-| `client/maps_src/` | Map scenes for the Godot editor; saving one, or `just export-map NAME`, writes `maps/NAME.map` |
+| `client/maps_src/` | Map scenes for the Godot editor; saving one, or `just export-map NAME`, writes `maps/NAME.map`. `blueprints/` holds pieces maps share |
 | `maps/` | Map files the server loads |
 | `spike/` | The original Godot-to-rusty_enet compatibility spike |
 
