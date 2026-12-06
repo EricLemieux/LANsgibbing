@@ -3,7 +3,9 @@
 //! to another by walking, stepping up, dropping off a ledge, jumping or
 //! crouch jumping.
 //! Edges are found by running `sim::move_on_foot`, so they follow the game's
-//! own collision. Built once per map and shared by every bot on it.
+//! own collision. Nodes with room round them for a vehicle are marked, so
+//! vehicles keep to open ground. Built once per map and shared by every bot
+//! on it.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
@@ -32,6 +34,12 @@ const JUMP_CELLS: i32 = 3;
 /// A jump costs as much as walking this far, so paths only jump to save
 /// a real detour.
 const JUMP_COST: f32 = 1.5;
+/// The furthest a vehicle's route drops at once (m): more, and it lands
+/// hard or rolls over.
+const MAX_VEHICLE_DROP: f32 = 1.0;
+/// A node has room for a vehicle if there's ground to stand on this far all
+/// round it (m), at about its height, or a slope's.
+const VEHICLE_ROOM: f32 = 1.5;
 /// Inputs one move between spots may take (1.5 s), falls and jumps included.
 const MAX_MOVE_TICKS: u32 = 3 * TICK_RATE as u32 / 2;
 const STEP: f32 = MOVE_SPEED / TICK_RATE as f32;
@@ -42,6 +50,8 @@ pub struct Node {
     edges: (u32, u32),
     /// Some spawn point leads here, so it's worth going to.
     pub reachable: bool,
+    /// There's room round it for a vehicle.
+    pub roomy: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -81,7 +91,7 @@ impl Nav {
                 let x = x0 + (c as f32 + 0.5) * cell;
                 let z = z0 + (r as f32 + 0.5) * cell;
                 for pos in standing_spots(map, x, z, top) {
-                    nav.nodes.push(Node { pos, edges: (0, 0), reachable: false });
+                    nav.nodes.push(Node { pos, edges: (0, 0), reachable: false, roomy: false });
                 }
             }
         }
@@ -93,6 +103,7 @@ impl Nav {
             nav.nodes[i].edges = (first, nav.edges.len() as u32);
         }
         nav.mark_reachable(map);
+        nav.mark_roomy();
         nav
     }
 
@@ -136,6 +147,17 @@ impl Nav {
     /// Nodes from `from` to `to`, both included, by A*. None if `to` can't
     /// be reached.
     pub fn path(&self, from: u32, to: u32) -> Option<Vec<u32>> {
+        self.search(from, to, true)
+    }
+
+    /// As `path`, but never over a jump or off a high ledge, which vehicles
+    /// can't or shouldn't do, and only through nodes with room for one
+    /// (`to` apart).
+    pub fn drive_path(&self, from: u32, to: u32) -> Option<Vec<u32>> {
+        self.search(from, to, false)
+    }
+
+    fn search(&self, from: u32, to: u32, jumps: bool) -> Option<Vec<u32>> {
         let n = self.nodes.len();
         let goal = self.pos(to);
         let h = |i: u32| len(sub(self.pos(i), goal));
@@ -158,7 +180,11 @@ impl Nav {
             if std::mem::replace(&mut done[i as usize], true) {
                 continue;
             }
-            for e in self.edges(i) {
+            let drivable = |e: &&Edge| {
+                let roomy = e.to == to || self.nodes[e.to as usize].roomy;
+                !e.jump && roomy && self.pos(e.to)[1] - self.pos(i)[1] > -MAX_VEHICLE_DROP
+            };
+            for e in self.edges(i).iter().filter(|e| jumps || drivable(e)) {
                 let c = cost[i as usize] + e.cost;
                 if c < cost[e.to as usize] {
                     cost[e.to as usize] = c;
@@ -227,6 +253,24 @@ impl Nav {
             }
         }
         out
+    }
+
+    /// Marks the nodes with room for a vehicle: every cell within
+    /// VEHICLE_ROOM has a spot no higher or lower than a slope would put it.
+    fn mark_roomy(&mut self) {
+        let reach = (VEHICLE_ROOM / self.cell).ceil() as i32;
+        for i in 0..self.nodes.len() {
+            let p = self.nodes[i].pos;
+            let (c, r) = self.cell_of(p);
+            let roomy = (-reach..=reach).all(|dr| {
+                (-reach..=reach).all(|dc| {
+                    let d = ((dr * dr + dc * dc) as f32).sqrt() * self.cell;
+                    let near = |j: u32| (self.nodes[j as usize].pos[1] - p[1]).abs() <= 0.3 + 0.5 * d;
+                    d > VEHICLE_ROOM + self.cell / 2.0 || self.cell_nodes(c + dc, r + dr).any(near)
+                })
+            });
+            self.nodes[i].roomy = roomy;
+        }
     }
 
     /// Marks every node some spawn point leads to.

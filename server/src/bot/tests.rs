@@ -6,7 +6,7 @@ use super::{Nav, Offline};
 use crate::game::Game;
 use crate::map::{Map, Vec3};
 use crate::mode::{FreeForAll, Rules};
-use crate::protocol::{ServerMsg, Weapon, MAX_HEALTH, TICK_RATE};
+use crate::protocol::{KillCause, ServerMsg, VehicleState, Weapon, MAX_HEALTH, TICK_RATE};
 use crate::sim::WeaponRules;
 
 fn load(name: &str) -> Arc<Map> {
@@ -21,6 +21,10 @@ struct Played {
     trail: Vec<Vec<Vec3>>,
     /// Ticks each player spent sprinting, and crouched.
     stances: Vec<[u32; 2]>,
+    /// Ticks each player spent in a vehicle.
+    rode: Vec<u32>,
+    /// The vehicles after every tick.
+    vehicles: Vec<Vec<VehicleState>>,
 }
 
 /// Bots of the given skills play `secs` of free-for-all on `map`.
@@ -37,6 +41,7 @@ fn play_after(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32, setup
     setup(&mut offline.game);
     let n = skills.len();
     let (mut events, mut trail, mut stances) = (Vec::new(), vec![Vec::new(); n], vec![[0; 2]; n]);
+    let (mut rode, mut vehicles) = (vec![0; n], Vec::new());
     for _ in 0..secs * TICK_RATE as u32 {
         events.extend(offline.step());
         for i in 0..n {
@@ -44,9 +49,11 @@ fn play_after(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32, setup
             trail[i].push(me.pos);
             stances[i][0] += me.sprinting as u32;
             stances[i][1] += me.crouched as u32;
+            rode[i] += me.vehicle.is_some() as u32;
         }
+        vehicles.push(offline.game.world.vehicle_states());
     }
-    Played { game: offline.game, events, trail, stances }
+    Played { game: offline.game, events, trail, stances, rode, vehicles }
 }
 
 fn shots_by(p: &Played, id: u8) -> usize {
@@ -176,6 +183,72 @@ health 0 0 -5
     });
     assert_eq!(p.game.world.player(0).unwrap().health, MAX_HEALTH);
     assert_eq!(p.game.world.health_packs(), vec![false]);
+}
+
+/// An open field with a spawn at each end and a vehicle of `kind` beside
+/// the first, on `half` metres either way of the middle.
+fn field(half: f32, kind: &str) -> Arc<Map> {
+    let (h, end) = (half, half - 10.0);
+    let text = format!(
+        "lansgibbing-map 1\nname field\nbounds {} {} {h} {h}\nspawn 0 0 {end} 0\nspawn 0 0 {} 3.14159\n\
+         vehicle 6 0 {end} 0 {kind}\n",
+        -h,
+        -h,
+        -end
+    );
+    Arc::new(Map::parse(&text).unwrap())
+}
+
+/// How far vehicle `v` went over the play.
+fn driven(p: &Played, v: u8) -> f32 {
+    let at = |states: &Vec<VehicleState>| states.iter().find(|s| s.id == v).map(|s| s.pos);
+    p.vehicles.windows(2).filter_map(|w| Some(super::nav::flat_dist(at(&w[0])?, at(&w[1])?))).sum()
+}
+
+#[test]
+fn bots_get_into_a_car_and_drive_it() {
+    let p = play(field(40.0, "car"), WeaponRules::default(), &[6], 60);
+    assert!(p.rode[0] > 10 * TICK_RATE as u32, "rode for {} ticks", p.rode[0]);
+    let far = driven(&p, 0);
+    assert!(far > 100.0, "drove {far} m");
+}
+
+#[test]
+fn poor_bots_leave_vehicles_alone() {
+    let p = play(field(40.0, "car"), WeaponRules::default(), &[2], 60);
+    assert_eq!(p.rode[0], 0);
+}
+
+#[test]
+fn bots_shoot_enemies_in_vehicles() {
+    // Player 1 stands still in the car; player 0 has to shoot through it.
+    let p = play_after(field(40.0, "car"), WeaponRules::default(), &[8, 0], 30, |g| g.world.put_in_vehicle(1, 0));
+    assert!(p.events.iter().any(|m| matches!(m, ServerMsg::VehicleDestroyed { vehicle: 0, .. })));
+    assert!(kills(&p, 0) >= 1);
+}
+
+#[test]
+fn bots_run_people_over() {
+    let p = play_after(field(40.0, "car"), WeaponRules::default(), &[8, 0], 30, |g| g.world.put_in_vehicle(0, 0));
+    let roadkill = |m: &&ServerMsg| matches!(m, ServerMsg::Killed { cause: KillCause::Roadkill, .. });
+    let roadkills = p.events.iter().filter(roadkill).count();
+    assert!(roadkills >= 2, "{roadkills} roadkills");
+}
+
+#[test]
+fn bots_shoot_from_tanks() {
+    let p = play_after(field(40.0, "tank"), WeaponRules::default(), &[8, 0], 30, |g| g.world.put_in_vehicle(0, 0));
+    let rockets = p.events.iter().filter(|m| matches!(m, ServerMsg::RocketFired { shooter: 0, .. })).count();
+    assert!(rockets >= 3 && kills(&p, 0) >= 2, "{rockets} rockets, {} kills", kills(&p, 0));
+}
+
+#[test]
+fn bots_fly_planes() {
+    let p = play_after(field(150.0, "plane"), WeaponRules::default(), &[8], 60, |g| g.world.put_in_vehicle(0, 0));
+    let heights: Vec<f32> = p.vehicles.iter().map(|s| s.first().map_or(0.0, |v| v.pos[1])).collect();
+    let up = heights.iter().filter(|&&h| h > 20.0).count();
+    assert!(up > 40 * TICK_RATE as usize, "{up} ticks above 20 m");
+    assert!(!p.events.iter().any(|m| matches!(m, ServerMsg::VehicleDestroyed { .. })), "crashed");
 }
 
 /// Not a check: a table of two-minute duels between skill levels, for

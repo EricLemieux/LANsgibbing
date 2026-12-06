@@ -482,6 +482,13 @@ impl World {
         self.players[id as usize].as_mut().unwrap().health = health;
     }
 
+    /// Puts a player in vehicle `v`, as if they'd got in, for tests outside
+    /// this module.
+    #[cfg(test)]
+    pub(crate) fn put_in_vehicle(&mut self, id: u8, v: usize) {
+        self.get_in(id, v);
+    }
+
     pub fn player(&self, id: u8) -> Option<&Player> {
         self.players.get(id as usize)?.as_ref()
     }

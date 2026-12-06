@@ -2,13 +2,18 @@
 //! as a client does, and sees only what's in front of it with nothing in
 //! the way. Once a tick it decides an input: where to walk, where to look,
 //! and when to shoot, swap weapons or pick one up. Hurt, it goes for a
-//! health pack. How well it does all that is its skill, from 0 (stands
-//! still) through 1 (walks about) to 10 (about as good as a person).
+//! health pack. Someone in a vehicle is a target like anyone else, aimed at
+//! through the vehicle's boxes, and a vehicle bearing down is something to
+//! step out of the way of. Now and then it gets into an empty vehicle and
+//! drives it (see `drive`). How well it does all that is its skill, from 0
+//! (stands still) through 1 (walks about) to 10 (about as good as a person).
 //!
 //! Aim works like a hand on a mouse. The bot turns toward where it means to
 //! look, as fast as its skill allows, and its view wobbles around that by an
 //! amount it doesn't know about. It fires once it believes it's on target, so
 //! the wobble decides whether the shot hits.
+
+mod drive;
 
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
@@ -16,9 +21,10 @@ use std::sync::Arc;
 use super::nav::{flat_dist, Nav};
 use crate::map::{add, dot, len, scale, sub, Map, Vec3};
 use crate::protocol::{
-    EntityState, Input, ServerMsg, VehicleState, Weapon, BODY_HALF_WIDTH, BTN_CROUCH, BTN_FIRE, BTN_INTERACT, BTN_JUMP,
-    BTN_SPRINT, BTN_SWAP, BTN_ZOOM, CROUCH_DROP, EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS,
-    MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT, ROCKET_SPEED, SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH,
+    EntityState, Input, LocalBox, ServerMsg, VehicleKind, VehicleState, Weapon, BODY_HALF_WIDTH, BTN_CROUCH, BTN_FIRE,
+    BTN_INTERACT, BTN_JUMP, BTN_SPRINT, BTN_SWAP, BTN_ZOOM, CROUCH_DROP, EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL,
+    MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT, ROADKILL_SPEED, ROCKET_SPEED,
+    SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH,
 };
 use crate::rng::Rng;
 use crate::sim::{aim_dir, eye_height, head_centre, move_on_foot, touches_health_pack, OnFoot};
@@ -47,6 +53,14 @@ const HUNT_TICKS: u32 = 10 * SECOND;
 const PICKUP_RANGE: f32 = 30.0;
 /// A bot with this much health or less goes for a health pack.
 const HURT: u8 = 60;
+/// Empty vehicles further than this aren't worth the walk (m).
+const BOARD_RANGE: f32 = 40.0;
+/// After getting out, a bot leaves vehicles be this long.
+const BOARD_AGAIN_TICKS: u32 = 20 * SECOND;
+/// A vehicle this long (s) from passing this close (m) past the sides of a
+/// player is one to get out of the way of.
+const DODGE_SECS: f32 = 1.5;
+const DODGE_GAP: f32 = 1.5;
 
 /// What a skill level means in practice.
 #[derive(Debug, Clone, Copy)]
@@ -94,9 +108,15 @@ pub struct Skill {
     heals: bool,
     /// Share of a target's movement it leads rockets by.
     lead: f32,
-    /// Keeps clear of its own rocket blasts, keeps its distance, and goes
-    /// looking for people it's lost sight of or heard.
+    /// Keeps clear of its own rocket blasts, keeps its distance, goes
+    /// looking for people it's lost sight of or heard, and steps out of the
+    /// way of vehicles.
     canny: bool,
+    /// Drives cars and tanks (3 and up), and flies planes (5 and up).
+    drives: bool,
+    flies: bool,
+    /// Chance of making for an empty vehicle nearby rather than wandering.
+    boards: f32,
 }
 
 impl Skill {
@@ -129,6 +149,9 @@ impl Skill {
             heals: level >= 3,
             lead: if level >= 5 { t } else { 0.0 },
             canny: level >= 4,
+            drives: level >= 3,
+            flies: level >= 5,
+            boards: if level >= 3 { 0.4 } else { 0.0 },
         }
     }
 }
@@ -142,6 +165,13 @@ struct Seen {
     in_view_since: Option<u32>,
     /// When they were last in view, and where.
     last_seen: Option<(u32, Vec3)>,
+}
+
+/// A vehicle as the bot knows it.
+struct SeenVehicle {
+    now: VehicleState,
+    /// From the last two snapshots (m/s).
+    vel: Vec3,
 }
 
 /// Something to look at: where a shot came from, or a noise.
@@ -162,6 +192,8 @@ enum Why {
     Heal(usize),
     /// Someone seen or heard there.
     Hunt,
+    /// This empty vehicle, to drive it.
+    Board(u8),
 }
 
 /// How the bot moves on one input: `walk` is a world X/Z direction up to 1
@@ -219,7 +251,7 @@ pub struct Brain {
     players: [Option<Seen>; MAX_PLAYERS],
     /// Everyone's team, from the scoreboard. Teammates aren't targets.
     teams: [Option<u8>; MAX_PLAYERS],
-    vehicles: Vec<VehicleState>,
+    vehicles: Vec<SeenVehicle>,
     pickups: Vec<Option<Weapon>>,
     /// Whether each health pack is there.
     health_packs: Vec<bool>,
@@ -240,6 +272,10 @@ pub struct Brain {
     stuck: u32,
     /// Weapon spawners it found no way to, and the tick it'll try again.
     out_of_reach: Vec<(usize, u32)>,
+    /// What it's doing at the wheel.
+    drive: drive::Drive,
+    /// When it last got out of a vehicle.
+    left_vehicle: Option<u32>,
     /// -1, 0 or 1: strafing left, standing or strafing right, until the
     /// tick after, and whether standing is crouched.
     strafe: f32,
@@ -276,6 +312,8 @@ impl Brain {
             route: Route::default(),
             stuck: 0,
             out_of_reach: Vec::new(),
+            drive: drive::Drive::default(),
+            left_vehicle: None,
             strafe: 0.0,
             strafe_until: 0,
             duck: false,
@@ -298,6 +336,7 @@ impl Brain {
         self.map = Some(map);
         self.nav = None;
         self.forget_plans();
+        self.drive = drive::Drive::default();
     }
 
     pub fn set_nav(&mut self, nav: Arc<Nav>) {
@@ -317,11 +356,13 @@ impl Brain {
                 self.aim = [*yaw, 0.0];
                 self.forget_fight();
                 self.forget_plans();
+                self.drive = drive::Drive::default();
             }
             ServerMsg::Killed { victim, .. } => {
                 if *victim == self.id {
                     self.forget_fight();
                     self.forget_plans();
+                    self.drive = drive::Drive::default();
                 } else if self.target == Some(*victim) {
                     self.target = None;
                 }
@@ -335,8 +376,9 @@ impl Brain {
                     self.target = None;
                 }
             }
-            ServerMsg::ShotFired { shooter, origin, end, hit, .. } if self.enemy(*shooter) => {
-                if *hit == Some(self.id) {
+            ServerMsg::ShotFired { shooter, origin, end, hit, vehicle, .. } if self.enemy(*shooter) => {
+                let mine = self.me().and_then(|me| me.vehicle);
+                if *hit == Some(self.id) || vehicle.is_some() && *vehicle == mine {
                     self.alert = Some(Alert { pos: *origin, tick: self.tick, shot: true });
                 } else if self.hears(*origin) || self.near_line(*origin, *end) {
                     self.notice(*origin);
@@ -365,22 +407,37 @@ impl Brain {
             self.target = None;
             return self.output([0.0; 2], 0);
         }
-        if me.vehicle.is_some() {
-            // Bots never mean to get into a vehicle, so get out.
-            let b = self.press(BTN_INTERACT);
-            return self.output([0.0; 2], b);
-        }
         let map = self.map.clone().unwrap();
-        self.perceive(&me, &map);
-        let target = if self.skill.fights { self.choose_target(&me) } else { None };
         if self.alert.is_some_and(|a| self.tick.wrapping_sub(a.tick) > ALERT_TICKS) {
             self.alert = None;
         }
+        if me.vehicle.is_some() {
+            return self.ride(&me, &map);
+        }
+        if self.drive.riding() {
+            self.drive = drive::Drive::default();
+            self.left_vehicle = Some(self.tick);
+            self.forget_plans();
+        }
+        let held = me.weapons[me.active_slot as usize];
+        let eye = add(me.pos, [0.0, eye_height(me.crouched), 0.0]);
+        let range = held.unwrap_or(Weapon::Pistol).stats().range;
+        self.perceive(&map, eye, self.skill.fov, range, true);
+        let target = if self.skill.fights { self.choose_target(&me) } else { None };
         let fighting = target.and_then(|t| self.visible(t));
+        let armoured = target.and_then(|t| self.players[t as usize].as_ref()).is_some_and(|s| s.now.vehicle.is_some());
 
         let legs = self.steer(&me, &map, fighting);
         let walk = legs.walk;
-        let mut buttons = legs.buttons() | self.handle_weapons(&me, &map, fighting.map(|pos| flat_dist(pos, me.pos)));
+        let fight = fighting.map(|pos| (flat_dist(pos, me.pos), armoured));
+        let mut buttons = legs.buttons() | self.handle_weapons(&me, &map, fight);
+        if let Some(Goal { why: Why::Board(v), .. }) = self.goal
+            && fighting.is_none()
+            && buttons & (BTN_SWAP | BTN_INTERACT) == 0
+            && self.in_reach(&me, v)
+        {
+            buttons |= self.press(BTN_INTERACT);
+        }
         // With someone in sight to shoot, aim down the sights, for shots that
         // go where they aim (and no sprinting).
         if fighting.is_some() {
@@ -395,9 +452,11 @@ impl Brain {
         let eye = add(next.pos, [0.0, eye_height(next.crouched), 0.0]);
         match target {
             Some(t) => {
+                let rocket = held.filter(|w| w.stats().rocket).map(|_| ROCKET_SPEED);
+                let clear = if rocket.is_some() && self.skill.canny { SPLASH_RADIUS + 1.0 } else { 0.0 };
                 // Swapping and firing on one input would fire the new weapon
                 // with the old one's aim.
-                if self.aim_at(&me, &map, eye, t) && buttons & BTN_SWAP == 0 {
+                if self.aim_at(&map, eye, t, rocket, clear) && held.is_some() && buttons & BTN_SWAP == 0 {
                     buttons |= self.trigger(&me);
                 }
             }
@@ -450,7 +509,13 @@ impl Brain {
                 *slot = None;
             }
         }
-        self.vehicles = vehicles.to_vec();
+        let mut seen = Vec::with_capacity(vehicles.len());
+        for v in vehicles {
+            let last = self.vehicles.iter().find(|s| s.now.id == v.id).filter(|_| gap <= SECOND / 10);
+            let vel = last.map_or([0.0; 3], |s| scale(sub(v.pos, s.now.pos), TICK_RATE as f32 / gap as f32));
+            seen.push(SeenVehicle { now: *v, vel });
+        }
+        self.vehicles = seen;
         self.tick = tick;
     }
 
@@ -487,22 +552,25 @@ impl Brain {
         }
     }
 
-    /// Who's in view: in front, or very close, within range of the weapon in
-    /// hand (the pistol's with none), with nothing in the way of their head
-    /// or chest.
-    fn perceive(&mut self, me: &EntityState, map: &Map) {
-        let eye = add(me.pos, [0.0, eye_height(me.crouched), 0.0]);
+    /// Which enemies are in view from `eye`: within `fov` of where it looks,
+    /// or very close, nearer than `range`, with nothing in the way of their
+    /// head or chest (or in a vehicle, of its boxes). Only with `vehicles`
+    /// does it count anyone in one, and never a vehicle with a teammate in.
+    fn perceive(&mut self, map: &Map, eye: Vec3, fov: f32, range: f32, vehicles: bool) {
         let [yaw, pitch] = self.view();
         let view = aim_dir(yaw, pitch);
-        let held = me.weapons[me.active_slot as usize].unwrap_or(Weapon::Pistol);
-        let range = held.stats().range;
-        let (tick, fov) = (self.tick, self.skill.fov);
-        let enemies: [bool; MAX_PLAYERS] = std::array::from_fn(|id| self.enemy(id as u8));
+        let tick = self.tick;
+        let marks: [Option<[Vec3; 2]>; MAX_PLAYERS] = std::array::from_fn(|id| {
+            let s = self.players[id].as_ref()?;
+            let open = match s.now.vehicle {
+                None => true,
+                Some(v) => vehicles && !self.friend_in(v),
+            };
+            (self.enemy(id as u8) && s.now.alive && open).then(|| self.marks(&s.now, s.now.pos).map(|(m, _)| m))
+        });
         for (id, slot) in self.players.iter_mut().enumerate() {
             let Some(s) = slot.as_mut() else { continue };
-            let seen = enemies[id] && s.now.alive && s.now.vehicle.is_none();
-            let seen = seen && sees(map, eye, view, fov, range, marks(&s.now, s.now.pos));
-            if seen {
+            if marks[id].is_some_and(|m| sees(map, eye, view, fov, range, m)) {
                 s.in_view_since.get_or_insert(tick);
                 s.last_seen = Some((tick, s.now.pos));
             } else {
@@ -517,7 +585,7 @@ impl Brain {
         let tick = self.tick;
         if let Some(t) = self.target {
             let s = self.players[t as usize].as_ref();
-            let alive = s.is_some_and(|s| s.now.alive && s.now.vehicle.is_none());
+            let alive = s.is_some_and(|s| s.now.alive);
             let last_seen = s.and_then(|s| s.last_seen);
             if !alive || last_seen.is_none_or(|(at, _)| tick.wrapping_sub(at) > LOSE_TICKS) {
                 self.target = None;
@@ -550,28 +618,32 @@ impl Brain {
         self.target
     }
 
-    /// Turns toward target `t` and says whether to shoot: the bot believes
-    /// its aim is on them, it can see them, and the shot won't hurt it.
-    fn aim_at(&mut self, me: &EntityState, map: &Map, eye: Vec3, t: u8) -> bool {
+    /// Turns toward target `t` and says whether to shoot from `eye`: the bot
+    /// believes its aim is on them, it can see them, and they're at least
+    /// `clear` away. `rocket` is how fast its shots fly if they're rockets.
+    fn aim_at(&mut self, map: &Map, eye: Vec3, t: u8, rocket: Option<f32>, clear: f32) -> bool {
         let Some(s) = self.players[t as usize].as_ref() else { return false };
         let in_view = s.in_view_since.is_some();
         let pos = if in_view { s.now.pos } else { s.last_seen.map_or(s.now.pos, |(_, p)| p) };
-        let (vel, grounded) = (s.vel, s.now.vel_y == 0.0);
-        let [head, chest] = marks(&s.now, pos);
-        let weapon = me.weapons[me.active_slot as usize];
-        let rocket = weapon.is_some_and(|w| w.stats().rocket);
-        let dist = len(sub(add(pos, [0.0, 1.0, 0.0]), eye)).max(0.5);
-        let marks = if rocket {
+        let (vel, grounded) = (s.vel, s.now.vel_y == 0.0 && s.now.vehicle.is_none());
+        let [head, chest] = self.marks(&s.now, pos);
+        let dist = len(sub(chest.0, eye)).max(0.5);
+        let marks = if let Some(speed) = rocket {
             // Rockets aren't lag compensated and take a while to get there,
             // so lead the target. At their feet the blast gets them even on
-            // a near miss.
-            let lead = self.skill.lead * (dist / ROCKET_SPEED + DT);
-            let ahead = add(pos, scale(vel, lead));
-            let feet = if self.skill.canny && grounded { 0.15 } else { 1.0 };
-            [([ahead[0], ahead[1].max(0.0) + feet, ahead[2]], 1.0), (add(chest, sub(ahead, pos)), 1.0)]
+            // a near miss, but from further off a shot that low only grazes
+            // the ground, and a little high or low lands far off.
+            let ahead = scale(vel, self.skill.lead * (dist / speed + DT));
+            let low = if self.skill.canny && grounded && dist < 20.0 {
+                [pos[0] + ahead[0], (pos[1] + ahead[1]).max(0.0) + 0.15, pos[2] + ahead[2]]
+            } else {
+                add(chest.0, ahead)
+            };
+            [(low, chest.1.max(1.0)), (add(chest.0, ahead), chest.1.max(1.0))]
+        } else if self.head {
+            [head, chest]
         } else {
-            let (head, chest) = ((head, HEAD_RADIUS), (chest, BODY_HALF_WIDTH));
-            if self.head { [head, chest] } else { [chest, head] }
+            [chest, head]
         };
         // Whichever of the two isn't behind cover.
         let open = |m: Vec3| {
@@ -597,8 +669,18 @@ impl Brain {
 
         let off = wrap(want[0] - self.aim[0]).hypot(want[1] - self.aim[1]);
         let sure = off <= radius / dist * self.skill.tolerance;
-        let safe = !(rocket && self.skill.canny && dist < SPLASH_RADIUS + 1.0);
-        in_view && sure && safe && open(mark) && weapon.is_some()
+        in_view && sure && dist >= clear && open(mark)
+    }
+
+    /// Where to aim at player `e` if they were at `pos`, and how far off a
+    /// shot can be: their head and chest, or in a vehicle its body and top.
+    fn marks(&self, e: &EntityState, pos: Vec3) -> [(Vec3, f32); 2] {
+        if let Some(v) = e.vehicle.and_then(|v| self.vehicle(v)) {
+            return vehicle_marks(&v.now).map(|(m, r)| (add(m, sub(pos, e.pos)), r));
+        }
+        let low = if e.crouched { CROUCH_DROP } else { 0.0 };
+        let head = head_centre(pos, e.yaw, e.sprinting, e.crouched);
+        [(head, HEAD_RADIUS), (add(pos, [0.0, 1.0 - low, 0.0]), BODY_HALF_WIDTH)]
     }
 
     /// Fire for this input: held for automatic weapons, or a click when
@@ -646,6 +728,11 @@ impl Brain {
     /// How to move this tick. `fighting` is where the target is, while in
     /// view.
     fn steer(&mut self, me: &EntityState, map: &Map, fighting: Option<Vec3>) -> Legs {
+        if self.skill.canny
+            && let Some(away) = self.dodge_vehicles(me, map)
+        {
+            return Legs { walk: away, sprint: fighting.is_none() && self.skill.sprints, ..Default::default() };
+        }
         let Some(nav) = self.nav.clone() else { return Legs::default() };
         if let Some(enemy) = fighting {
             return self.dodge(me, map, &nav, enemy);
@@ -676,9 +763,47 @@ impl Brain {
                 self.goal = None;
             }
             Why::Hunt => (self.goal, self.alert) = (None, None),
+            // Right up to it, so interact reaches it.
+            Why::Board(v) if let Some(car) = self.vehicle(v) => {
+                let (dx, dz) = (car.now.pos[0] - me.pos[0], car.now.pos[2] - me.pos[2]);
+                let d = dx.hypot(dz);
+                if d > 0.3 {
+                    return Legs::walk([dx / d, dz / d]);
+                }
+            }
             _ => self.goal = None,
         }
         Legs::default()
+    }
+
+    /// Which way to step to get out of the path of a vehicle fast enough to
+    /// run us over, if one's coming.
+    fn dodge_vehicles(&self, me: &EntityState, map: &Map) -> Option<[f32; 2]> {
+        let middle = add(me.pos, [0.0, PLAYER_HEIGHT / 2.0, 0.0]);
+        let mut worst: Option<(f32, [f32; 2])> = None;
+        for v in &self.vehicles {
+            let u = [v.vel[0], v.vel[2]];
+            let speed = u[0].hypot(u[1]);
+            if speed < ROADKILL_SPEED * 0.8 || (v.now.pos[1] - middle[1]).abs() > 4.0 {
+                continue;
+            }
+            // Where it passes nearest, going straight on.
+            let r = [middle[0] - v.now.pos[0], middle[2] - v.now.pos[2]];
+            let t = (r[0] * u[0] + r[1] * u[1]) / (speed * speed);
+            let side = [r[0] - u[0] * t, r[1] - u[1] * t];
+            let gap = side[0].hypot(side[1]);
+            if !(0.0..DODGE_SECS).contains(&t) || gap > vehicle_half_width(v.now.kind) + DODGE_GAP {
+                continue;
+            }
+            // Away from its line, or to its left when dead ahead of it.
+            let away = if gap > 0.1 { [side[0] / gap, side[1] / gap] } else { [-u[1] / speed, u[0] / speed] };
+            if worst.is_none_or(|(w, _)| t < w) {
+                worst = Some((t, away));
+            }
+        }
+        let (_, away) = worst?;
+        let back = [-away[0], -away[1]];
+        Some(if clear_ahead(map, me, away) || !clear_ahead(map, me, back) { away } else { back })
     }
 
     /// Moving in a fight. The lower levels stand and shoot. Better bots
@@ -744,6 +869,7 @@ impl Brain {
             let gone = match g.why {
                 Why::Pickup(i) => self.pickup_gain(me, i) <= 0.0,
                 Why::Heal(i) => me.health >= MAX_HEALTH || self.health_packs.get(i) != Some(&true),
+                Why::Board(v) => !self.boardable(v, Some(nav.pos(g.node))),
                 _ => false,
             };
             if tick >= g.until || gone || self.stuck >= 3 {
@@ -771,8 +897,75 @@ impl Brain {
         if new.is_some() {
             self.goal = new;
         } else if self.goal.is_none() {
-            self.goal = self.wander(me, nav).map(|node| Goal { node, until: tick + WANDER_TICKS, why: Why::Wander });
+            self.goal = match self.best_vehicle(me, nav) {
+                Some((v, node)) if self.rng.chance(self.skill.boards) => {
+                    Some(Goal { node, until: tick + PICKUP_TICKS, why: Why::Board(v) })
+                }
+                _ => self.wander(me, nav).map(|node| Goal { node, until: tick + WANDER_TICKS, why: Why::Wander }),
+            };
         }
+    }
+
+    /// The nearest empty vehicle it would drive, and the node under it.
+    fn best_vehicle(&self, me: &EntityState, nav: &Nav) -> Option<(u8, u32)> {
+        if self.left_vehicle.is_some_and(|t| self.tick.wrapping_sub(t) < BOARD_AGAIN_TICKS) {
+            return None;
+        }
+        self.vehicles
+            .iter()
+            .filter(|v| self.boardable(v.now.id, None))
+            .map(|v| (len(sub(v.now.pos, me.pos)), v))
+            .filter(|&(d, _)| d < BOARD_RANGE)
+            .filter_map(|(d, v)| {
+                let ground = sub(v.now.pos, [0.0, v.now.kind.stats().ride_height, 0.0]);
+                Some((d, v.now.id, nav.nearest(ground).filter(|&n| nav.nodes[n as usize].reachable)?))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, v, node)| (v, node))
+    }
+
+    /// True if vehicle `v` is there to be driven, by this bot: nobody's in
+    /// it, it's upright, still and not badly damaged, and (if given) still
+    /// near `at`.
+    fn boardable(&self, v: u8, at: Option<Vec3>) -> bool {
+        let Some(car) = self.vehicle(v) else { return false };
+        let can = match car.now.kind {
+            VehicleKind::Plane => self.skill.flies,
+            _ => self.skill.drives,
+        };
+        let empty = !self.players.iter().flatten().any(|s| s.now.vehicle == Some(v));
+        let upright = vehicle::rotate(car.now.rot, [0.0, 1.0, 0.0])[1] > 0.8;
+        let near = at.is_none_or(|p| flat_dist(car.now.pos, p) < 3.0);
+        let whole = car.now.health >= car.now.kind.stats().health / 3;
+        can && empty && upright && whole && len(car.vel) < 1.5 && near
+    }
+
+    /// True if interact would get into vehicle `v`: it's in reach, and no
+    /// weapon we'd pick up is nearer.
+    fn in_reach(&self, me: &EntityState, v: u8) -> bool {
+        let Some(car) = self.vehicle(v) else { return false };
+        let middle = add(me.pos, [0.0, PLAYER_HEIGHT / 2.0, 0.0]);
+        let d = vehicle::distance(car.now.kind, car.now.pos, car.now.rot, middle);
+        let map = self.map.as_deref();
+        let weapon_nearer = map.is_some_and(|map| {
+            (0..self.pickups.len().min(map.weapons.len())).any(|i| {
+                let w = self.pickups[i];
+                w.is_some() && !me.weapons.contains(&w) && len(sub(map.weapons[i].pos, me.pos)) <= PICKUP_RADIUS.min(d)
+            })
+        });
+        d <= VEHICLE_REACH - 0.1 && !weapon_nearer
+    }
+
+    fn vehicle(&self, id: u8) -> Option<&SeenVehicle> {
+        self.vehicles.iter().find(|v| v.now.id == id)
+    }
+
+    /// True if one of our teammates is in vehicle `v`, so shots can't hurt
+    /// it.
+    fn friend_in(&self, v: u8) -> bool {
+        self.players.iter().enumerate().any(|(id, s)| {
+            s.as_ref().is_some_and(|s| s.now.vehicle == Some(v)) && id != self.id as usize && !self.enemy(id as u8)
+        })
     }
 
     /// Somewhere to wander to: a weapon spawner now and then, since that's
@@ -844,15 +1037,18 @@ impl Brain {
         if me.weapons.contains(&Some(w)) {
             return 0.0;
         }
-        let worst = me.weapons.iter().map(|h| h.map_or(0.0, |h| self.value(h, None))).fold(f32::MAX, f32::min);
-        self.value(w, None) - worst
+        let worst = me.weapons.iter().map(|h| h.map_or(0.0, |h| self.value(h, None, false))).fold(f32::MAX, f32::min);
+        self.value(w, None, false) - worst
     }
 
     /// How much the bot likes a weapon, for a fight at `dist` if there is
     /// one. A good shot likes the sniper's one-shot kills up close too.
-    fn value(&self, w: Weapon, dist: Option<f32>) -> f32 {
+    fn value(&self, w: Weapon, dist: Option<f32>, armoured: bool) -> f32 {
         let d = dist.unwrap_or(12.0);
         match w {
+            // Against a vehicle, what does the most damage.
+            Weapon::Rocket if armoured && d >= SPLASH_RADIUS + 1.0 => 2.0,
+            Weapon::Sniper if armoured => 1.2,
             Weapon::Pistol => 1.0,
             // Spraying suits a poor shot.
             Weapon::Rifle if self.skill.level <= 4 => 1.1,
@@ -873,8 +1069,9 @@ impl Brain {
     }
 
     /// Swap and interact for this input: picking up the weapon it's walked
-    /// to, or swapping to the weapon that suits the fight better.
-    fn handle_weapons(&mut self, me: &EntityState, map: &Map, fight: Option<f32>) -> u8 {
+    /// to, or swapping to the weapon that suits the fight better. `fight` is
+    /// how far off the target is, and whether they're in a vehicle.
+    fn handle_weapons(&mut self, me: &EntityState, map: &Map, fight: Option<(f32, bool)>) -> u8 {
         let slot = me.active_slot as usize;
         let (held, other) = (me.weapons[slot], me.weapons[1 - slot]);
         if let Some(Goal { why: Why::Pickup(i), .. }) = self.goal
@@ -885,7 +1082,7 @@ impl Brain {
             if d <= PICKUP_RADIUS - 0.2 && !self.vehicle_nearer(me, d) {
                 // A pickup replaces the weapon in hand, so hold the worse one.
                 if let (Some(h), Some(o)) = (held, other)
-                    && self.value(h, None) > self.value(o, None)
+                    && self.value(h, None, false) > self.value(o, None, false)
                 {
                     return self.press(BTN_SWAP);
                 }
@@ -896,8 +1093,9 @@ impl Brain {
         if !self.skill.arms || self.tick.wrapping_sub(self.last_swap) < 2 * SECOND / 3 {
             return 0;
         }
-        let mut here = held.map_or(0.0, |h| self.value(h, fight));
-        let mut there = self.value(o, fight);
+        let (dist, armoured) = (fight.map(|(d, _)| d), fight.is_some_and(|(_, a)| a));
+        let mut here = held.map_or(0.0, |h| self.value(h, dist, armoured));
+        let mut there = self.value(o, dist, armoured);
         // A good shot swaps off a sniper that's waiting to fire, and not
         // back to one.
         if self.skill.level >= 7 && fight.is_some() {
@@ -919,7 +1117,7 @@ impl Brain {
     /// would get into it instead.
     fn vehicle_nearer(&self, me: &EntityState, d: f32) -> bool {
         let middle = add(me.pos, [0.0, PLAYER_HEIGHT / 2.0, 0.0]);
-        self.vehicles.iter().any(|v| {
+        self.vehicles.iter().map(|v| &v.now).any(|v| {
             let reach = vehicle::distance(v.kind, v.pos, v.rot, middle);
             reach <= VEHICLE_REACH && reach < d
         })
@@ -1006,14 +1204,24 @@ impl Brain {
     /// Finishes an input: the wobble, the view, and the walk turned into
     /// the view's frame.
     fn output(&mut self, walk: [f32; 2], buttons: u8) -> Input {
+        self.drift();
+        let [move_x, move_y] = view_frame(walk, self.view()[0]);
+        self.input(move_x, move_y, buttons)
+    }
+
+    /// Moves the aim's wobble on a tick.
+    fn drift(&mut self) {
         let a = DT / WOBBLE_TIME;
         let spread = if self.skill.moves { self.skill.wobble * self.shake } else { 0.0 };
         for w in &mut self.wobble {
             *w += -*w * a + spread * (2.0 * a).sqrt() * self.rng.normal();
         }
         self.shake = 1.0;
+    }
+
+    /// An input with these controls and the current view.
+    fn input(&mut self, move_x: f32, move_y: f32, buttons: u8) -> Input {
         let [yaw, pitch] = self.view();
-        let [move_x, move_y] = view_frame(walk, yaw);
         self.buttons = buttons;
         Input {
             seq: 0,
@@ -1033,6 +1241,11 @@ impl Brain {
     }
 }
 
+/// How far a vehicle's boxes reach to its side (m).
+fn vehicle_half_width(kind: VehicleKind) -> f32 {
+    kind.stats().boxes.iter().map(|b| b.centre[0].abs() + b.half[0]).fold(0.0, f32::max)
+}
+
 /// A world X/Z walk as an input's move_x and move_y for a player facing
 /// `yaw`.
 fn view_frame(walk: [f32; 2], yaw: f32) -> [f32; 2] {
@@ -1041,11 +1254,15 @@ fn view_frame(walk: [f32; 2], yaw: f32) -> [f32; 2] {
     [walk[0] * cos - walk[1] * sin, -walk[0] * sin - walk[1] * cos]
 }
 
-/// The middle of the head and of the chest of player `e` if they were at
-/// `pos`, standing, sprinting or crouched.
-fn marks(e: &EntityState, pos: Vec3) -> [Vec3; 2] {
-    let low = if e.crouched { CROUCH_DROP } else { 0.0 };
-    [head_centre(pos, e.yaw, e.sprinting, e.crouched), add(pos, [0.0, 1.0 - low, 0.0])]
+/// The middle of a vehicle's body and of the box on top, if that's not too
+/// thin to aim at (a plane's wings are), with each one's smallest half size.
+fn vehicle_marks(v: &VehicleState) -> [(Vec3, f32); 2] {
+    let boxes = v.kind.stats().boxes;
+    let mark = |b: &LocalBox| {
+        (add(v.pos, vehicle::rotate(v.rot, b.centre)), b.half.into_iter().fold(f32::MAX, f32::min))
+    };
+    let top = boxes.get(1).filter(|b| b.half.iter().all(|&h| h >= 0.25)).unwrap_or(&boxes[0]);
+    [mark(&boxes[0]), mark(top)]
 }
 
 /// True if someone whose head and chest are at `marks` is in view from
@@ -1090,4 +1307,73 @@ fn pitch_of(d: Vec3) -> f32 {
 /// An angle in -PI..PI.
 fn wrap(a: f32) -> f32 {
     (a + PI).rem_euclid(TAU) - PI
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{VehicleKind, VEHICLE_COLOUR};
+
+    fn me_at(pos: Vec3) -> EntityState {
+        EntityState {
+            player_id: 0,
+            pos,
+            vel_y: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            health: MAX_HEALTH,
+            alive: true,
+            sprinting: false,
+            crouched: false,
+            zoomed: false,
+            frozen: false,
+            weapons: [Some(Weapon::Pistol), None],
+            active_slot: 0,
+            cooldowns: [0; 2],
+            spray: 0,
+            vehicle: None,
+            seat: 0,
+        }
+    }
+
+    /// A brain on open ground that's seen a car at `from` and then at `to`
+    /// a tick later, going `kind`'s way.
+    fn watching(kind: VehicleKind, from: Vec3, to: Vec3) -> (Brain, EntityState, Map) {
+        let map = Map::parse("lansgibbing-map 1\nname open\nbounds -50 -50 50 50\nspawn 0 0 0 0\n").unwrap();
+        let mut b = Brain::new(0, 8, 1);
+        b.set_map(Arc::new(map.clone()));
+        let me = me_at([0.0; 3]);
+        for (tick, pos) in [(1, from), (2, to)] {
+            let car = VehicleState {
+                id: 0,
+                kind,
+                pos,
+                rot: [0.0, 0.0, 0.0, 1.0],
+                health: kind.stats().health,
+                colour: VEHICLE_COLOUR,
+                aim: [0.0; 2],
+            };
+            b.handle(&ServerMsg::Snapshot { tick, last_input_seq: 0, entities: vec![me], vehicles: vec![car] });
+        }
+        (b, me, map)
+    }
+
+    #[test]
+    fn bots_step_out_of_the_way_of_a_car_coming_at_them() {
+        // 16 m/s down Z, passing half a metre to our left.
+        let step = 16.0 / TICK_RATE as f32;
+        let (b, me, map) = watching(VehicleKind::Car, [-0.5, 0.75, -15.0], [-0.5, 0.75, -15.0 + step]);
+        let away = b.dodge_vehicles(&me, &map).expect("no dodge");
+        assert!(away[0] > 0.9, "stepped {away:?}");
+    }
+
+    #[test]
+    fn bots_stand_their_ground_when_a_car_goes_past() {
+        let step = 16.0 / TICK_RATE as f32;
+        // Going away, and passing well wide.
+        let (b, me, map) = watching(VehicleKind::Car, [0.0, 0.75, 5.0], [0.0, 0.75, 5.0 + step]);
+        assert_eq!(b.dodge_vehicles(&me, &map), None);
+        let (b, me, map) = watching(VehicleKind::Car, [8.0, 0.75, -15.0], [8.0, 0.75, -15.0 + step]);
+        assert_eq!(b.dodge_vehicles(&me, &map), None);
+    }
 }
