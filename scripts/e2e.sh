@@ -37,8 +37,9 @@ $srv --bind 127.0.0.1:7793 --spawn-weapon pistol --map "$lane" --lobby 0 --no-db
 $srv --bind 127.0.0.1:7792 --spawn-weapon pistol --map "$lane" --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
 # The only server that adds bots of its own: one, which walks about.
 $srv --bind 127.0.0.1:7791 --spawn-weapon pistol --map maps/duel.map --lobby 2 --bot-skill 1 --no-db --no-admin 2>/dev/null & pids+=($!)
-# A full game of good bots for the client's smoke test.
-$srv --bind 127.0.0.1:7790 --spawn-weapon pistol --lobby 6 --bot-skill 8 --no-db --no-admin 2>/dev/null & pids+=($!)
+# A full game of good bots for the client's smoke test, on a map with hulls
+# as well as boxes, so the client draws both.
+$srv --bind 127.0.0.1:7790 --spawn-weapon pistol --map maps/ramps.map --lobby 6 --bot-skill 8 --no-db --no-admin 2>/dev/null & pids+=($!)
 for port in $(seq 7790 7799); do scripts/wait-udp.sh "$port"; done
 
 bot --server 127.0.0.1:7799 --name ada
@@ -64,8 +65,9 @@ bot --server 127.0.0.1:7797 --name big
 # The server's bot joins once someone's playing, and the game sees it.
 bot --server 127.0.0.1:7791 --name lonely --players 2
 
-# Up a ramp (a rotated box) onto a 2 m platform, jumping on the way, and
-# partway down the far side, with prediction exact all the way.
+# Up a ramp (a wedge-shaped hull) onto a 2 m platform, jumping on the way,
+# and partway down the far side (a rotated box), with prediction exact all
+# the way.
 bot --server 127.0.0.1:7794 --name climber --climb 1.99
 
 # Lag compensation: shots aimed 0.2 m behind a strafing target's centre

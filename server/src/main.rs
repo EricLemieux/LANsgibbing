@@ -108,9 +108,12 @@ fn main() {
     let map = Map::load(map_path.as_ref()).unwrap_or_else(|e| fail(&format!("can't load map {map_path}: {e}")));
     let boxes = map.boxes.len() + map.obbs.len();
     eprintln!(
-        "map {:?}: {boxes} boxes ({} rotated), {} spawns, {} weapon spawners, {} health packs, {} barrels",
+        "map {:?}: {boxes} boxes ({} rotated), {} hulls ({} collision axes), {} spawns, {} weapon spawners, \
+         {} health packs, {} barrels",
         map.name,
         map.obbs.len(),
+        map.hulls.len(),
+        map.hulls.iter().map(|h| h.axes()).sum::<usize>(),
         map.spawns.len(),
         map.weapons.len(),
         map.health_packs.len(),

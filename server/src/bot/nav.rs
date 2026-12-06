@@ -71,7 +71,8 @@ impl Nav {
         let cell = ((x1 - x0) * (z1 - z0) / MAX_CELLS).sqrt().max(CELL);
         let cols = ((x1 - x0) / cell).ceil().max(1.0) as usize;
         let rows = ((z1 - z0) / cell).ceil().max(1.0) as usize;
-        let tops = map.boxes.iter().map(|b| b.max[1]).chain(map.obbs.iter().map(|o| o.centre[1] + len(o.half)));
+        let tops = map.boxes.iter().map(|b| b.max[1]).chain(map.obbs.iter().map(|o| o.top()));
+        let tops = tops.chain(map.hulls.iter().map(|h| h.top()));
         let top = tops.fold(0.0, f32::max) + 1.0;
         let mut nav = Nav { min: [x0, z0], cell, cols, rows, cells: Vec::new(), nodes: Vec::new(), edges: Vec::new() };
         for r in 0..rows {

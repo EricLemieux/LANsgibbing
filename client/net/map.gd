@@ -2,8 +2,8 @@ extends RefCounted
 ## Map data and collision, mirrored from server/src/map.rs. The server sends
 ## the map text in MapData; prediction uses `walk_axis`, `sweep_axis`,
 ## `snap_down`, `on_ground` and `player_fits`, so they must make the same
-## decisions as the Rust versions. See map.rs for how rotated boxes collide,
-## and how they collide with crouched players, whose collision box is
+## decisions as the Rust versions. See map.rs for how rotated boxes and hulls
+## collide, and how they collide with crouched players, whose collision box is
 ## CROUCH_DROP shorter. Queries test only the boxes the grid lists near them,
 ## as in map.rs, which gives the same answers as testing them all.
 
@@ -22,6 +22,12 @@ const NO_HIT := Vector4(0, 0, 0, INF)
 const GRID_CELL := 4.0
 ## Room the grid adds round each box. Same as GRID_MARGIN in map.rs.
 const GRID_MARGIN := 0.01
+## Hull limits and tolerance, as in map.rs.
+const MAX_HULLS := 512
+const MAX_HULL_VERTS := 64
+const MAX_HULL_FACES := 32
+const MAX_HULL_AXES := 128
+const HULL_TOLERANCE := 1e-3
 
 var name := ""
 ## Play area on X and Z: (min_x, min_z, max_x, max_z). The floor is y = 0.
@@ -33,25 +39,44 @@ var box_max := PackedVector3Array()
 var obb_centre := PackedVector3Array()
 var obb_half := PackedVector3Array()
 var obb_axes := PackedVector3Array()
-## Bounds of the positions where the player would overlap each rotated box,
-## and 1 if it's turned only about Y.
-var obb_min := PackedVector3Array()
-var obb_max := PackedVector3Array()
-var obb_upright := PackedByteArray()
+## Hulls. Hull i's vertices are hull_verts[hull_vert_first[i]] up to
+## hull_verts[hull_vert_first[i + 1]], and its faces are hull_face_first[i] up
+## to hull_face_first[i + 1]. Face f's outward unit normal is hull_normal[f],
+## its plane hull_normal[f].dot(p) = hull_d[f], and its corners, counter-
+## clockwise seen from outside, are hull_verts[hull_corners[k]] for k from
+## hull_corner_first[f] up to hull_corner_first[f + 1].
+var hull_verts := PackedVector3Array()
+var hull_vert_first := PackedInt32Array([0])
+var hull_face_first := PackedInt32Array([0])
+var hull_normal := PackedVector3Array()
+var hull_d := PackedFloat32Array()
+var hull_corners := PackedInt32Array()
+var hull_corner_first := PackedInt32Array([0])
 ## Each box's colour from its `colour RRGGBB`, or NO_COLOUR (box_colour for
-## axis-aligned boxes, obb_colour for rotated ones, in the same order).
+## axis-aligned boxes, obb_colour for rotated ones, hull_colour for hulls, in
+## the same order).
 var box_colour := PackedColorArray()
 var obb_colour := PackedColorArray()
-## Rotated box i's other faces are slabs obb_slabs[i] to obb_slabs[i + 1] - 1:
-## positions p with slab_lo < slab_n.dot(p) < slab_hi.
-var obb_slabs := PackedInt32Array([0])
+var hull_colour := PackedColorArray()
+## The regions of the positions where the player would overlap each rotated
+## box, then each hull: shape i is rotated box i, or hull i - obb_centre.size().
+## shape_min and shape_max bound it along the world axes, and its other faces
+## are slabs shape_slabs[i] to shape_slabs[i + 1] - 1: positions p with
+## slab_lo < slab_n.dot(p) < slab_hi. shape_upright is 1 if every side is
+## vertical and as tall as the solid.
+var shape_min := PackedVector3Array()
+var shape_max := PackedVector3Array()
+var shape_upright := PackedByteArray()
+var shape_slabs := PackedInt32Array([0])
 var slab_n := PackedVector3Array()
 var slab_lo := PackedFloat32Array()
 var slab_hi := PackedFloat32Array()
 ## The boxes by where they are on X and Z (see Grid in map.rs). Cell
 ## row * grid_cols + col lists grid_items[grid_cells[i]] up to
 ## grid_items[grid_cells[i + 1]]: every box whose region reaches into it,
-## axis-aligned boxes by index and rotated ones after them, ascending.
+## axis-aligned boxes by index, rotated ones after them and hulls after those,
+## ascending. Rotated boxes and hulls are numbered box_min.size() + their
+## shape index.
 var grid_min := Vector2.ZERO
 var grid_cols := 0
 var grid_rows := 0
@@ -78,6 +103,9 @@ static func parse(text: String):
 	var m = load("res://net/map.gd").new()
 	var lines := text.split("\n")
 	var saw_magic := false
+	# Hulls go after every rotated box in the shape arrays, so they're built
+	# once all the lines are read: [line number, vertices, faces].
+	var hulls := []
 	for i in lines.size():
 		var line := lines[i].get_slice("#", 0).strip_edges()
 		if line.is_empty():
@@ -103,14 +131,25 @@ static func parse(text: String):
 		if words[0] == "vehicle" and words.size() == 6:
 			vehicle_name = words[5]
 			words = words.slice(0, 5)
-		# `box ... colour RRGGBB`
+		# `box ... colour RRGGBB` and `hull ... colour RRGGBB`
 		var colour := NO_COLOUR
-		if words[0] == "box" and words.size() >= 3 and words[-2] == "colour":
+		if (words[0] == "box" or words[0] == "hull") and words.size() >= 3 and words[-2] == "colour":
 			if words[-1].length() != 6 or not words[-1].is_valid_hex_number():
 				m.error = "line %d: colour must be RRGGBB in hex" % (i + 1)
 				return m
 			colour = Color.html(words[-1])
 			words = words.slice(0, -2)
+		if words[0] == "hull":
+			var hull := _parse_hull(words.slice(1))
+			if hull.is_empty():
+				m.error = "line %d: bad hull" % (i + 1)
+				return m
+			if hulls.size() == MAX_HULLS:
+				m.error = "line %d: more than %d hulls" % [i + 1, MAX_HULLS]
+				return m
+			hulls.append([i + 1, hull[0], hull[1]])
+			m.hull_colour.append(colour)
+			continue
 		var nums := []
 		if words[0] != "name":
 			for w in words.slice(1):
@@ -184,13 +223,43 @@ static func parse(text: String):
 	elif m.name.is_empty() or m.bounds == Vector4.ZERO:
 		m.error = "missing name or bounds"
 	else:
+		for hull in hulls:
+			var why: String = m._add_hull(hull[1], hull[2])
+			if not why.is_empty():
+				m.error = "line %d: hull %s" % [hull[0], why]
+				return m
 		m._build_grid()
 	return m
 
 
-## Axis-aligned and rotated boxes together.
+## A hull statement's words after `hull` (and before any colour), as
+## [vertices, faces], each face a PackedInt32Array of vertex indices. Empty if
+## a number or index doesn't parse; _add_hull checks the rest.
+static func _parse_hull(words: PackedStringArray) -> Array:
+	var verts := PackedVector3Array()
+	var faces: Array[PackedInt32Array] = []
+	var coords := []
+	for w in words:
+		if w == "|":
+			faces.append(PackedInt32Array())
+		elif faces.is_empty():
+			if not w.is_valid_float():
+				return []
+			coords.append(w.to_float())
+		elif w.is_valid_int() and w.to_int() >= 0:
+			faces[-1].append(w.to_int())
+		else:
+			return []
+	if coords.size() % 3 != 0:
+		return []
+	for k in range(0, coords.size(), 3):
+		verts.append(Vector3(coords[k], coords[k + 1], coords[k + 2]))
+	return [verts, faces]
+
+
+## Axis-aligned and rotated boxes and hulls together.
 func box_count() -> int:
-	return box_min.size() + obb_centre.size()
+	return box_min.size() + shape_min.size()
 
 
 ## Clamps a player position so their collision box stays in bounds.
@@ -216,7 +285,7 @@ func player_fits(pos: Vector3, crouched := false) -> bool:
 			return false
 	var shrink := _shrink(crouched)
 	for k in range(split, near.size()):
-		if _obb_contains(near[k] - box_min.size(), pos, shrink):
+		if _shape_contains(near[k] - box_min.size(), pos, shrink):
 			return false
 	return true
 
@@ -229,7 +298,7 @@ static func player_height(crouched: bool) -> float:
 ## Moves a player along one axis (0 = X, 1 = Y, 2 = Z), stopping at the first
 ## box in the way. Returns [new position, whether a box stopped it, whether
 ## that box's sides are taller than a step, the outward normal of the rotated
-## box face that stopped it or Vector3.ZERO].
+## box or hull face that stopped it or Vector3.ZERO].
 func sweep_axis(pos: Vector3, axis: int, delta: float, crouched := false) -> Array:
 	var me_min := _player_min(pos)
 	var me_max := _player_max(pos, crouched)
@@ -265,23 +334,23 @@ func sweep_axis(pos: Vector3, axis: int, delta: float, crouched := false) -> Arr
 	var step_top := pos.y + P.STEP_HEIGHT + COLLISION_EPS
 	var wall := blocked and top > step_top
 	var normal := Vector3.ZERO
-	if delta != 0.0 and not obb_centre.is_empty():
+	if delta != 0.0 and not shape_min.is_empty():
 		var s := signf(delta)
 		var dir := Vector3.ZERO
 		dir[axis] = s
 		var shrink := _shrink(crouched)
 		for k in range(split, near.size()):
 			var i := near[k] - box_min.size()
-			if not _inside_except(obb_min[i], obb_max[i], pos, axis):
+			if not _inside_except(shape_min[i], shape_max[i], pos, axis):
 				continue
-			var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, dir, shrink)
+			var e := _enter(shape_min[i], shape_max[i], shape_slabs[i], shape_slabs[i + 1], pos, dir, shrink)
 			if e.w == INF:
 				continue
 			var limit: float = pos[axis] + s * e.w
 			if (s > 0.0 and limit < target) or (s < 0.0 and limit > target):
 				target = limit
 				blocked = true
-				wall = obb_upright[i] == 1 and obb_max[i].y > step_top
+				wall = shape_upright[i] == 1 and shape_max[i].y > step_top
 				normal = Vector3(e.x, e.y, e.z)
 	pos[axis] = target
 	return [pos, blocked, wall, normal]
@@ -289,7 +358,8 @@ func sweep_axis(pos: Vector3, axis: int, delta: float, crouched := false) -> Arr
 
 ## Moves a player along X or Z, then deals with whatever stopped them: a
 ## `resting` player steps up onto it if that gets farther and lands on
-## walkable ground, and a steep rotated face makes them slide along it.
+## walkable ground, and a steep rotated box or hull face makes them slide
+## along it.
 ## Mirrors walk_axis in map.rs.
 func walk_axis(pos: Vector3, axis: int, delta: float, resting: bool, crouched := false) -> Vector3:
 	var flat: Array = sweep_axis(pos, axis, delta, crouched)
@@ -339,9 +409,9 @@ func on_ground(pos: Vector3, crouched := false) -> bool:
 	var shrink := _shrink(crouched)
 	for k in range(split, near.size()):
 		var i := near[k] - box_min.size()
-		if not _inside_except(obb_min[i], obb_max[i], pos, 1):
+		if not _inside_except(shape_min[i], shape_max[i], pos, 1):
 			continue
-		var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, Vector3.DOWN, shrink)
+		var e := _enter(shape_min[i], shape_max[i], shape_slabs[i], shape_slabs[i + 1], pos, Vector3.DOWN, shrink)
 		if e.w <= COLLISION_EPS and e.y >= P.WALKABLE_NORMAL_Y:
 			return true
 	return false
@@ -408,6 +478,8 @@ func raycast(origin: Vector3, dir: Vector3, max_t: float) -> float:
 			var hit := -1.0
 			if i < box_min.size():
 				hit = _ray_box(origin, dir, box_min[i], box_max[i])
+			elif i >= box_min.size() + obb_centre.size():
+				hit = _ray_hull(i - box_min.size() - obb_centre.size(), origin, dir)
 			else:
 				# In the box's own frame.
 				i -= box_min.size()
@@ -458,9 +530,9 @@ func _build_grid() -> void:
 	var rects: Array[Rect2] = []
 	for i in box_min.size():
 		rects.append(Rect2(box_min[i].x - r, box_min[i].z - r, 0, 0).expand(Vector2(box_max[i].x + r, box_max[i].z + r)))
-	for i in obb_centre.size():
-		var lo := Vector2(obb_min[i].x - GRID_MARGIN, obb_min[i].z - GRID_MARGIN)
-		rects.append(Rect2(lo, Vector2.ZERO).expand(Vector2(obb_max[i].x + GRID_MARGIN, obb_max[i].z + GRID_MARGIN)))
+	for i in shape_min.size():
+		var lo := Vector2(shape_min[i].x - GRID_MARGIN, shape_min[i].z - GRID_MARGIN)
+		rects.append(Rect2(lo, Vector2.ZERO).expand(Vector2(shape_max[i].x + GRID_MARGIN, shape_max[i].z + GRID_MARGIN)))
 	if rects.is_empty():
 		return
 	var all := rects[0]
@@ -499,7 +571,7 @@ func _span(lo: Vector2, hi: Vector2) -> PackedInt32Array:
 
 
 ## The boxes a player could touch on the way from a to b, in grid numbering
-## (rotated box i is box_min.size() + i), ascending.
+## (shape i is box_min.size() + i), ascending.
 func _near(a: Vector3, b: Vector3) -> PackedInt32Array:
 	var span := _span(Vector2(minf(a.x, b.x), minf(a.z, b.z)), Vector2(maxf(a.x, b.x), maxf(a.z, b.z)))
 	if span.is_empty():
@@ -567,10 +639,138 @@ func _add_obb(lo: Vector3, hi: Vector3, angles: Vector3) -> void:
 	obb_centre.append(centre)
 	obb_half.append(half)
 	obb_axes.append_array(axes)
-	obb_min.append(region_min)
-	obb_max.append(region_max)
-	obb_upright.append(1 if angles.y == 0.0 and angles.z == 0.0 else 0)
-	obb_slabs.append(slab_n.size())
+	shape_min.append(region_min)
+	shape_max.append(region_max)
+	shape_upright.append(1 if angles.y == 0.0 and angles.z == 0.0 else 0)
+	shape_slabs.append(slab_n.size())
+
+
+## Checks a hull and adds it, after every rotated box. Returns why it's
+## rejected, or "" if it isn't. Mirrors Hull::new in map.rs.
+func _add_hull(verts: PackedVector3Array, faces: Array[PackedInt32Array]) -> String:
+	if verts.size() < 4 or verts.size() > MAX_HULL_VERTS:
+		return "takes 4 to %d vertices, got %d" % [MAX_HULL_VERTS, verts.size()]
+	if faces.size() < 4 or faces.size() > MAX_HULL_FACES:
+		return "takes 4 to %d faces, got %d" % [MAX_HULL_FACES, faces.size()]
+	var normals := PackedVector3Array()
+	var used := PackedByteArray()
+	used.resize(verts.size())
+	for f in faces.size():
+		var face := faces[f]
+		if face.size() < 3:
+			return "face %d has fewer than 3 vertices" % f
+		for k in face.size():
+			if face[k] >= verts.size():
+				return "face %d has an index past the last vertex" % f
+			if face.find(face[k]) != k:
+				return "face %d repeats a vertex" % f
+			used[face[k]] = 1
+		var a := verts[face[0]]
+		var c := (verts[face[1]] - a).cross(verts[face[2]] - a)
+		var l := c.length()
+		if l < PARALLEL:
+			return "face %d starts with three vertices in a line" % f
+		var n := c * (1.0 / l)
+		var d := n.dot(a)
+		for k in range(3, face.size()):
+			if absf(n.dot(verts[face[k]]) - d) > HULL_TOLERANCE:
+				return "face %d isn't flat" % f
+		for v in verts:
+			if n.dot(v) - d > HULL_TOLERANCE:
+				return "isn't convex, or face %d is wound clockwise" % f
+		for m in normals:
+			if n.cross(m).length() < PARALLEL and n.dot(m) > 0.0:
+				return "face %d faces the same way as an earlier one" % f
+		normals.append(n)
+		hull_normal.append(n)
+		hull_d.append(d)
+	if used.has(0):
+		return "vertex %d isn't in any face" % used.find(0)
+	# Closed: every edge is one face's a -> b and another's b -> a.
+	var edges := {}
+	for face in faces:
+		for k in face.size():
+			var edge := Vector2i(face[k], face[(k + 1) % face.size()])
+			if edges.has(edge):
+				return "faces don't close up: every edge must be in exactly two faces, once each way"
+			edges[edge] = true
+	for edge: Vector2i in edges:
+		if not edges.has(Vector2i(edge.y, edge.x)):
+			return "faces don't close up: every edge must be in exactly two faces, once each way"
+
+	var dirs := PackedVector3Array()
+	for face in faces:
+		for k in face.size():
+			var e := verts[face[(k + 1) % face.size()]] - verts[face[k]]
+			var l := e.length()
+			if l < PARALLEL:
+				continue
+			e = e * (1.0 / l)
+			var parallel := false
+			for m in dirs:
+				parallel = parallel or e.cross(m).length() < PARALLEL
+			if not parallel:
+				dirs.append(e)
+	var region_min := Vector3.ZERO
+	var region_max := Vector3.ZERO
+	for a in 3:
+		var f := _hull_faces(AXES[a], verts)
+		region_min[a] = f.x
+		region_max[a] = f.y
+	var candidates := normals.duplicate()
+	for w in AXES:
+		for e in dirs:
+			candidates.append(w.cross(e))
+	var first := slab_n.size()
+	for c in candidates:
+		var l := c.length()
+		if l < PARALLEL:
+			continue
+		var n := c * (1.0 / l)
+		var parallel := false
+		for m in AXES:
+			parallel = parallel or n.cross(m).length() < PARALLEL
+		for k in range(first, slab_n.size()):
+			parallel = parallel or n.cross(slab_n[k]).length() < PARALLEL
+		if parallel:
+			continue
+		if slab_n.size() - first + 3 == MAX_HULL_AXES:
+			return "needs more than %d collision axes; give it fewer faces" % MAX_HULL_AXES
+		var f := _hull_faces(n, verts)
+		slab_n.append(n)
+		slab_lo.append(f.x)
+		slab_hi.append(f.y)
+	var upright := 1
+	for n in normals:
+		if n.y != 0.0 and (n.x != 0.0 or n.z != 0.0):
+			upright = 0
+	var base := hull_verts.size()
+	hull_verts.append_array(verts)
+	hull_vert_first.append(hull_verts.size())
+	for face in faces:
+		for k in face:
+			hull_corners.append(base + k)
+		hull_corner_first.append(hull_corners.size())
+	hull_face_first.append(hull_normal.size())
+	shape_min.append(region_min)
+	shape_max.append(region_max)
+	shape_upright.append(upright)
+	shape_slabs.append(slab_n.size())
+	return ""
+
+
+## The positions between a hull region's faces with unit normal n, as (lo, hi).
+static func _hull_faces(n: Vector3, verts: PackedVector3Array) -> Vector2:
+	var lo := INF
+	var hi := -INF
+	for v in verts:
+		var x := n.dot(v)
+		lo = minf(lo, x)
+		hi = maxf(hi, x)
+	var ext: float = P.PLAYER_HALF_WIDTH * (absf(n.x) + absf(n.z)) + P.PLAYER_HEIGHT / 2.0 * absf(n.y)
+	# The player's centre is PLAYER_HEIGHT / 2 above their feet.
+	var off: float = P.PLAYER_HEIGHT / 2.0 * n.y
+	return Vector2(lo - (ext + off), hi + (ext - off))
 
 
 ## The positions between a rotated box region's faces with unit normal n,
@@ -663,22 +863,22 @@ func _cast(pos: Vector3, dir: Vector3, dist: float, crouched: bool) -> Vector3:
 	var shrink := _shrink(crouched)
 	for k in range(split, near.size()):
 		var i := near[k] - box_min.size()
-		var e := _enter(obb_min[i], obb_max[i], obb_slabs[i], obb_slabs[i + 1], pos, dir, shrink)
+		var e := _enter(shape_min[i], shape_max[i], shape_slabs[i], shape_slabs[i + 1], pos, dir, shrink)
 		if e.w < INF:
 			best = minf(best, e.w)
 	return pos + dir * best
 
 
-## True if a player at p, `shrink` shorter than standing, overlaps rotated
-## box i by more than COLLISION_EPS. Mirrors Obb::contains in map.rs.
-func _obb_contains(i: int, p: Vector3, shrink: float) -> bool:
-	for k in range(obb_slabs[i] - 3, obb_slabs[i + 1]):
+## True if a player at p, `shrink` shorter than standing, overlaps shape i
+## by more than COLLISION_EPS. Mirrors Shape::contains in map.rs.
+func _shape_contains(i: int, p: Vector3, shrink: float) -> bool:
+	for k in range(shape_slabs[i] - 3, shape_slabs[i + 1]):
 		var n: Vector3
 		var faces: Vector2
-		if k < obb_slabs[i]:
-			var a := k - obb_slabs[i] + 3
+		if k < shape_slabs[i]:
+			var a := k - shape_slabs[i] + 3
 			n = AXES[a]
-			faces = _shrunk(n, obb_min[i][a], obb_max[i][a], shrink)
+			faces = _shrunk(n, shape_min[i][a], shape_max[i][a], shrink)
 		else:
 			n = slab_n[k]
 			faces = _shrunk(n, slab_lo[k], slab_hi[k], shrink)
@@ -693,7 +893,7 @@ static func _shrink(crouched: bool) -> float:
 	return P.CROUCH_DROP if crouched else 0.0
 
 
-## A rotated box region's face pair (lo, hi) along unit n, built for standing
+## A rotated box or hull region's face pair (lo, hi) along unit n, built for standing
 ## players, moved for one `shrink` shorter. Mirrors shrunk() in map.rs.
 static func _shrunk(n: Vector3, lo: float, hi: float, shrink: float) -> Vector2:
 	return Vector2(lo + shrink * maxf(n.y, 0.0), hi - shrink * maxf(-n.y, 0.0))
@@ -724,6 +924,28 @@ static func _inside_except(r_min: Vector3, r_max: Vector3, p: Vector3, skip: int
 		if not (p[i] > r_min[i] + COLLISION_EPS and p[i] < r_max[i] - COLLISION_EPS):
 			return false
 	return true
+
+
+## Distance along a unit ray to hull i: where it has entered every face's
+## plane. -1 if it misses or starts inside. Mirrors Hull::ray in map.rs.
+func _ray_hull(i: int, origin: Vector3, dir: Vector3) -> float:
+	var t0 := -INF
+	var t1 := INF
+	for f in range(hull_face_first[i], hull_face_first[i + 1]):
+		var n := hull_normal[f]
+		# How far outside the plane the ray starts.
+		var x := n.dot(origin) - hull_d[f]
+		var v := n.dot(dir)
+		if absf(v) < 1e-8:
+			if x > 0.0:
+				return -1.0
+			continue
+		var t := -x / v
+		if v < 0.0:
+			t0 = maxf(t0, t)
+		else:
+			t1 = minf(t1, t)
+	return t0 if t0 <= t1 and t0 >= 0.0 else -1.0
 
 
 ## Slab test. Returns the entry distance, or -1 if the ray misses or starts

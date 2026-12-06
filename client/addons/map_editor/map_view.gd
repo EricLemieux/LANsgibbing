@@ -24,7 +24,8 @@ const P := preload("res://net/protocol.gd")
 enum Tool { SELECT, MOVE, ROTATE, SCALE }
 ## Handles are Vector3i(kind, axis, side): AXIS and PLANE (axis is the
 ## plane's normal) move, VIEW moves across the screen, BODY slides a node
-## along the floor, RING turns and FACE (side ±1) resizes a block.
+## along the floor, RING turns and FACE (side ±1) resizes a block, wedge or
+## pillar.
 enum { NONE, AXIS, PLANE, VIEW, BODY, RING, FACE }
 enum Nav { NONE, ORBIT, PAN }
 
@@ -220,6 +221,42 @@ func frame(all := false) -> void:
 	_update_camera()
 
 
+## The size the Map tab resizes a node by: a CSGBox3D block's, a wedge's
+## (PrismMesh), or a pillar's (CylinderMesh) as (diameter, height,
+## diameter). Zero for anything else.
+static func size_of(node: Node) -> Vector3:
+	if node is CSGBox3D:
+		return node.size
+	if node is MeshInstance3D and node.mesh is PrismMesh:
+		return node.mesh.size
+	if node is MeshInstance3D and node.mesh is CylinderMesh:
+		var d: float = node.mesh.bottom_radius * 2
+		return Vector3(d, node.mesh.height, d)
+	return Vector3.ZERO
+
+
+## True if the node's X and Z sizes go together (a pillar is round).
+static func round_size(node: Node) -> bool:
+	return node is MeshInstance3D and node.mesh is CylinderMesh
+
+
+## What to set to give a node from size_of size `v`: [property, value]. A
+## mesh is copied, so nodes that shared it keep theirs.
+static func resized(node: Node, v: Vector3) -> Array:
+	v = v.max(Vector3.ONE * MIN_SIZE)
+	if node is CSGBox3D:
+		return ["size", v]
+	var mesh: PrimitiveMesh = node.mesh.duplicate()
+	if mesh is PrismMesh:
+		mesh.size = v
+	elif mesh is CylinderMesh:
+		# A pillar that narrows keeps its taper.
+		mesh.top_radius *= v.x / 2 / mesh.bottom_radius
+		mesh.bottom_radius = v.x / 2
+		mesh.height = v.y
+	return ["mesh", mesh]
+
+
 ## Where a new node should go: the surface under the middle of the view (a
 ## block's top or the floor), snapped to the grid across X and Z.
 func drop_point() -> Vector3:
@@ -227,7 +264,7 @@ func drop_point() -> Vector3:
 	var d := _camera.project_ray_normal(size / 2)
 	var best := INF
 	for item in _items:
-		if item.kind == MapExport.Kind.BOX:
+		if item.kind == MapExport.Kind.BOX or item.kind == MapExport.Kind.HULL:
 			for s in _shapes(item.node, item.kind):
 				best = minf(best, _ray_box(s[0], s[1], o, d))
 	if d.y < -1e-4:
@@ -520,12 +557,13 @@ func _scan() -> void:
 	var bounds := AABB()
 	var any := false
 	for item in _items:
-		if item.kind == MapExport.Kind.BOX:
+		if item.kind == MapExport.Kind.BOX or item.kind == MapExport.Kind.HULL:
 			for s in _shapes(item.node, item.kind):
 				var b: AABB = s[0] * s[1]
 				bounds = b if not any else bounds.merge(b)
 				any = true
-	# The floor spans the play area the exporter writes: all boxes on X and Z.
+	# The floor spans the play area the exporter writes: all boxes and hulls
+	# on X and Z.
 	if _floor.is_valid():
 		RenderingServer.instance_set_visible(_floor, any)
 		if any:
@@ -579,6 +617,10 @@ func _shapes(node: Node3D, kind: int) -> Array:
 		MapExport.Kind.BOX:
 			var s := MapExport.box_size(node)
 			return [[node.global_transform, AABB(-s / 2, s)]]
+		MapExport.Kind.HULL:
+			# Picked by the box round the mesh, which is close enough for the
+			# shapes the palette makes.
+			return [[node.global_transform, node.mesh.get_aabb()]]
 		MapExport.Kind.SPAWN:
 			return [[Transform3D(Basis(), node.global_position), PLAYER_BOX]]
 		MapExport.Kind.WEAPON:
@@ -667,7 +709,7 @@ func _gizmo_axes(node: Node3D) -> Basis:
 func _ring_axes() -> Array[int]:
 	for node in _transformable():
 		var kind := MapExport.kind_of(node)
-		if kind == MapExport.Kind.BOX or kind == MapExport.Kind.NONE:
+		if kind == MapExport.Kind.BOX or kind == MapExport.Kind.HULL or kind == MapExport.Kind.NONE:
 			return [0, 1, 2]
 	return [1]
 
@@ -714,12 +756,13 @@ func _handles() -> Array[Dictionary]:
 					ring.append(_screen(_ring_point(p, s, axes, k, TAU * n / 48)))
 				out.append({"handle": Vector3i(RING, k, 0), "points": ring})
 		Tool.SCALE:
-			if primary is CSGBox3D:
+			var box_size := size_of(primary)
+			if box_size != Vector3.ZERO:
 				var t := primary.global_transform
 				for i in 3:
 					for side in [-1, 1]:
 						var local := Vector3.ZERO
-						local[i] = side * primary.size[i] / 2
+						local[i] = side * box_size[i] / 2
 						var w := t * local
 						if not _camera.is_position_behind(w):
 							var depth := (w - _camera.global_position).dot(-_camera.global_basis.z)
@@ -806,10 +849,13 @@ func _begin_drag(handle: Vector3i, m: Vector2, grab := Vector3.ZERO) -> bool:
 		FACE:
 			var t := primary.global_transform
 			var local := Vector3.ZERO
-			local[handle.y] = handle.z * primary.size[handle.y] / 2
-			# Only the block under the gizmo resizes.
+			drag.size0 = size_of(primary)
+			local[handle.y] = handle.z * drag.size0[handle.y] / 2
+			# Only the block under the gizmo resizes. What resizing sets:
+			# its size, or its mesh, and what that was.
 			drag.box = primary
-			drag.size0 = primary.size
+			drag.property = resized(primary, drag.size0)[0]
+			drag.value0 = primary.get(drag.property)
 			drag.face = t * local
 			drag.normal = t.basis[handle.y].normalized() * handle.z
 			drag.scale = t.basis[handle.y].length()
@@ -867,8 +913,10 @@ func _drag_to(m: Vector2, flip_snap: bool) -> void:
 			var grow: float = _snap(t - d.t0, snap_step, snapping) / d.scale * (2.0 if both else 1.0)
 			var new_size := size0
 			new_size[i] = maxf(size0[i] + grow, MIN_SIZE)
-			var box: CSGBox3D = d.box
-			box.size = new_size
+			var box: Node3D = d.box
+			if round_size(box) and i != 1:
+				new_size[2 - i] = new_size[i]
+			box.set(d.property, resized(box, new_size)[1])
 			var start: Transform3D = d.starts[0]
 			var shift: float = 0.0 if both else (new_size[i] - size0[i]) * d.scale / 2
 			box.global_transform = Transform3D(start.basis, start.origin + d.normal * shift)
@@ -906,8 +954,8 @@ func _end_drag() -> void:
 		undo.add_do_property(node, "transform", node.transform)
 		undo.add_undo_property(node, "transform", d.locals[i])
 	if handle.x == FACE:
-		undo.add_do_property(d.box, "size", d.box.size)
-		undo.add_undo_property(d.box, "size", d.size0)
+		undo.add_do_property(d.box, d.property, d.box.get(d.property))
+		undo.add_undo_property(d.box, d.property, d.value0)
 	undo.commit_action(false)
 	_changed()
 
@@ -920,7 +968,7 @@ func _cancel_drag() -> void:
 		if is_instance_valid(_drag.nodes[i]):
 			_drag.nodes[i].transform = _drag.locals[i]
 	if _drag.handle.x == FACE and is_instance_valid(_drag.box):
-		_drag.box.size = _drag.size0
+		_drag.box.set(_drag.property, _drag.value0)
 	_drag = {}
 	_readout = ""
 	_changed()

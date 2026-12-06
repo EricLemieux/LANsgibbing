@@ -1,4 +1,4 @@
-//! Map data: boxes, play-area bounds, spawn points, weapon and vehicle
+//! Map data: boxes, hulls, play-area bounds, spawn points, weapon and vehicle
 //! spawners, health packs and barrels, parsed from the text format in PROTOCOL.md.
 //! The client parses the same text, so collision code here and in
 //! client/net/map.gd must agree.
@@ -8,11 +8,13 @@
 //! would overlap it. For an axis-aligned box that region is the box grown by
 //! the player's size, and the code works on the box directly. For a rotated
 //! box it's a convex shape with up to 15 pairs of faces (see `Obb::new`),
-//! which costs more to test, so only rotated boxes go that way.
+//! which costs more to test, so only rotated boxes go that way. A hull (a
+//! convex solid with flat faces) gets a region the same way, with more
+//! pairs of faces (see `Hull::new`).
 //!
 //! Crouched, the collision box is CROUCH_DROP shorter. Every movement query
-//! takes `crouched`. A rotated box's region is built for standing players,
-//! and `enter` and `Obb::contains` move its faces for crouched ones: the
+//! takes `crouched`. A rotated box's or hull's region is built for standing
+//! players, and `enter` and `Shape::contains` move its faces for crouched ones: the
 //! faces whose outward normal points down (the player's top meeting the
 //! box) come up by CROUCH_DROP times the normal's Y. For standing players
 //! that's a move of exactly 0.
@@ -28,9 +30,16 @@ use crate::protocol::{
 
 pub type Vec3 = [f32; 3];
 
-pub const MAX_MAP_BYTES: usize = 64 * 1024;
+pub const MAX_MAP_BYTES: usize = 256 * 1024;
 /// Axis-aligned and rotated boxes together.
 pub const MAX_BOXES: usize = 2048;
+pub const MAX_HULLS: usize = 512;
+pub const MAX_HULL_VERTS: usize = 64;
+pub const MAX_HULL_FACES: usize = 32;
+/// A hull's region's pairs of faces, the world axes' three included.
+pub const MAX_HULL_AXES: usize = 128;
+/// How far off its faces' planes a hull's vertices may be, in metres.
+const HULL_TOLERANCE: f32 = 1e-3;
 pub const MAX_SPAWNS: usize = 64;
 pub const MAX_WEAPON_SPAWNERS: usize = 64;
 pub const MAX_HEALTH_PACKS: usize = 64;
@@ -63,13 +72,35 @@ pub struct Obb {
     pub half: Vec3,
     /// The box's own X, Y and Z axes in world space.
     pub axes: [Vec3; 3],
-    /// Turned only about Y, so every side is vertical and as tall as the box.
-    upright: bool,
-    /// Bounds of the positions where the player would overlap the box: the
-    /// region's faces along the world axes.
+    shape: Shape,
+}
+
+/// A convex solid with flat faces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hull {
+    pub verts: Vec<Vec3>,
+    /// Each face's vertices, as indices into `verts`, counter-clockwise seen
+    /// from outside.
+    pub faces: Vec<Vec<usize>>,
+    /// Each face's plane, `dot(n, p) = d` with `n` its outward unit normal.
+    pub planes: Vec<(Vec3, f32)>,
+    /// The middle of the vertices' bounds, and how far the farthest vertex is
+    /// from it.
+    pub centre: Vec3,
+    pub radius: f32,
+    shape: Shape,
+}
+
+/// The positions where a player would overlap a rotated box or a hull.
+#[derive(Debug, Clone, PartialEq)]
+struct Shape {
+    /// The region's faces along the world axes.
     region: Aabb,
     /// The region's other faces.
     slabs: Vec<Slab>,
+    /// Every side is vertical and as tall as the solid, so stepping up
+    /// can't get past it if it's taller than a step.
+    upright: bool,
 }
 
 /// Positions `p` with `lo < dot(n, p) < hi`, for a unit vector `n`.
@@ -116,6 +147,7 @@ pub struct Map {
     pub boxes: Vec<Aabb>,
     /// Rotated boxes, kept apart so axis-aligned ones stay on the fast path.
     pub obbs: Vec<Obb>,
+    pub hulls: Vec<Hull>,
     pub spawns: Vec<Spawn>,
     pub weapons: Vec<WeaponSpawner>,
     pub vehicles: Vec<VehicleSpawner>,
@@ -129,7 +161,8 @@ pub struct Map {
 /// The map's boxes by where they are on X and Z. Each cell lists every box
 /// whose region (the positions where a player's collision box would overlap
 /// it) reaches into the cell, axis-aligned boxes numbered by their index in
-/// `Map::boxes` and rotated ones after them, in ascending order.
+/// `Map::boxes`, rotated ones after them and hulls after those, in ascending
+/// order.
 #[derive(Debug, Clone, PartialEq)]
 struct Grid {
     /// The corner of cell (0, 0), on X and Z.
@@ -142,8 +175,8 @@ struct Grid {
     items: Vec<u16>,
 }
 
-/// A set of boxes in `Grid` numbering.
-struct Near([u64; MAX_BOXES / 64]);
+/// A set of boxes and hulls in `Grid` numbering.
+struct Near([u64; (MAX_BOXES + MAX_HULLS) / 64]);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MapError {
@@ -166,7 +199,8 @@ struct Sweep {
     /// What stopped it is a box whose sides are taller than a step, so
     /// stepping up can't get past it.
     wall: bool,
-    /// The outward normal of the rotated box face that stopped it, if one did.
+    /// The outward normal of the rotated box or hull face that stopped it, if
+    /// one did.
     normal: Option<Vec3>,
 }
 
@@ -190,6 +224,7 @@ impl Map {
         let mut bounds = None;
         let mut boxes = Vec::new();
         let mut obbs = Vec::new();
+        let mut hulls = Vec::new();
         let mut spawns = Vec::new();
         let mut weapons = Vec::new();
         let mut vehicles = Vec::new();
@@ -208,6 +243,12 @@ impl Map {
             let expect = |v: Vec<f32>, count: usize| {
                 if v.len() == count { Ok(v) } else { Err(err(n, format!("{keyword} takes {count} numbers, got {}", v.len()))) }
             };
+            // A trailing `colour RRGGBB` only changes how clients draw a solid.
+            let uncoloured = || match rest[..] {
+                [.., "colour", hex] if valid_colour(hex) => Ok(&rest[..rest.len() - 2]),
+                [.., "colour", hex] => Err(err(n, format!("colour must be RRGGBB in hex, got {hex:?}"))),
+                _ => Ok(&rest[..]),
+            };
             match keyword {
                 "name" => {
                     let [word] = rest[..] else { return Err(err(n, "name takes one word".into())) };
@@ -224,13 +265,7 @@ impl Map {
                     bounds = Some([v[0], v[1], v[2], v[3]]);
                 }
                 "box" => {
-                    // The colour only changes how clients draw the box.
-                    let coords = match rest[..] {
-                        [.., "colour", hex] if valid_colour(hex) => &rest[..rest.len() - 2],
-                        [.., "colour", hex] => return Err(err(n, format!("colour must be RRGGBB in hex, got {hex:?}"))),
-                        _ => &rest[..],
-                    };
-                    let v = nums(coords)?;
+                    let v = nums(uncoloured()?)?;
                     if v.len() != 6 && v.len() != 9 {
                         return Err(err(n, format!("box takes 6 or 9 numbers, got {}", v.len())));
                     }
@@ -245,6 +280,20 @@ impl Map {
                         [yaw, pitch, roll] if [yaw, pitch, roll] != [0.0; 3] => obbs.push(Obb::new(&b, yaw, pitch, roll)),
                         _ => boxes.push(b),
                     }
+                }
+                "hull" => {
+                    let mut groups = uncoloured()?.split(|w| *w == "|");
+                    let coords = nums(groups.next().unwrap())?;
+                    if coords.len() % 3 != 0 {
+                        return Err(err(n, format!("hull vertices take 3 numbers each, got {}", coords.len())));
+                    }
+                    let verts = coords.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+                    let index = |w: &&str| w.parse::<usize>().map_err(|_| err(n, format!("bad index {w:?}")));
+                    let faces = groups.map(|g| g.iter().map(index).collect()).collect::<Result<_, _>>()?;
+                    if hulls.len() == MAX_HULLS {
+                        return Err(err(n, format!("more than {MAX_HULLS} hulls")));
+                    }
+                    hulls.push(Hull::new(verts, faces).map_err(|m| err(n, format!("hull {m}")))?);
                 }
                 "spawn" => {
                     let (coords, team) = match rest[..] {
@@ -311,13 +360,14 @@ impl Map {
         if spawns.is_empty() {
             return Err(err(0, "no spawn points".into()));
         }
-        let grid = Grid::new(&boxes, &obbs, GRID_CELL);
+        let grid = Grid::new(&boxes, &obbs, &hulls, GRID_CELL);
         let map = Map {
             name,
             source: source.to_string(),
             bounds,
             boxes,
             obbs,
+            hulls,
             spawns: Vec::new(),
             weapons: Vec::new(),
             vehicles: Vec::new(),
@@ -369,7 +419,7 @@ impl Map {
         pos[1] >= 0.0
             && self.clamp_to_bounds(pos) == pos
             && !near.aabbs(self).any(|b| overlaps(&player_box(pos, crouched), b))
-            && !near.obbs(self).any(|o| o.contains(pos, shrink(crouched)))
+            && !near.shapes(self).any(|o| o.contains(pos, shrink(crouched)))
     }
 
     /// Checks that a vehicle at rest at its spawner stays in bounds and clear
@@ -403,7 +453,7 @@ impl Map {
         Ok(())
     }
 
-    /// True if `p` is inside some box, by more than COLLISION_EPS.
+    /// True if `p` is inside some box or hull, by more than COLLISION_EPS.
     pub fn solid_at(&self, p: Vec3) -> bool {
         let inside = |x: f32, lo: f32, hi: f32| x > lo + COLLISION_EPS && x < hi - COLLISION_EPS;
         let near = self.near(p, p);
@@ -412,6 +462,7 @@ impl Map {
                 let d = sub(p, o.centre);
                 (0..3).all(|i| inside(dot(d, o.axes[i]), -o.half[i], o.half[i]))
             })
+            || near.hulls(self).any(|h| h.planes.iter().all(|&(n, d)| dot(n, p) - d < -COLLISION_EPS))
     }
 
     /// Clamps a player position so their collision box stays in bounds.
@@ -465,22 +516,22 @@ impl Map {
         let step_top = pos[1] + STEP_HEIGHT + COLLISION_EPS;
         let mut out = Sweep { pos, blocked, wall: blocked && top > step_top, normal: None };
         out.pos[axis] = target;
-        if delta != 0.0 && !self.obbs.is_empty() {
-            self.sweep_obbs(&near, pos, axis, delta, shrink(crouched), &mut out);
+        if delta != 0.0 && !(self.obbs.is_empty() && self.hulls.is_empty()) {
+            self.sweep_shapes(&near, pos, axis, delta, shrink(crouched), &mut out);
         }
         out
     }
 
-    /// The rotated-box half of `sweep`: moves `out` back to the nearest
-    /// rotated box in the way, if that's nearer than what already stopped
-    /// it. Kept out of line so maps without rotated boxes pay nothing.
+    /// The rotated-box and hull half of `sweep`: moves `out` back to the
+    /// nearest one in the way, if that's nearer than what already stopped
+    /// it. Kept out of line so maps with only axis-aligned boxes pay nothing.
     #[inline(never)]
-    fn sweep_obbs(&self, near: &Near, pos: Vec3, axis: usize, delta: f32, shrink: f32, out: &mut Sweep) {
+    fn sweep_shapes(&self, near: &Near, pos: Vec3, axis: usize, delta: f32, shrink: f32, out: &mut Sweep) {
         let step_top = pos[1] + STEP_HEIGHT + COLLISION_EPS;
         let s = delta.signum();
         let mut dir = [0.0; 3];
         dir[axis] = s;
-        for o in near.obbs(self) {
+        for o in near.shapes(self) {
             if !inside_except(&o.region, pos, axis) {
                 continue;
             }
@@ -500,8 +551,8 @@ impl Map {
     /// something) first tries stepping up onto it: up by at most
     /// STEP_HEIGHT, across, and back down. The step counts if it gets
     /// farther and ends on walkable ground, which is how players walk up
-    /// slopes and stairs. Failing that, a player stopped by a rotated face
-    /// too steep to walk on slides along it for the rest of the move.
+    /// slopes and stairs. Failing that, a player stopped by a rotated box or
+    /// hull face too steep to walk on slides along it for the rest of the move.
     pub fn walk_axis(&self, pos: Vec3, axis: usize, delta: f32, resting: bool, crouched: bool) -> Vec3 {
         let flat = self.sweep(pos, axis, delta, crouched);
         if !flat.blocked {
@@ -560,7 +611,7 @@ impl Map {
                 best = best.min(t);
             }
         }
-        for o in near.obbs(self) {
+        for o in near.shapes(self) {
             if let Some((t, _)) = o.enter(pos, dir, shrink(crouched)) {
                 best = best.min(t);
             }
@@ -583,8 +634,8 @@ impl Map {
     }
 
     /// True if the player is standing on the floor or on walkable ground:
-    /// the top of an axis-aligned box, or a rotated box face with a normal
-    /// at least WALKABLE_NORMAL_Y up.
+    /// the top of an axis-aligned box, or a rotated box or hull face with a
+    /// normal at least WALKABLE_NORMAL_Y up.
     pub fn on_ground(&self, pos: Vec3, crouched: bool) -> bool {
         if pos[1] <= COLLISION_EPS {
             return true;
@@ -593,7 +644,7 @@ impl Map {
         let down = [0.0, -1.0, 0.0];
         let near = self.near(pos, pos);
         near.aabbs(self).any(|b| (me.min[1] - b.max[1]).abs() <= COLLISION_EPS && overlaps_except(&me, b, 1))
-            || near.obbs(self).any(|o| {
+            || near.shapes(self).any(|o| {
                 inside_except(&o.region, pos, 1)
                     && o.enter(pos, down, shrink(crouched))
                         .is_some_and(|(t, n)| t <= COLLISION_EPS && n[1] >= WALKABLE_NORMAL_Y)
@@ -609,7 +660,7 @@ impl Map {
         }
         // A box spans several cells, so it can turn up more than once.
         let mut seen = Near::empty();
-        let n = self.boxes.len();
+        let (n, m) = (self.boxes.len(), self.boxes.len() + self.obbs.len());
         self.grid.walk(origin, dir, |items, t| {
             if t > best {
                 return false;
@@ -619,7 +670,13 @@ impl Map {
                 if !seen.insert(i) {
                     continue;
                 }
-                let hit = if i < n { ray_aabb(origin, dir, &self.boxes[i]) } else { self.obbs[i - n].ray(origin, dir) };
+                let hit = if i < n {
+                    ray_aabb(origin, dir, &self.boxes[i])
+                } else if i < m {
+                    self.obbs[i - n].ray(origin, dir)
+                } else {
+                    self.hulls[i - m].ray(origin, dir)
+                };
                 if let Some(t) = hit {
                     best = best.min(t);
                 }
@@ -636,14 +693,15 @@ impl Map {
 }
 
 impl Grid {
-    /// Lists `boxes` and `obbs` in cells `cell` metres square, over as much
-    /// of X and Z as their regions cover.
-    fn new(boxes: &[Aabb], obbs: &[Obb], cell: f32) -> Self {
+    /// Lists `boxes`, `obbs` and `hulls` in cells `cell` metres square, over
+    /// as much of X and Z as their regions cover.
+    fn new(boxes: &[Aabb], obbs: &[Obb], hulls: &[Hull], cell: f32) -> Self {
         let (r, m) = (PLAYER_HALF_WIDTH + GRID_MARGIN, GRID_MARGIN);
+        let shapes = obbs.iter().map(|o| &o.shape).chain(hulls.iter().map(|h| &h.shape));
         let rects: Vec<[f32; 4]> = boxes
             .iter()
             .map(|b| [b.min[0] - r, b.min[2] - r, b.max[0] + r, b.max[2] + r])
-            .chain(obbs.iter().map(|o| [o.region.min[0] - m, o.region.min[2] - m, o.region.max[0] + m, o.region.max[2] + m]))
+            .chain(shapes.map(|o| [o.region.min[0] - m, o.region.min[2] - m, o.region.max[0] + m, o.region.max[2] + m]))
             .collect();
         let mut grid = Grid { min: [0.0; 2], cell, cols: 0, rows: 0, cells: vec![0], items: Vec::new() };
         let Some(&first) = rects.first() else { return grid };
@@ -773,7 +831,7 @@ impl Grid {
 
 impl Near {
     fn empty() -> Self {
-        Near([0; MAX_BOXES / 64])
+        Near([0; (MAX_BOXES + MAX_HULLS) / 64])
     }
 
     /// Adds box `i`. False if it was already in.
@@ -810,6 +868,18 @@ impl Near {
     fn obbs<'a>(&'a self, map: &'a Map) -> impl Iterator<Item = &'a Obb> + 'a {
         let n = map.boxes.len();
         self.range(n, n + map.obbs.len()).map(|i| &map.obbs[i])
+    }
+
+    /// The hulls in the set, in map order.
+    fn hulls<'a>(&'a self, map: &'a Map) -> impl Iterator<Item = &'a Hull> + 'a {
+        let n = map.boxes.len() + map.obbs.len();
+        self.range(n, n + map.hulls.len()).map(|i| &map.hulls[i])
+    }
+
+    /// The regions of the rotated boxes and then the hulls in the set, in
+    /// map order.
+    fn shapes<'a>(&'a self, map: &'a Map) -> impl Iterator<Item = &'a Shape> + 'a {
+        self.obbs(map).map(|o| &o.shape).chain(self.hulls(map).map(|h| &h.shape))
     }
 }
 
@@ -866,20 +936,12 @@ impl Obb {
             let (lo, hi) = faces(n);
             slabs.push(Slab { n, lo, hi });
         }
-        Obb { centre, half, axes, upright: pitch == 0.0 && roll == 0.0, region, slabs }
+        Obb { centre, half, axes, shape: Shape { region, slabs, upright: pitch == 0.0 && roll == 0.0 } }
     }
 
-    /// Where a player at `p` moving along the unit vector `dir` first
-    /// touches the box. See `enter`.
-    fn enter(&self, p: Vec3, dir: Vec3, shrink: f32) -> Option<(f32, Vec3)> {
-        enter(&self.region, &self.slabs, p, dir, shrink)
-    }
-
-    /// True if a player at `p` overlaps the box by more than COLLISION_EPS.
-    fn contains(&self, p: Vec3, shrink: f32) -> bool {
-        let inside = |x: f32, (lo, hi): (f32, f32)| x > lo + COLLISION_EPS && x < hi - COLLISION_EPS;
-        (0..3).all(|i| inside(p[i], shrunk(axis_n(i), self.region.min[i], self.region.max[i], shrink)))
-            && self.slabs.iter().all(|s| inside(dot(s.n, p), shrunk(s.n, s.lo, s.hi, shrink)))
+    /// The height of the box's highest point.
+    pub fn top(&self) -> f32 {
+        self.shape.region.max[1]
     }
 
     /// Distance along a unit ray to the box, in the box's own frame.
@@ -887,6 +949,169 @@ impl Obb {
         let local = |v: Vec3| [dot(v, self.axes[0]), dot(v, self.axes[1]), dot(v, self.axes[2])];
         let h = self.half;
         ray_aabb(local(sub(origin, self.centre)), local(dir), &Aabb { min: [-h[0], -h[1], -h[2]], max: h })
+    }
+}
+
+impl Hull {
+    /// Checks a hull from the map text (see PROTOCOL.md) and builds its
+    /// region. The error says what's wrong with it.
+    ///
+    /// As for a rotated box, the player overlaps the hull unless some axis
+    /// separates them: the world axes (the player's face normals), the
+    /// hull's face normals, or the cross product of an edge of each. The
+    /// player's edges run along the world axes, so the last are each world
+    /// axis crossed with each of the hull's edge directions.
+    pub fn new(verts: Vec<Vec3>, faces: Vec<Vec<usize>>) -> Result<Self, String> {
+        if !(4..=MAX_HULL_VERTS).contains(&verts.len()) {
+            return Err(format!("takes 4 to {MAX_HULL_VERTS} vertices, got {}", verts.len()));
+        }
+        if !(4..=MAX_HULL_FACES).contains(&faces.len()) {
+            return Err(format!("takes 4 to {MAX_HULL_FACES} faces, got {}", faces.len()));
+        }
+        let mut planes: Vec<(Vec3, f32)> = Vec::new();
+        for (f, face) in faces.iter().enumerate() {
+            if face.len() < 3 {
+                return Err(format!("face {f} has fewer than 3 vertices"));
+            }
+            if face.iter().any(|&i| i >= verts.len()) {
+                return Err(format!("face {f} has an index past the last vertex"));
+            }
+            if (1..face.len()).any(|k| face[..k].contains(&face[k])) {
+                return Err(format!("face {f} repeats a vertex"));
+            }
+            let a = verts[face[0]];
+            let c = cross(sub(verts[face[1]], a), sub(verts[face[2]], a));
+            let l = len(c);
+            if l < PARALLEL {
+                return Err(format!("face {f} starts with three vertices in a line"));
+            }
+            let n = scale(c, 1.0 / l);
+            let d = dot(n, a);
+            if face[3..].iter().any(|&i| (dot(n, verts[i]) - d).abs() > HULL_TOLERANCE) {
+                return Err(format!("face {f} isn't flat"));
+            }
+            if verts.iter().any(|&v| dot(n, v) - d > HULL_TOLERANCE) {
+                return Err(format!("isn't convex, or face {f} is wound clockwise"));
+            }
+            if planes.iter().any(|&(m, _)| len(cross(n, m)) < PARALLEL && dot(n, m) > 0.0) {
+                return Err(format!("face {f} faces the same way as an earlier one"));
+            }
+            planes.push((n, d));
+        }
+        if let Some(i) = (0..verts.len()).find(|i| !faces.iter().any(|f| f.contains(i))) {
+            return Err(format!("vertex {i} isn't in any face"));
+        }
+        // Closed: every edge is one face's a -> b and another's b -> a.
+        let mut edges: Vec<(usize, usize)> =
+            faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k], f[(k + 1) % f.len()]))).collect();
+        edges.sort_unstable();
+        if edges.windows(2).any(|w| w[0] == w[1]) || edges.iter().any(|&(a, b)| edges.binary_search(&(b, a)).is_err()) {
+            return Err("faces don't close up: every edge must be in exactly two faces, once each way".into());
+        }
+
+        let mut dirs: Vec<Vec3> = Vec::new();
+        for face in &faces {
+            for k in 0..face.len() {
+                let e = sub(verts[face[(k + 1) % face.len()]], verts[face[k]]);
+                let l = len(e);
+                if l < PARALLEL {
+                    continue;
+                }
+                let e = scale(e, 1.0 / l);
+                if !dirs.iter().any(|&m| len(cross(e, m)) < PARALLEL) {
+                    dirs.push(e);
+                }
+            }
+        }
+        // The positions between the faces with unit normal `n`.
+        let bounds = |n: Vec3| -> (f32, f32) {
+            let (lo, hi) = verts.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| {
+                let x = dot(n, v);
+                (lo.min(x), hi.max(x))
+            });
+            let ext = PLAYER_HALF_WIDTH * (n[0].abs() + n[2].abs()) + PLAYER_HEIGHT / 2.0 * n[1].abs();
+            // The player's centre is PLAYER_HEIGHT / 2 above their feet.
+            let off = PLAYER_HEIGHT / 2.0 * n[1];
+            (lo - (ext + off), hi + (ext - off))
+        };
+        const WORLD: [Vec3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut region = Aabb { min: [0.0; 3], max: [0.0; 3] };
+        for (i, w) in WORLD.into_iter().enumerate() {
+            (region.min[i], region.max[i]) = bounds(w);
+        }
+        let mut slabs: Vec<Slab> = Vec::new();
+        let edges = WORLD.into_iter().flat_map(|w| dirs.iter().map(move |&e| cross(w, e)));
+        for c in planes.iter().map(|p| p.0).chain(edges) {
+            let l = len(c);
+            if l < PARALLEL {
+                continue;
+            }
+            let n = scale(c, 1.0 / l);
+            if WORLD.iter().chain(slabs.iter().map(|s| &s.n)).any(|&m| len(cross(n, m)) < PARALLEL) {
+                continue;
+            }
+            if slabs.len() + 3 == MAX_HULL_AXES {
+                return Err(format!("needs more than {MAX_HULL_AXES} collision axes; give it fewer faces"));
+            }
+            let (lo, hi) = bounds(n);
+            slabs.push(Slab { n, lo, hi });
+        }
+        let upright = planes.iter().all(|&(n, _)| n[1] == 0.0 || (n[0] == 0.0 && n[2] == 0.0));
+        let lo = verts.iter().fold(verts[0], |a, v| [a[0].min(v[0]), a[1].min(v[1]), a[2].min(v[2])]);
+        let hi = verts.iter().fold(verts[0], |a, v| [a[0].max(v[0]), a[1].max(v[1]), a[2].max(v[2])]);
+        let centre = scale(add(lo, hi), 0.5);
+        let radius = verts.iter().map(|&v| len(sub(v, centre))).fold(0.0, f32::max);
+        Ok(Hull { verts, faces, planes, centre, radius, shape: Shape { region, slabs, upright } })
+    }
+
+    /// The height of the hull's highest vertex.
+    pub fn top(&self) -> f32 {
+        self.shape.region.max[1]
+    }
+
+    /// How many pairs of faces the hull's region has, the world axes' three
+    /// included.
+    pub fn axes(&self) -> usize {
+        3 + self.shape.slabs.len()
+    }
+
+    /// Distance along a unit ray to the hull: where it has entered every
+    /// face's plane. None if it misses or starts inside.
+    pub(crate) fn ray(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        let (mut t0, mut t1) = (f32::NEG_INFINITY, f32::INFINITY);
+        for &(n, d) in &self.planes {
+            // How far outside the plane the ray starts.
+            let x = dot(n, origin) - d;
+            let v = dot(n, dir);
+            if v.abs() < 1e-8 {
+                if x > 0.0 {
+                    return None;
+                }
+                continue;
+            }
+            let t = -x / v;
+            if v < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+        (t0 <= t1 && t0 >= 0.0).then_some(t0)
+    }
+}
+
+impl Shape {
+    /// Where a player at `p` moving along the unit vector `dir` first
+    /// touches the solid. See `enter`.
+    fn enter(&self, p: Vec3, dir: Vec3, shrink: f32) -> Option<(f32, Vec3)> {
+        enter(&self.region, &self.slabs, p, dir, shrink)
+    }
+
+    /// True if a player at `p` overlaps the solid by more than COLLISION_EPS.
+    fn contains(&self, p: Vec3, shrink: f32) -> bool {
+        let inside = |x: f32, (lo, hi): (f32, f32)| x > lo + COLLISION_EPS && x < hi - COLLISION_EPS;
+        (0..3).all(|i| inside(p[i], shrunk(axis_n(i), self.region.min[i], self.region.max[i], shrink)))
+            && self.slabs.iter().all(|s| inside(dot(s.n, p), shrunk(s.n, s.lo, s.hi, shrink)))
     }
 }
 
@@ -958,7 +1183,7 @@ fn shrink(crouched: bool) -> f32 {
     if crouched { CROUCH_DROP } else { 0.0 }
 }
 
-/// A face pair of a rotated box's region, `lo < dot(n, p) < hi` for a
+/// A face pair of a rotated box's or hull's region, `lo < dot(n, p) < hi` for a
 /// standing player, moved for a player `shrink` shorter. Their top is that
 /// much lower, so faces they'd meet with their top (outward normal pointing
 /// down) come up. Exact for `shrink` 0.
@@ -1212,10 +1437,10 @@ spawn 0 0 5 0
         assert!(m.boxes.is_empty());
         assert_eq!(m.obbs.len(), 1);
         // Turned about one axis, the region has 2 faces besides the world axes.
-        assert_eq!(m.obbs[0].slabs.len(), 2);
+        assert_eq!(m.obbs[0].shape.slabs.len(), 2);
         // A general rotation needs edge-against-edge faces as well.
         let m = Map::parse(&DIAMOND_MAP.replace("0.785398 0 0", "0.5 0.4 0.3")).unwrap();
-        assert!(m.obbs[0].slabs.len() > 3, "{} slabs", m.obbs[0].slabs.len());
+        assert!(m.obbs[0].shape.slabs.len() > 3, "{} slabs", m.obbs[0].shape.slabs.len());
         // A colour after the angles leaves the shape alone.
         let m = Map::parse(&DIAMOND_MAP.replace("0.785398 0 0", "0.785398 0 0 colour A0b1C2")).unwrap();
         assert_eq!((m.boxes.len(), m.obbs.len()), (0, 1));
@@ -1285,6 +1510,183 @@ spawn 0 0 10 0
         assert!(!m.on_ground(p, false));
     }
 
+    /// A wedge 4 m wide rising from z = 0 to 2 m high at z = -4, its back a
+    /// wall, and an eight-sided pillar 3 m tall off to the side.
+    const HULLS_MAP: &str = "\
+lansgibbing-map 1
+name hulls
+bounds -20 -20 20 20
+hull -2 0 0  2 0 0  2 0 -4  -2 0 -4  -2 2 -4  2 2 -4 | 0 3 2 1 | 3 4 5 2 | 0 1 5 4 | 0 4 3 | 1 2 5 colour 806040
+PILLAR
+spawn 0 0 10 0
+";
+
+    /// An eight-sided prism `r` m from its axis at (x, z), from y = 0 to `h`.
+    pub fn pillar(x: f32, z: f32, r: f32, h: f32) -> String {
+        let mut verts = Vec::new();
+        for y in [0.0, h] {
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::TAU / 8.0;
+                verts.push(format!("{} {y} {}", x + r * a.cos(), z - r * a.sin()));
+            }
+        }
+        // Counter-clockwise about +Y seen from above is clockwise from below.
+        let mut faces = vec![(0..8).rev().map(|k| k.to_string()).collect::<Vec<_>>().join(" ")];
+        faces.push((8..16).map(|k| k.to_string()).collect::<Vec<_>>().join(" "));
+        for k in 0..8 {
+            let j = (k + 1) % 8;
+            faces.push(format!("{k} {j} {} {}", j + 8, k + 8));
+        }
+        format!("hull {} | {}", verts.join("  "), faces.join(" | "))
+    }
+
+    fn hulls_map() -> Map {
+        Map::parse(&HULLS_MAP.replace("PILLAR", &pillar(8.0, 0.0, 1.0, 3.0))).unwrap()
+    }
+
+    #[test]
+    fn parses_hulls() {
+        let m = hulls_map();
+        assert_eq!(m.hulls.len(), 2);
+        let wedge = &m.hulls[0];
+        assert_eq!((wedge.verts.len(), wedge.faces.len()), (6, 5));
+        assert!(!wedge.shape.upright);
+        assert_eq!(wedge.top(), 2.0);
+        let slope = wedge.planes[2].0;
+        assert!((slope[1] - 2.0 / 5f32.sqrt()).abs() < 1e-6 && slope[2] > 0.0, "{slope:?}");
+        // Straight sides and a flat top, so stepping up can't get past it.
+        assert!(m.hulls[1].shape.upright);
+        assert_eq!(m.hulls[1].faces.len(), 10);
+    }
+
+    #[test]
+    fn rejects_bad_hulls() {
+        let tet = "0 0 0  1 0 0  0 0 -1  0 1 0";
+        let faces = "0 2 1 | 0 1 3 | 0 3 2 | 1 2 3";
+        let map = |hull: &str| format!("lansgibbing-map 1\nname x\nbounds -10 -10 10 10\n{hull}\nspawn 5 0 5 0\n");
+        assert!(Map::parse(&map(&format!("hull {tet} | {faces}"))).is_ok());
+        let cases = [
+            (format!("hull {tet} 1 | {faces}"), "3 numbers each"),
+            ("hull 0 0 0  1 0 0  0 0 -1 | 0 2 1 | 0 1 2 | 1 2 0 | 2 0 1".to_string(), "4 to 64 vertices"),
+            (format!("hull {tet} | 0 2 1 | 0 1 3 | 0 3 2"), "4 to 32 faces"),
+            (format!("hull {tet} | {faces} | 0 1"), "fewer than 3"),
+            (format!("hull {tet} | 0 2 1 | 0 1 3 | 0 3 2 | 1 2 4"), "past the last vertex"),
+            (format!("hull {tet} | 0 2 1 | 0 1 3 | 0 3 2 | 1 2 x"), "bad index"),
+            (format!("hull {tet} | 0 2 1 | 0 1 3 | 0 3 2 | 1 2 1"), "repeats"),
+            (format!("hull {tet} | 0 1 2 | 0 1 3 | 0 3 2 | 1 2 3"), "wound clockwise"),
+            (format!("hull {tet} 0.1 0.1 -0.1 | {faces}"), "vertex 4 isn't in any face"),
+            (format!("hull {tet} | {faces} colour 12"), "RRGGBB"),
+            ("hull 0 0 0  1 0 0  0 0 -1  0 1 0  0.5 0.5 0.1 | 0 2 1 | 0 1 4 3 | 0 3 2 | 1 2 3".to_string(), "isn't flat"),
+            (format!("hull 0 0 0  1 0 0  0 0 -1  0 1 0  0.25 0.25 -0.25 | {faces} | 0 1 4"), "isn't convex"),
+            ("hull 0 0 0  1 0 0  0 0 -1  0 1 0  0.5 0 0 | 1 4 0 2 | 0 1 3 | 0 3 2 | 1 2 3".to_string(), "in a line"),
+            // The front face cut in two along an edge.
+            ("hull 0 0 0  1 0 0  0 0 -1  0 1 0  0.5 0.5 0 | 0 2 1 | 0 1 4 | 0 4 3 | 0 3 2 | 1 2 3 4".to_string(), "same way"),
+            (format!("hull {tet} | 0 2 1 | 0 1 3 | 0 3 2 | 1 2 3 | 1 2 3"), "same way"),
+        ];
+        for (hull, want) in cases {
+            let e = Map::parse(&map(&hull)).unwrap_err();
+            assert!(e.to_string().contains(want), "{hull:?}: got {e}");
+        }
+        let many = "lansgibbing-map 1\nname x\nbounds -10 -10 10 10\nspawn 5 0 5 0\n".to_string()
+            + &format!("hull {tet} | {faces}\n").repeat(MAX_HULLS + 1);
+        assert!(Map::parse(&many).unwrap_err().to_string().contains("more than 512 hulls"));
+    }
+
+    #[test]
+    fn walks_up_a_wedge_and_stops_at_a_pillar() {
+        let m = hulls_map();
+        // Dropped onto the slope at z = -2, the player's uphill edge
+        // (z = -2.4) lands on it.
+        let (p, hit) = m.sweep_axis([0.0, 5.0, -2.0], 1, -10.0, false);
+        assert!(hit && (p[1] - 1.2).abs() < 1e-4, "{p:?}");
+        assert!(m.on_ground(p, false));
+        assert!(!m.player_fits([0.0, 1.0, -2.0], false));
+        // Walking -Z from in front of it climbs to the top.
+        let mut p = [0.0, 0.0, 2.0];
+        for _ in 0..200 {
+            p = m.walk_axis(p, 2, -0.05, m.on_ground(p, false), false);
+            if let Some(q) = m.snap_down(p, false) {
+                p = q;
+            }
+        }
+        assert!((p[1] - 2.0).abs() < 1e-3 && p[2] < -3.0, "{p:?}");
+        // Walking +X along the floor into the pillar stops at its corner.
+        let (p, hit) = m.sweep_axis([3.0, 0.0, 0.0], 0, 10.0, false);
+        assert!(hit);
+        assert!((p[0] - (7.0 - PLAYER_HALF_WIDTH)).abs() < 1e-4, "{p:?}");
+        assert_eq!(m.walk_axis([3.0, 0.0, 0.0], 0, 10.0, true, false), p);
+        assert!(m.solid_at([8.0, 1.0, 0.0]) && !m.solid_at([8.0, 3.1, 0.0]));
+    }
+
+    #[test]
+    fn rays_hit_hull_faces() {
+        let m = hulls_map();
+        // Down onto the slope, into the wedge's side, and just over the slope.
+        assert!((m.raycast([0.0, 5.0, -2.0], [0.0, -1.0, 0.0], 100.0) - 4.0).abs() < 1e-5);
+        assert!((m.raycast([5.0, 0.5, -3.0], [-1.0, 0.0, 0.0], 100.0) - 3.0).abs() < 1e-5);
+        assert_eq!(m.raycast([5.0, 1.6, -3.0], [-1.0, 0.0, 0.0], 4.5), 4.5);
+        // The pillar has corners at x = 9 and z = 1, and a flat side between.
+        assert!((m.raycast([12.0, 1.0, 0.0], [-1.0, 0.0, 0.0], 100.0) - 3.0).abs() < 1e-5);
+        assert!((m.raycast([8.0, 1.0, 5.0], [0.0, 0.0, -1.0], 100.0) - 4.0).abs() < 1e-5);
+        let (sin, cos) = (std::f32::consts::TAU / 16.0).sin_cos();
+        let t = m.raycast([8.0 + 5.0 * cos, 1.0, -5.0 * sin], [-cos, 0.0, sin], 100.0);
+        assert!((t - (5.0 - cos)).abs() < 1e-5, "{t}");
+    }
+
+    /// A hull made from a rotated box's corners collides like the box, to
+    /// within rounding.
+    #[test]
+    fn box_shaped_hull_matches_the_rotated_box() {
+        let src = DIAMOND_MAP.replace("0.785398 0 0", "0.5 0.4 0.3");
+        let boxed = Map::parse(&src).unwrap();
+        let o = &boxed.obbs[0];
+        let corners: Vec<String> = (0..8)
+            .map(|k: usize| {
+                let mut p = o.centre;
+                for (i, &axis) in o.axes.iter().enumerate() {
+                    let s = if k >> i & 1 == 0 { -o.half[i] } else { o.half[i] };
+                    p = add(p, scale(axis, s));
+                }
+                format!("{} {} {}", p[0], p[1], p[2])
+            })
+            .collect();
+        let hull = format!("hull {} | 0 4 6 2 | 1 3 7 5 | 0 1 5 4 | 2 6 7 3 | 0 2 3 1 | 4 5 7 6", corners.join("  "));
+        let hulled = Map::parse(&src.replace("box -1 0 -1 1 2 1 0.5 0.4 0.3", &hull)).unwrap();
+        assert_eq!((hulled.obbs.len(), hulled.hulls.len()), (0, 1));
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rand = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let close = |a: Vec3, b: Vec3| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-3);
+        for _ in 0..5000 {
+            let pos = [(rand() - 0.5) * 6.0, rand() * 4.0 - 1.0, (rand() - 0.5) * 6.0];
+            let pos = [pos[0], pos[1].max(0.0), pos[2]];
+            let crouched = rand() < 0.3;
+            let axis = (rand() * 3.0) as usize % 3;
+            let delta = (rand() - 0.5) * 6.0;
+            let what = format!("at {pos:?}, axis {axis}, delta {delta}, crouched {crouched}");
+            let (a, b) = (boxed.sweep_axis(pos, axis, delta, crouched), hulled.sweep_axis(pos, axis, delta, crouched));
+            assert!(close(a.0, b.0) && a.1 == b.1, "{what}: {a:?} vs {b:?}");
+            if axis != 1 {
+                let (a, b) = (boxed.walk_axis(pos, axis, delta, true, crouched), hulled.walk_axis(pos, axis, delta, true, crouched));
+                assert!(close(a, b), "{what}: {a:?} vs {b:?}");
+            }
+            let a = (boxed.player_fits(pos, crouched), boxed.solid_at(pos));
+            assert_eq!(a, (hulled.player_fits(pos, crouched), hulled.solid_at(pos)), "{what}");
+            let dir = [rand() - 0.5, rand() - 0.5, rand() - 0.5];
+            let dir = scale(dir, 1.0 / len(dir));
+            let (a, b) = (boxed.raycast(pos, dir, 100.0), hulled.raycast(pos, dir, 100.0));
+            assert!((a - b).abs() < 1e-3, "{what}, dir {dir:?}: {a} vs {b}");
+        }
+        // Landed on top, both are on the ground.
+        let (a, _) = boxed.sweep_axis([0.0, 5.0, 0.0], 1, -10.0, false);
+        let (b, _) = hulled.sweep_axis([0.0, 5.0, 0.0], 1, -10.0, false);
+        assert!(close(a, b) && boxed.on_ground(a, false) == hulled.on_ground(b, false), "{a:?} vs {b:?}");
+    }
+
     #[test]
     fn hash_ignores_crlf() {
         assert_eq!(fnv1a("a\r\nb"), fnv1a("a\nb"));
@@ -1306,19 +1708,21 @@ spawn 0 0 10 0
         };
         for entry in std::fs::read_dir(dir).unwrap() {
             let m = Map::load(&entry.unwrap().path()).unwrap();
-            let whole = Map { grid: Grid::new(&m.boxes, &m.obbs, 1e9), ..m.clone() };
+            let whole = Map { grid: Grid::new(&m.boxes, &m.obbs, &m.hulls, 1e9), ..m.clone() };
             assert!(whole.grid.cols <= 1 && whole.grid.rows <= 1);
             let [x0, z0, x1, z1] = m.bounds;
             for _ in 0..20_000 {
                 let mut pos = [x0 + rand() * (x1 - x0), rand() * 10.0, z0 + rand() * (z1 - z0)];
                 if !whole.grid.items.is_empty() && rand() < 0.7 {
                     // On top of a box, or up against one.
-                    let i = (rand() * (m.boxes.len() + m.obbs.len()) as f32) as usize;
-                    let (lo, hi) = match m.boxes.get(i) {
-                        Some(b) => (b.min, b.max),
-                        None => {
-                            let o = &m.obbs[i - m.boxes.len()];
-                            (sub(o.centre, o.half), add(o.centre, o.half))
+                    let i = (rand() * (m.boxes.len() + m.obbs.len() + m.hulls.len()) as f32) as usize;
+                    let (lo, hi) = match (m.boxes.get(i), m.obbs.get(i.wrapping_sub(m.boxes.len()))) {
+                        (Some(b), _) => (b.min, b.max),
+                        (None, Some(o)) => (sub(o.centre, o.half), add(o.centre, o.half)),
+                        _ => {
+                            let h = &m.hulls[i - m.boxes.len() - m.obbs.len()];
+                            let r = [h.radius; 3];
+                            (sub(h.centre, r), add(h.centre, r))
                         }
                     };
                     pos = [lo[0] - 1.0 + rand() * (hi[0] - lo[0] + 2.0), hi[1], lo[2] - 1.0 + rand() * (hi[2] - lo[2] + 2.0)];

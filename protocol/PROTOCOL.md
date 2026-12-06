@@ -185,6 +185,8 @@ name arena                          1-32 of [A-Za-z0-9_-]
 bounds MIN_X MIN_Z MAX_X MAX_Z      play area; the floor is y = 0
 box MIN_X MIN_Y MIN_Z MAX_X MAX_Y MAX_Z [YAW PITCH ROLL] [colour RRGGBB]
                                     solid, up to 2048
+hull X Y Z X Y Z ... | I I I ... | I I I ... [colour RRGGBB]
+                                    convex solid, up to 512
 spawn X Y Z YAW [TEAM]              up to 64; at least one. TEAM is a
                                     team from the table in Rounds, or
                                     leave it out for any team
@@ -209,7 +211,23 @@ three zero is the same as leaving them out. `colour` and six hex digits
 give the box its colour (sRGB); clients draw a box without one in their
 default. The colour doesn't change how anything collides.
 
-The server rejects maps over 64 KiB, boxes with min not below max, spawns,
+A hull is a convex solid with flat faces. Its vertices come first, in world
+space, then `|` and one face per group: indices into the vertex list
+(counting from 0), counter-clockwise seen from outside. It has 4 to 64
+vertices and 4 to 32 faces, each face at least 3 indices, and at most 128
+collision axes (see Collision). A face's outward unit normal is
+`cross(b - a, c - a)` normalized (multiplied by `1 / length`), where `a`, `b`
+and `c` are its first three vertices, and its plane is `n·p = n·a`. Both the
+server and clients reject a hull when an index is out of range or repeats in
+a face, a face's first three vertices give a cross product shorter than
+`1e-6`, a face's other vertices are more than `1e-3` m off its plane, any
+vertex is more than `1e-3` m outside any face's plane (it isn't convex, or a
+face is wound the wrong way), a vertex isn't in any face, two faces' normals point the same way (their
+cross product is shorter than `1e-6` and their dot product positive; they
+should be one face), or an edge doesn't appear exactly once in each direction
+(the faces don't close). `colour` works as it does for boxes.
+
+The server rejects maps over 256 KiB, boxes with min not below max, spawns,
 weapon spawners or health packs outside the bounds or where a player
 standing there would overlap a box, barrels outside the bounds or below the
 floor, and vehicle spawners below the floor or where the
@@ -231,7 +249,12 @@ spawners facing along their Y rotation, `HealthPack` nodes
 (`client/tools/health_pack.gd`) become health packs, and `Barrel` nodes
 (`client/tools/barrel.gd`) become barrels. Rotated nodes become rotated boxes,
 except that a box turned only by quarter turns is written axis-aligned. A
-box with a `StandardMaterial3D` gets its albedo colour.
+box with a `StandardMaterial3D` gets its albedo colour. Any other mesh in a
+`MeshInstance3D` (a `PrismMesh` wedge, a `CylinderMesh` pillar, an
+`ArrayMesh` rock) becomes a hull: the exporter welds its triangles' corners
+within 1 mm, merges triangles in one plane into a face, and fails with the
+node's name if the mesh isn't convex or is over the limits. Hull vertices are
+written to 0.1 mm.
 
 ## Collision
 
@@ -267,13 +290,26 @@ the way. Sweeping one axis at a time can't tunnel through thin boxes.
   the path meets the region's surface, at most `EPS` back from where it
   starts. The face it meets there is the one entered last, and its outward
   normal is the contact normal.
+- A hull works the same way, with its own axes and faces. Its axes, in this
+  order: the world X, Y and Z axes, the face normals in map order, then
+  `cross(w, e)` for each world axis `w` (X, Y, Z) and each edge direction
+  `e`, normalized like face normals. Edge directions are `b - a` normalized
+  for each pair of consecutive vertices `a`, `b` of each face (the last back
+  to the first), in face order, skipping one parallel to a direction already
+  taken. An axis is skipped by the same two rules as for rotated boxes.
+  Across `n`, the region is `lo < n·p < hi` with
+  `lo = min_v(n·v) - (ext + n.y · PLAYER_HEIGHT / 2)`,
+  `hi = max_v(n·v) + (ext - n.y · PLAYER_HEIGHT / 2)` and
+  `ext = PLAYER_HALF_WIDTH (|n.x| + |n.z|) + PLAYER_HEIGHT / 2 · |n.y|`,
+  over the hull's vertices `v`. Crouching moves each pair as for rotated
+  boxes.
 
 A face is walkable if its outward normal's Y is at least
 `WALKABLE_NORMAL_Y`, so box tops are, and rotated faces up to about 45°.
 `on_ground` is true when `pos.y <= EPS`, when the player's bottom is within
 `EPS` of an axis-aligned box's top and they overlap it on X and Z, or when a
-downward sweep would stop on a rotated box within `EPS` with a walkable
-contact normal.
+downward sweep would stop on a rotated box or hull within `EPS` with a
+walkable contact normal.
 
 `walk(axis, delta)` moves along X or Z. It sweeps, and if a box stopped the
 sweep:
@@ -283,10 +319,11 @@ sweep:
    `sweep(Y, -(how far they went up))`, not below the floor. If that got
    farther along the axis than the plain sweep and ends `on_ground`, it's
    the result. This is how players climb slopes and stairs. Both sides skip
-   the attempt when it can't succeed: the box in the way is axis-aligned, or
-   rotated only about Y, and its top is more than `STEP_HEIGHT + EPS` above
-   the player's feet.
-2. Otherwise, if a rotated box stopped it with a contact normal `|n.y|`
+   the attempt when it can't succeed: the box in the way is axis-aligned,
+   rotated only about Y, or a hull whose every face normal has `n.y == 0` or
+   `n.x == n.z == 0` exactly, and its top is more than `STEP_HEIGHT + EPS`
+   above the player's feet.
+2. Otherwise, if a rotated box or hull stopped it with a contact normal `|n.y|`
    under `WALKABLE_NORMAL_Y`, the player slides along that face. Take the
    normal's level part `m` (normalized), and let `d` be the sweep direction
    with its part along `m` removed. The rest of the move times `|d|`
@@ -301,8 +338,8 @@ land.
 
 `fits(pos)` is true when `pos.y >= 0`, `pos` is inside the bounds as
 clamped, and the player overlaps no axis-aligned box (on all three axes, by
-more than `EPS`) and no rotated box (`pos` inside the region by more than
-`EPS` on every face).
+more than `EPS`) and no rotated box or hull (`pos` inside the region by more
+than `EPS` on every face).
 
 Every one of these uses the collision box the player has: `crouched`
 decides `h`.
@@ -395,7 +432,7 @@ getting out of a vehicle, so `resting` needs no extra state.
    gun's muzzle along the way it points. It stops at the
    nearest hitbox of a living player on foot other than the shooter, the
    nearest vehicle's box other than the one it was fired from, the nearest
-   barrel, the nearest map box (rotated ones too), the floor (y = 0), or
+   barrel, the nearest map box (rotated ones and hulls too), the floor (y = 0), or
    the weapon's range. Where
    it starts is where the shooter is now, but other players and vehicles
    are rewound to the shooter's view time: their input's, or for a vehicle's
@@ -526,7 +563,7 @@ each vehicle in 8 substeps. Every kind is a rigid body on wheels:
 
 - Each wheel's suspension is a ray down the vehicle's -Y from a mount
   point, the spring's length plus the wheel's radius long, against the
-  map's boxes and the floor. A spring and damper push along the vehicle's
+  map's boxes and hulls and the floor. A spring and damper push along the vehicle's
   up.
 - A tyre on the ground holds against sliding: half its sideways slip each
   substep, and all of gravity's pull along the ground. Its pull is at most
@@ -535,7 +572,8 @@ each vehicle in 8 substeps. Every kind is a rigid body on wheels:
   no throttle it coasts to a stop. With nobody driving it coasts too, until
   it's slower than 1 m/s, and then holds still.
 - Points spread over the surfaces of its boxes, at most 0.75 m apart,
-  collide with the map's boxes, the floor and the bounds (as walls). An
+  collide with the map's boxes and hulls, the floor and the bounds (as
+  walls). A point inside a box or hull goes out through its nearest face. An
   impulse stops each point going in, bouncing back 20% of hits faster than
   2 m/s, with friction 0.5, and the vehicle is pushed back out.
 

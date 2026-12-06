@@ -1,5 +1,5 @@
 extends Node3D
-## The map as drawn: floor, boxes, weapon spawner pads with the weapon each
+## The map as drawn: floor, boxes, hulls, weapon spawner pads with the weapon each
 ## holds turning above it, health packs and barrels. build() replaces it all
 ## for a new map. main.gd puts vehicle models here too, so they go with the map.
 
@@ -48,10 +48,10 @@ func build(map, mode: String) -> void:
 	floor_mesh.material_override = Models.checker(Color(0.35, 0.37, 0.4), Color(0.5, 0.52, 0.55))
 	add_child(floor_mesh)
 
-	# Boxes merged into one mesh per CHUNK square (by centre), one for the
-	# coloured boxes and one for the checkered, so the map takes tens of draw
-	# calls rather than one or two per box. Each box's colour goes on its
-	# vertices.
+	# Boxes and hulls merged into one mesh per CHUNK square (by centre), one
+	# for the coloured ones and one for the checkered, so the map takes tens
+	# of draw calls rather than one or two per box. Each one's colour goes on
+	# its vertices.
 	var box_mats := [Models.box_material(false), Models.box_material(true)]
 	var chunks := {}
 	for i in map.box_min.size():
@@ -62,6 +62,14 @@ func build(map, mode: String) -> void:
 		var axes: PackedVector3Array = map.obb_axes.slice(3 * i, 3 * i + 3)
 		_add_box(_chunk(chunks, map.obb_colour[i], map.obb_centre[i]), map.obb_centre[i], map.obb_half[i],
 			Basis(axes[0], axes[1], axes[2]), map.obb_colour[i])
+	for i in map.hull_colour.size():
+		var first: int = map.hull_vert_first[i]
+		var last: int = map.hull_vert_first[i + 1]
+		var centre := Vector3.ZERO
+		for k in range(first, last):
+			centre += map.hull_verts[k]
+		centre /= last - first
+		_add_hull(_chunk(chunks, map.hull_colour[i], centre), map, i, map.hull_colour[i])
 	for key in chunks:
 		var chunk := MeshInstance3D.new()
 		chunk.mesh = chunks[key].commit()
@@ -114,9 +122,9 @@ func build(map, mode: String) -> void:
 		node.visible = false
 		add_child(node)
 		_barrel_nodes.append(node)
-	print("map %s (%s): %d boxes, %d of them rotated, %d weapon spawners, %d health packs, %d barrels, %d vehicles" % [
-		map.name, mode, map.box_count(), map.obb_centre.size(), map.weapons.size(), map.health_packs.size(),
-		map.barrels.size(), map.vehicles.size()])
+	print("map %s (%s): %d boxes, %d of them rotated, %d hulls, %d weapon spawners, %d health packs, %d barrels, %d vehicles" % [
+		map.name, mode, map.box_min.size() + map.obb_centre.size(), map.obb_centre.size(), map.hull_colour.size(),
+		map.weapons.size(), map.health_packs.size(), map.barrels.size(), map.vehicles.size()])
 
 
 ## The SurfaceTool that takes a box of `colour` centred at `centre`: its
@@ -148,6 +156,23 @@ static func _add_box(tool: SurfaceTool, centre: Vector3, half: Vector3, axes: Ba
 			tool.set_normal(axes[a] * side)
 			for k in [0, 1, 2, 0, 2, 3]:
 				tool.add_vertex(corners[k])
+
+
+## Adds hull i of `map` to `tool` in `colour`: each face a fan of triangles
+## with the face's own normal, for flat shading.
+static func _add_hull(tool: SurfaceTool, map, i: int, colour: Color) -> void:
+	tool.set_color(colour)
+	for f in range(map.hull_face_first[i], map.hull_face_first[i + 1]):
+		var first: int = map.hull_corner_first[f]
+		var last: int = map.hull_corner_first[f + 1]
+		tool.set_normal(map.hull_normal[f])
+		var a: Vector3 = map.hull_verts[map.hull_corners[first]]
+		# The map lists corners counter-clockwise seen from outside, and Godot
+		# draws clockwise as the front.
+		for k in range(first + 1, last - 1):
+			tool.add_vertex(a)
+			tool.add_vertex(map.hull_verts[map.hull_corners[k + 1]])
+			tool.add_vertex(map.hull_verts[map.hull_corners[k]])
 
 
 ## Drops the map and everything on it.

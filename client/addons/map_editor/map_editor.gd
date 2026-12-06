@@ -25,6 +25,12 @@ const NAME_PATTERN := "^[A-Za-z0-9_-]{1,32}$"
 ## A ramp rises 2 m over 6 m, like those on the ramps map.
 const RAMP_SIZE := Vector3(4, 0.4, 6.3245554)
 const RAMP_PITCH := 0.32175055  # atan(1 / 3)
+## A wedge rises as far as a ramp, but is solid down to the floor: length
+## (along the slope), height, width.
+const WEDGE_SIZE := Vector3(6, 2, 4)
+const PILLAR_RADIUS := 0.5
+const PILLAR_HEIGHT := 3.0
+const PILLAR_SIDES := 8
 ## The scene root's metadata entry for the map's palette: a
 ## PackedColorArray of colours to give blocks, so a map keeps to a few. Only
 ## the editor uses it; the map file has each block's own colour.
@@ -219,6 +225,9 @@ func _make_palette() -> Control:
 	list.add_child(_heading("Add"))
 	list.add_child(_palette_button("Block", "CSGBox3D", "A 2 m cube on the surface in the middle of the view", _add_block))
 	list.add_child(_palette_button("Ramp", "CSGBox3D", "A ramp rising 2 m over 6 m, away from the camera", _add_ramp))
+	list.add_child(_palette_button("Wedge", "PrismMesh", "A solid wedge rising 2 m over 6 m, away from the camera", _add_wedge))
+	list.add_child(_palette_button("Pillar", "CylinderMesh", "An eight-sided pillar 1 m across and 3 m tall", _add_pillar))
+	list.add_child(_palette_button("Rock", "SphereMesh", "A low-poly rock, a different one each time", _add_rock))
 	list.add_child(_palette_button("Spawn", "Marker3D", "A spawn point for any team, facing away from the camera", _add_spawn))
 	list.add_child(_palette_button("Health pack", "Add", "A health pack: a hurt player who touches it is healed to full", _add_health_pack))
 	list.add_child(_palette_button("Barrel", "CylinderMesh", "An explosive barrel: it blows up like a rocket once it's taken %d damage" % P.BARREL_HEALTH, _add_barrel))
@@ -356,10 +365,11 @@ func _rebuild_props() -> void:
 		func() -> Vector3: return node.global_position,
 		func(v: Vector3) -> void: _set_global(node, Transform3D(node.global_basis, v), "Move %s" % node.name))
 	match kind:
-		MapExport.Kind.BOX:
-			if node is CSGBox3D:
-				_vector_row("Size", ["x", "y", "z"], 0.01, "m",
-					func() -> Vector3: return node.size,
+		MapExport.Kind.BOX, MapExport.Kind.HULL:
+			if MapView.size_of(node) != Vector3.ZERO:
+				var labels := ["width", "height", "width"] if MapView.round_size(node) else ["x", "y", "z"]
+				_vector_row("Size", labels, 0.01, "m",
+					func() -> Vector3: return MapView.size_of(node),
 					func(v: Vector3) -> void: _resize(node, v))
 			_vector_row("Rotation", ["yaw", "pitch", "roll"], 0.1, "°", _rotation_of.bind(node), _set_rotation.bind(node), true)
 		MapExport.Kind.SPAWN, MapExport.Kind.VEHICLE:
@@ -382,13 +392,19 @@ func _rebuild_props() -> void:
 		for k in P.VEHICLES:
 			choices[k] = P.VEHICLES[k].name.capitalize()
 		_choice_row("Vehicle", choices, node, "kind")
-	if kind == MapExport.Kind.BOX:
+	if kind == MapExport.Kind.BOX or kind == MapExport.Kind.HULL:
 		_colour_rows()
-	if kind == MapExport.Kind.BOX and not node is CSGBox3D:
+	if (kind == MapExport.Kind.BOX or kind == MapExport.Kind.HULL) and MapView.size_of(node) == Vector3.ZERO:
 		var note := Label.new()
-		note.text = "Resize this mesh box in the 3D tab; the Map tab resizes CSGBox3D blocks."
+		note.text = "Resize this mesh in the 3D tab, or by its scale; the Map tab resizes CSGBox3D blocks, wedges and pillars."
 		note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_props.add_child(note)
+	if kind == MapExport.Kind.HULL:
+		var hull := MapExport.hull_of(node)
+		var check := Label.new()
+		check.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		check.text = "Can't export: %s." % hull.error if hull.has("error") else "Exports as a hull with %d faces." % hull.faces.size()
+		_props.add_child(check)
 	_update_props()
 
 
@@ -585,7 +601,7 @@ func _boxes_coloured(c: Color) -> Array[Node3D]:
 	var stack: Array[Node] = [_root]
 	while not stack.is_empty():
 		var node: Node = stack.pop_back()
-		if MapExport.kind_of(node) == MapExport.Kind.BOX:
+		if MapExport.kind_of(node) in [MapExport.Kind.BOX, MapExport.Kind.HULL]:
 			var own := MapExport.box_colour(node)
 			if own.a > 0 and own.to_html(false) == c.to_html(false):
 				out.append(node)
@@ -596,7 +612,7 @@ func _boxes_coloured(c: Color) -> Array[Node3D]:
 ## Gives every selected block a material of colour `c`, or none if `c` is
 ## transparent, so it's drawn in the game's default.
 func _set_colour(c: Color, merge := UndoRedo.MERGE_DISABLE) -> void:
-	var boxes := _selected().filter(func(n: Node3D) -> bool: return MapExport.kind_of(n) == MapExport.Kind.BOX)
+	var boxes := _selected().filter(func(n: Node3D) -> bool: return MapExport.kind_of(n) in [MapExport.Kind.BOX, MapExport.Kind.HULL])
 	if boxes.is_empty():
 		return
 	undo.create_action("Colour %s" % boxes[0].name if boxes.size() == 1 else "Colour %d blocks" % boxes.size(), merge)
@@ -658,6 +674,8 @@ func _kind_name(node: Node, kind: int) -> String:
 	match kind:
 		MapExport.Kind.BOX:
 			return "Block"
+		MapExport.Kind.HULL:
+			return "Wedge" if node.mesh is PrismMesh else "Pillar" if node.mesh is CylinderMesh else "Hull"
 		MapExport.Kind.SPAWN:
 			var team: String = node.team_name() if node.get_script() == SpawnPoint else ""
 			return "Spawn" if team.is_empty() else "Spawn (%s)" % team
@@ -681,11 +699,11 @@ func _summary() -> String:
 		var kind := MapExport.kind_of(node)
 		counts[kind] = counts.get(kind, 0) + 1
 		stack.append_array(node.get_children())
-	var text := "%d blocks, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels." % [
-		counts.get(MapExport.Kind.BOX, 0), counts.get(MapExport.Kind.SPAWN, 0),
+	var text := "%d blocks, %d hulls, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels." % [
+		counts.get(MapExport.Kind.BOX, 0), counts.get(MapExport.Kind.HULL, 0), counts.get(MapExport.Kind.SPAWN, 0),
 		counts.get(MapExport.Kind.WEAPON, 0), counts.get(MapExport.Kind.VEHICLE, 0),
 		counts.get(MapExport.Kind.HEALTH, 0), counts.get(MapExport.Kind.BARREL, 0)]
-	if counts.get(MapExport.Kind.BOX, 0) == 0 or counts.get(MapExport.Kind.SPAWN, 0) == 0:
+	if counts.get(MapExport.Kind.BOX, 0) + counts.get(MapExport.Kind.HULL, 0) == 0 or counts.get(MapExport.Kind.SPAWN, 0) == 0:
 		text += "\n\nA map needs at least one block and one spawn."
 	return text + "\n\nAdd something from the left, or click a block in the view."
 
@@ -714,10 +732,17 @@ func _set_global(node: Node3D, t: Transform3D, action: String) -> void:
 	undo.commit_action()
 
 
-func _resize(node: CSGBox3D, v: Vector3) -> void:
+## Resizes a block, wedge or pillar. A pillar takes its width from whichever
+## of X and Z changed.
+func _resize(node: Node3D, v: Vector3) -> void:
+	if MapView.round_size(node):
+		var old := MapView.size_of(node)
+		v.x = v.z if v.x == old.x else v.x
+		v.z = v.x
+	var change := MapView.resized(node, v)
 	undo.create_action("Resize %s" % node.name, UndoRedo.MERGE_ENDS)
-	undo.add_do_property(node, "size", v.max(Vector3.ONE * MapView.MIN_SIZE))
-	undo.add_undo_property(node, "size", node.size)
+	undo.add_do_property(node, change[0], change[1])
+	undo.add_undo_property(node, change[0], node.get(change[0]))
 	undo.commit_action()
 
 
@@ -739,6 +764,98 @@ func _add_ramp() -> void:
 	var b := Basis.from_euler(Vector3(RAMP_PITCH, _view.facing(), 0))
 	var low_edge := b * Vector3(0, RAMP_SIZE.y / 2, RAMP_SIZE.z / 2)
 	_add(box, "Blocks", true, Transform3D(b, _view.drop_point() - low_edge))
+
+
+func _add_wedge() -> void:
+	var mesh := PrismMesh.new()
+	# The top meets the left end, so the slope rises toward -X.
+	mesh.left_to_right = 0.0
+	mesh.size = WEDGE_SIZE
+	var wedge := MeshInstance3D.new()
+	wedge.name = "Wedge"
+	wedge.mesh = mesh
+	# Turned so the slope rises away from the camera, with its low edge at
+	# the drop point.
+	var b := Basis(Vector3.UP, _view.facing()) * Basis(Vector3.UP, -PI / 2)
+	var low_edge := b * Vector3(WEDGE_SIZE.x / 2, -WEDGE_SIZE.y / 2, 0)
+	_add(wedge, "Blocks", true, Transform3D(b, _view.drop_point() - low_edge))
+
+
+func _add_pillar() -> void:
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = PILLAR_RADIUS
+	mesh.bottom_radius = PILLAR_RADIUS
+	mesh.height = PILLAR_HEIGHT
+	mesh.radial_segments = PILLAR_SIDES
+	mesh.rings = 0
+	var pillar := MeshInstance3D.new()
+	pillar.name = "Pillar"
+	pillar.mesh = mesh
+	_add(pillar, "Blocks", true, Transform3D(Basis(), _view.drop_point() + Vector3.UP * PILLAR_HEIGHT / 2))
+
+
+func _add_rock() -> void:
+	var rock := MeshInstance3D.new()
+	rock.name = "Rock"
+	rock.mesh = _rock_mesh(randi())
+	_add(rock, "Blocks", true, Transform3D(Basis(), _view.drop_point()))
+
+
+## A low-poly rock about 2 m across and 1.3 m tall, resting on y = 0: the
+## space inside 14 planes, the faces of a cube and an octahedron, each
+## tilted and moved a little at random. That's always convex, so it exports
+## as a hull.
+static func _rock_mesh(seed_: int) -> ArrayMesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_
+	var planes: Array[Plane] = []
+	for n: Vector3 in [Vector3.RIGHT, Vector3.LEFT, Vector3.UP, Vector3.DOWN, Vector3.FORWARD, Vector3.BACK]:
+		planes.append(Plane(n, 1.0))
+	for i in 8:
+		planes.append(Plane(Vector3(1 if i & 1 else -1, 1 if i & 2 else -1, 1 if i & 4 else -1).normalized(), 1.25))
+	var squash := Vector3(1.0, 0.65, 0.85)
+	for k in planes.size():
+		var axis := Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)).normalized()
+		var n := planes[k].normal.rotated(axis, rng.randf_range(0.0, 0.3))
+		# Squashing the space squashes each plane's normal the other way.
+		var squashed := (n / squash).normalized()
+		planes[k] = Plane(squashed, planes[k].d * rng.randf_range(0.85, 1.1) * (n.dot(squashed * squash)))
+	# Corners: where three planes meet, inside the rest.
+	var corners := PackedVector3Array()
+	for a in planes.size():
+		for b in range(a + 1, planes.size()):
+			for c in range(b + 1, planes.size()):
+				var p = planes[a].intersect_3(planes[b], planes[c])
+				if p == null:
+					continue
+				var inside := true
+				for q in planes:
+					inside = inside and q.distance_to(p) <= 1e-4
+				var seen := false
+				for x in corners:
+					seen = seen or x.distance_to(p) < 1e-3
+				if inside and not seen:
+					corners.append(p)
+	var bottom := INF
+	for p in corners:
+		bottom = minf(bottom, p.y)
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for q in planes:
+		var ids := PackedInt32Array()
+		for k in corners.size():
+			if absf(q.distance_to(corners[k])) < 1e-3:
+				ids.append(k)
+		if ids.size() < 3:
+			continue
+		var outline := MapExport._outline(corners, ids, q.normal)
+		tool.set_normal(q.normal)
+		# The outline is counter-clockwise seen from outside, and Godot draws
+		# clockwise as the front.
+		for k in range(1, outline.size() - 1):
+			for i in [0, k + 1, k]:
+				tool.add_vertex(corners[outline[i]] - Vector3(0, bottom, 0))
+	return tool.commit()
 
 
 func _add_spawn() -> void:
@@ -786,7 +903,7 @@ func _add(node: Node3D, group: String, follow_selection: bool, t: Transform3D) -
 	if follow_selection and not selected.is_empty():
 		var last: Node3D = selected.back()
 		match MapExport.kind_of(last):
-			MapExport.Kind.BOX:
+			MapExport.Kind.BOX, MapExport.Kind.HULL:
 				parent = last.get_parent()
 			MapExport.Kind.NONE:
 				parent = last

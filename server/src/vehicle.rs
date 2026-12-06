@@ -14,7 +14,7 @@
 //! only roll: a propeller pulls it, its wings lift it, and it turns its
 //! nose toward where the pilot looks.
 
-use crate::map::{add, cross, dot, len, ray_aabb, scale, sub, Aabb, Map, Obb, Vec3};
+use crate::map::{add, cross, dot, len, ray_aabb, scale, sub, Aabb, Hull, Map, Obb, Vec3};
 use crate::protocol::{LocalBox, VehicleKind, GRAVITY, TICK_RATE};
 
 /// A unit quaternion (x, y, z, w).
@@ -826,12 +826,13 @@ struct Contact {
     depth: f32,
 }
 
-/// The map's boxes near a vehicle, gathered once a tick so its substeps
-/// don't test the whole map.
+/// The map's boxes and hulls near a vehicle, gathered once a tick so its
+/// substeps don't test the whole map.
 struct Solids<'a> {
     bounds: [f32; 4],
     boxes: Vec<&'a Aabb>,
     obbs: Vec<&'a Obb>,
+    hulls: Vec<&'a Hull>,
 }
 
 impl<'a> Solids<'a> {
@@ -842,10 +843,12 @@ impl<'a> Solids<'a> {
             .filter(|b| (0..3).all(|i| b.min[i] < centre[i] + radius && b.max[i] > centre[i] - radius))
             .collect();
         let obbs = map.obbs.iter().filter(|o| len(sub(o.centre, centre)) < radius + len(o.half)).collect();
-        Self { bounds: map.bounds, boxes, obbs }
+        let hulls = map.hulls.iter().filter(|h| len(sub(h.centre, centre)) < radius + h.radius).collect();
+        Self { bounds: map.bounds, boxes, obbs, hulls }
     }
 
-    /// Distance along a unit ray to the floor or a box, capped at `max_t`.
+    /// Distance along a unit ray to the floor, a box or a hull, capped at
+    /// `max_t`.
     fn raycast(&self, origin: Vec3, dir: Vec3, max_t: f32) -> f32 {
         let mut best = max_t;
         if dir[1] < 0.0 {
@@ -861,11 +864,16 @@ impl<'a> Solids<'a> {
                 best = best.min(t);
             }
         }
+        for h in &self.hulls {
+            if let Some(t) = h.ray(origin, dir) {
+                best = best.min(t);
+            }
+        }
         best.max(0.0)
     }
 
     /// Adds a contact for each solid `p` is inside: the floor, the walls the
-    /// bounds make, and boxes. A box pushes out through its nearest face.
+    /// bounds make, boxes and hulls. Each pushes out through its nearest face.
     fn contacts(&self, p: Vec3, out: &mut Vec<Contact>) {
         let mut add_contact = |normal: Vec3, depth: f32| out.push(Contact { point: p, normal, depth });
         if p[1] < 0.0 {
@@ -906,6 +914,19 @@ impl<'a> Solids<'a> {
             }
             let i = (0..3).min_by(|&i, &j| (o.half[i] - local[i].abs()).total_cmp(&(o.half[j] - local[j].abs()))).unwrap();
             add_contact(scale(o.axes[i], local[i].signum()), o.half[i] - local[i].abs());
+        }
+        for h in &self.hulls {
+            // How far behind the nearest face's plane `p` is.
+            let (mut normal, mut depth) = ([0.0; 3], f32::MAX);
+            for &(n, d) in &h.planes {
+                let below = d - dot(n, p);
+                if below < depth {
+                    (normal, depth) = (n, below);
+                }
+            }
+            if depth > 0.0 {
+                add_contact(normal, depth);
+            }
         }
     }
 }
@@ -1161,6 +1182,39 @@ spawn 0 0 50 0
         let parked = car.rig.body.pos;
         run(&mut car, &m, None, 2.0);
         assert!(len(sub(car.rig.body.pos, parked)) < 0.02, "rolled from {parked:?} to {:?}", car.rig.body.pos);
+    }
+
+    /// A wedge 6 m wide rising 2 m from z = 0 to z = -6, onto a platform as
+    /// high, and an eight-sided pillar 1 m round at z = -40.
+    fn hull_map() -> Map {
+        let wedge = "hull -3 0 0  3 0 0  3 0 -6  -3 0 -6  -3 2 -6  3 2 -6 | 0 3 2 1 | 3 4 5 2 | 0 1 5 4 | 0 4 3 | 1 2 5";
+        let pillar = crate::map::tests::pillar(0.0, -40.0, 1.0, 3.0);
+        map(&format!(
+            "lansgibbing-map 1\nname hulls\nbounds -100 -100 100 100\n{wedge}\nbox -3 0 -16 3 2 -6\n{pillar}\nspawn 0 0 50 0\n"
+        ))
+    }
+
+    #[test]
+    fn drives_up_a_wedge() {
+        let m = hull_map();
+        let mut car = car_at([0.0, 0.0, 15.0], 0.0);
+        while car.rig.body.pos[2] > -11.0 {
+            car.step(throttle(0.5), &m);
+            assert!(car.rig.body.pos[1] < 4.0, "{:?}", car.rig.body.pos);
+        }
+        // On the platform, at ride height above it.
+        assert!(car.rig.body.pos[1] > 2.5 && up(&car)[1] > 0.95, "{:?}, up {:?}", car.rig.body.pos, up(&car));
+    }
+
+    #[test]
+    fn hitting_a_pillar_fast_is_a_crash() {
+        let m = hull_map();
+        let mut car = car_at([20.0, 0.0, -40.0], FRAC_PI_2);
+        let impact = run(&mut car, &m, throttle(1.0), 5.0);
+        assert!(impact > 10.0, "hit at {impact} m/s");
+        // The pillar's corner at x = 1 stops it, 1.9 m from the car's centre.
+        assert!(car.rig.body.pos[0] > 1.0 + 1.8, "{:?}", car.rig.body.pos);
+        assert!(car.rig.body.speed() < 5.0, "{} m/s", car.rig.body.speed());
     }
 
     #[test]

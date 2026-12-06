@@ -12,6 +12,13 @@ extends RefCounted
 ##   A box whose material (CSGBox3D.material, or the mesh box's
 ##   material_override or mesh material) is a StandardMaterial3D takes its
 ##   albedo colour; the Map tab sets these. Other boxes get the game's default.
+## - Every other MeshInstance3D with a mesh (a PrismMesh wedge, a CylinderMesh
+##   pillar, an ArrayMesh rock) becomes a hull, a convex solid with flat
+##   faces, coloured the same way. The mesh must be convex; split a concave
+##   shape into convex pieces. Its corners are welded within WELD, triangles
+##   in one plane become one face, and it must stay within the hull limits in
+##   net/map.gd (32 faces, 64 vertices), so a cylinder wants 30 sides or
+##   fewer and one ring.
 ## - Every SpawnPoint node (tools/spawn_point.gd; Add Node > SpawnPoint), and
 ##   every other Marker3D whose name starts with "Spawn", is a spawn point.
 ##   Its Y rotation is the direction players face when they spawn there. A
@@ -37,17 +44,24 @@ const VehicleSpawnerScript := preload("res://tools/vehicle_spawner.gd")
 const HealthPackScript := preload("res://tools/health_pack.gd")
 const BarrelScript := preload("res://tools/barrel.gd")
 const DECIMALS := 0.001
-## Rotations are written in radians to this step: 10 micrometres of error
+## Hull vertices are written to this step, finer than boxes, so big faces
+## stay flat within the parser's tolerance.
+const HULL_DECIMALS := 0.0001
+## Mesh corners closer than this, in metres, are the same hull vertex.
+const WELD := 0.001
+const MapScript := preload("res://net/map.gd")## Rotations are written in radians to this step: 10 micrometres of error
 ## at 1 m from a box's centre.
 const ANGLE_DECIMALS := 0.00001
 
 ## What a node in a map scene becomes in the map file.
-enum Kind { NONE, BOX, SPAWN, WEAPON, VEHICLE, HEALTH, BARREL }
+enum Kind { NONE, BOX, SPAWN, WEAPON, VEHICLE, HEALTH, BARREL, HULL }
 
 
 static func kind_of(node: Node) -> Kind:
 	if box_size(node) != Vector3.ZERO:
 		return Kind.BOX
+	if node is MeshInstance3D and node.mesh != null:
+		return Kind.HULL
 	if node.get_script() == SpawnerScript:
 		return Kind.WEAPON
 	if node.get_script() == VehicleSpawnerScript:
@@ -70,16 +84,18 @@ static func box_size(node: Node) -> Vector3:
 	return Vector3.ZERO
 
 
-## The colour a box is drawn in, from its material, or transparent black
-## if it has none and the game should use its default.
+## The colour a box or hull is drawn in, from its material, or transparent
+## black if it has none and the game should use its default.
 static func box_colour(node: Node) -> Color:
 	var mat: Material = null
 	if node is CSGBox3D:
 		mat = node.material
 	elif node is MeshInstance3D:
 		mat = node.material_override
-		if mat == null and node.mesh is BoxMesh:
+		if mat == null and node.mesh is PrimitiveMesh:
 			mat = node.mesh.material
+		elif mat == null and node.mesh != null and node.mesh.get_surface_count() > 0:
+			mat = node.mesh.surface_get_material(0)
 	if mat is BaseMaterial3D:
 		var c: Color = mat.albedo_color
 		c.a = 1.0
@@ -92,24 +108,25 @@ static func box_colour(node: Node) -> Color:
 ## {"ok": bool, "message": String}: what it wrote, or why it didn't.
 static func write(root: Node, out: String, source: String) -> Dictionary:
 	var boxes: Array[Dictionary] = []  # {aabb: AABB in the scene, size, centre, angles: (yaw, pitch, roll), colour}
+	var hulls: Array[Dictionary] = []  # {aabb, verts: PackedVector3Array, faces: Array[PackedInt32Array], colour}
 	var spawns: Array[Dictionary] = []  # {transform: Transform3D, team: String}, team "" for any
 	var weapons: Array[Dictionary] = []  # {pos: Vector3, name: String}, name "" for random
 	var vehicles: Array[Dictionary] = []  # {transform: Transform3D, name: String}
 	var health_packs: Array[Vector3] = []
 	var barrels: Array[Vector3] = []
 	var errors: Array[String] = []
-	_collect(root, boxes, spawns, weapons, vehicles, health_packs, barrels, errors)
-	if boxes.is_empty():
+	_collect(root, boxes, hulls, spawns, weapons, vehicles, health_packs, barrels, errors)
+	if boxes.is_empty() and hulls.is_empty():
 		errors.append("no boxes")
 	if spawns.is_empty():
 		errors.append("no Spawn markers")
 	if not errors.is_empty():
 		return {"ok": false, "message": "\n".join(errors)}
 
-	var extent: AABB = boxes[0].aabb
+	var extent: AABB = boxes[0].aabb if not boxes.is_empty() else hulls[0].aabb
 	var rotated := 0
 	var coloured := 0
-	for b in boxes:
+	for b in boxes + hulls:
 		extent = extent.merge(b.aabb)
 	var lines: Array[String] = [
 		"lansgibbing-map 1",
@@ -127,6 +144,20 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 			rotated += 1
 		if b.colour.a > 0:
 			line += " colour " + b.colour.to_html(false)
+			coloured += 1
+		lines.append(line)
+	for h in hulls:
+		var parts: Array[String] = []
+		for v in h.verts:
+			parts.append(_nums([v.x, v.y, v.z], HULL_DECIMALS))
+		var line := "hull " + "  ".join(parts)
+		for face in h.faces:
+			var ids: Array[String] = []
+			for k in face:
+				ids.append(str(k))
+			line += " | " + " ".join(ids)
+		if h.colour.a > 0:
+			line += " colour " + h.colour.to_html(false)
 			coloured += 1
 		lines.append(line)
 	for s in spawns:
@@ -149,12 +180,19 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 		return {"ok": false, "message": "can't write %s: %s" % [out, error_string(FileAccess.get_open_error())]}
 	f.store_string("\n".join(lines) + "\n")
 	f.close()
-	return {"ok": true, "message": "wrote %s: %d boxes (%d rotated, %d coloured), %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels" % [
-		out, boxes.size(), rotated, coloured, spawns.size(), weapons.size(), vehicles.size(), health_packs.size(), barrels.size()]}
+	return {"ok": true, "message": "wrote %s: %d boxes (%d rotated), %d hulls, %d coloured, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels" % [
+		out, boxes.size(), rotated, hulls.size(), coloured, spawns.size(), weapons.size(), vehicles.size(), health_packs.size(), barrels.size()]}
 
 
-static func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Dictionary], weapons: Array[Dictionary], vehicles: Array[Dictionary], health_packs: Array[Vector3], barrels: Array[Vector3], errors: Array[String]) -> void:
+static func _collect(node: Node, boxes: Array[Dictionary], hulls: Array[Dictionary], spawns: Array[Dictionary], weapons: Array[Dictionary], vehicles: Array[Dictionary], health_packs: Array[Vector3], barrels: Array[Vector3], errors: Array[String]) -> void:
 	match kind_of(node):
+		Kind.HULL:
+			var h := hull_of(node)
+			if h.has("error"):
+				errors.append("%s: %s" % [node.name, h.error])
+			else:
+				h["colour"] = box_colour(node)
+				hulls.append(h)
 		Kind.BOX:
 			var size := box_size(node)
 			var t := _scene_transform(node)
@@ -197,7 +235,135 @@ static func _collect(node: Node, boxes: Array[Dictionary], spawns: Array[Diction
 				# Weapon spawners used to be markers named for their weapon.
 				errors.append("%s: a plain Marker3D isn't a weapon spawner; use a WeaponSpawner node" % node.name)
 	for child in node.get_children():
-		_collect(child, boxes, spawns, weapons, vehicles, health_packs, barrels, errors)
+		_collect(child, boxes, hulls, spawns, weapons, vehicles, health_packs, barrels, errors)
+
+
+## A mesh node's shape in the scene as a hull: {aabb, verts, faces}, each
+## face a PackedInt32Array of indices into verts, counter-clockwise seen from
+## outside, with verts rounded to HULL_DECIMALS. Or {error} saying why it
+## can't be one.
+static func hull_of(node: MeshInstance3D) -> Dictionary:
+	var t := _scene_transform(node)
+	var corners := node.mesh.get_faces()
+	# Welded corners, and each triangle as three indices into them.
+	var points := PackedVector3Array()
+	var tris := PackedInt32Array()
+	for c in corners:
+		var p := t * c
+		var k := 0
+		while k < points.size() and points[k].distance_to(p) > WELD:
+			k += 1
+		if k == points.size():
+			if points.size() == 4096:
+				return {"error": "has far too many corners for a hull"}
+			points.append(p)
+		tris.append(k)
+	var centre := Vector3.ZERO
+	for p in points:
+		centre += p
+	centre /= maxi(points.size(), 1)
+	# Planes, each with the corners of the triangles in it: {n, d, corners}.
+	# The biggest triangles go first, since a sliver's normal is unreliable:
+	# a triangle whose corners all lie on a plane already found joins it.
+	var order := range(0, tris.size(), 3)
+	var tri_area := func(k: int) -> float:
+		return (points[tris[k + 1]] - points[tris[k]]).cross(points[tris[k + 2]] - points[tris[k]]).length()
+	order.sort_custom(func(j: int, k: int) -> bool: return tri_area.call(j) > tri_area.call(k))
+	var planes: Array[Dictionary] = []
+	for k in order:
+		var plane: Dictionary = {}
+		for q in planes:
+			if range(3).all(func(i: int) -> bool: return absf(q.n.dot(points[tris[k + i]]) - q.d) < WELD):
+				plane = q
+				break
+		if plane.is_empty():
+			var a := points[tris[k]]
+			var c := (points[tris[k + 1]] - a).cross(points[tris[k + 2]] - a)
+			if c.length() < 1e-6:
+				continue
+			var n := c.normalized()
+			var d := n.dot(a)
+			# Either winding: the inside of a convex mesh is behind every face.
+			if n.dot(centre) > d:
+				n = -n
+				d = -d
+			plane = {"n": n, "d": d, "corners": PackedInt32Array()}
+			planes.append(plane)
+		for i in 3:
+			if not plane.corners.has(tris[k + i]):
+				plane.corners.append(tris[k + i])
+	if planes.size() < 4:
+		return {"error": "is flat or empty, so it isn't a solid"}
+	for q in planes:
+		for p in points:
+			if q.n.dot(p) - q.d > WELD:
+				return {"error": "isn't convex; split it into convex pieces"}
+	if planes.size() > MapScript.MAX_HULL_FACES:
+		return {"error": "has %d faces; a hull takes at most %d" % [planes.size(), MapScript.MAX_HULL_FACES]}
+	# Each face's outline, then only the corners outlines use.
+	var index := {}
+	var verts := PackedVector3Array()
+	var faces: Array[PackedInt32Array] = []
+	for q in planes:
+		var face := PackedInt32Array()
+		for k in _outline(points, q.corners, q.n):
+			if not index.has(k):
+				index[k] = verts.size()
+				verts.append(points[k].snappedf(HULL_DECIMALS))
+			face.append(index[k])
+		faces.append(face)
+	if verts.size() > MapScript.MAX_HULL_VERTS:
+		return {"error": "has %d corners; a hull takes at most %d" % [verts.size(), MapScript.MAX_HULL_VERTS]}
+	# The parser takes each face's normal from its first three corners, so
+	# start each face where they make the biggest triangle.
+	for f in faces.size():
+		var face := faces[f]
+		var best := 0
+		var best_area := -1.0
+		for k in face.size():
+			var a := verts[face[k]]
+			var area := (verts[face[(k + 1) % face.size()]] - a).cross(verts[face[(k + 2) % face.size()]] - a).length()
+			if area > best_area:
+				best = k
+				best_area = area
+		faces[f] = face.slice(best) + face.slice(0, best)
+	var check = MapScript.new()
+	var why: String = check._add_hull(verts, faces)
+	if not why.is_empty():
+		return {"error": "rounded to %s m, %s" % [HULL_DECIMALS, why]}
+	var aabb := AABB(verts[0], Vector3.ZERO)
+	for v in verts:
+		aabb = aabb.expand(v)
+	return {"aabb": aabb, "verts": verts, "faces": faces}
+
+
+## The corners of `points` listed in `ids`, all in the plane with unit normal
+## n, as the outline of the polygon they make: counter-clockwise seen from
+## outside (from the side n points to), without corners that lie on an edge.
+static func _outline(points: PackedVector3Array, ids: PackedInt32Array, n: Vector3) -> PackedInt32Array:
+	var u := n.cross(Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT).normalized()
+	var v := n.cross(u)
+	var order := Array(ids)
+	order.sort_custom(func(a: int, b: int) -> bool:
+		var pa := Vector2(points[a].dot(u), points[a].dot(v))
+		var pb := Vector2(points[b].dot(u), points[b].dot(v))
+		return pa.x < pb.x or (pa.x == pb.x and pa.y < pb.y))
+	# Andrew's monotone chain, keeping only strict left turns.
+	var hull: Array[int] = []
+	for pass_ in 2:
+		var start := hull.size()
+		for k in order:
+			while hull.size() >= start + 2:
+				var a := points[hull[-2]]
+				var b := points[hull[-1]]
+				var turn := (b - a).cross(points[k] - a).dot(n)
+				if turn > 1e-5 * (b - a).length() * (points[k] - a).length():
+					break
+				hull.pop_back()
+			hull.append(k)
+		hull.pop_back()
+		order.reverse()
+	return PackedInt32Array(hull)
 
 
 ## The node's transform relative to the scene root. Works on a scene that

@@ -3,6 +3,17 @@
 [ext_resource type="Script" uid="uid://dce84yvsfinft" path="res://tools/weapon_spawner.gd" id="1_8cu84"]
 [ext_resource type="Script" uid="uid://dleysx7hissa3" path="res://tools/vehicle_spawner.gd" id="2_veh"]
 
+[sub_resource type="PrismMesh" id="PrismMesh_wedge"]
+left_to_right = 0.0
+size = Vector3(6, 2, 4)
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_pillar"]
+top_radius = 0.6
+bottom_radius = 0.6
+height = 3.0
+radial_segments = 8
+rings = 0
+
 [node name="Ramps" type="Node3D" unique_id=458904786]
 
 [node name="Walls" type="Node3D" parent="." unique_id=448392251]
@@ -29,9 +40,9 @@ size = Vector3(1, 3, 40)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0)
 size = Vector3(6, 2, 6)
 
-[node name="RampSouth" type="CSGBox3D" parent="Centre" unique_id=488700278]
-transform = Transform3D(1, 0, 0, 0, 0.9486833, -0.31622776, 0, 0.31622776, 0.9486833, 0, 0.81026334, 5.936754)
-size = Vector3(4, 0.4, 6.3245554)
+[node name="WedgeSouth" type="MeshInstance3D" parent="Centre" unique_id=488700278]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 0, 1, 6)
+mesh = SubResource("PrismMesh_wedge")
 
 [node name="RampNorth" type="CSGBox3D" parent="Centre" unique_id=535157716]
 transform = Transform3D(1, 0, 0, 0, 0.9486833, 0.31622776, 0, -0.31622776, 0.9486833, 0, 0.81026334, -5.936754)
@@ -66,6 +77,14 @@ size = Vector3(0.6, 1.5, 3)
 [node name="Ledge" type="CSGBox3D" parent="East" unique_id=71427957]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 17, 0.75, 0)
 size = Vector3(6, 1.5, 6)
+
+[node name="PillarSouth" type="MeshInstance3D" parent="East" unique_id=1186301772]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 1.5, 7)
+mesh = SubResource("CylinderMesh_pillar")
+
+[node name="PillarNorth" type="MeshInstance3D" parent="East" unique_id=1591027464]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 1.5, -7)
+mesh = SubResource("CylinderMesh_pillar")
 
 [node name="West" type="Node3D" parent="." unique_id=1103474830]
 
