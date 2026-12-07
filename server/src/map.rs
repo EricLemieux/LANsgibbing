@@ -1778,10 +1778,11 @@ spawn 0 0 10 0
 
     /// The grid answers exactly as testing every box would: here against a
     /// grid of one cell, which lists every box, at random places on every
-    /// map in maps/, most of them on or beside a box.
+    /// map in maps/ and the test maps, most of them on or beside a box.
     #[test]
     fn grid_matches_testing_every_box() {
-        let dir = format!("{}/../maps", env!("CARGO_MANIFEST_DIR"));
+        let root = env!("CARGO_MANIFEST_DIR");
+        let dirs = [format!("{root}/../maps"), format!("{root}/tests/maps")];
         let mut seed = 0x2545_f491_4f6c_dd1du64;
         let mut rand = move || {
             seed ^= seed << 13;
@@ -1789,7 +1790,7 @@ spawn 0 0 10 0
             seed ^= seed << 17;
             (seed >> 40) as f32 / (1u64 << 24) as f32
         };
-        for entry in std::fs::read_dir(dir).unwrap() {
+        for entry in dirs.iter().flat_map(|dir| std::fs::read_dir(dir).unwrap()) {
             let m = Map::load(&entry.unwrap().path()).unwrap();
             let whole = Map { grid: Grid::new(&m.boxes, &m.obbs, &m.hulls, 1e9), ..m.clone() };
             assert!(whole.grid.cols <= 1 && whole.grid.rows <= 1);

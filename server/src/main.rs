@@ -13,7 +13,7 @@ use lansgibbing_server::sim::{SpawnWeapon, WeaponRules};
 const USAGE: &str = "\
 usage: lansgibbing-server [options]
   --bind ADDR          UDP address to listen on (default 0.0.0.0:7777)
-  --map PATH           map file (default maps/arena.map)
+  --map PATH           map file (default maps/shipment.map)
   --maps DIR           folder of .map files the web admin can switch to
                        (default maps)
   --mode NAME          game mode: free-for-all (random spawn weapons) or
@@ -55,7 +55,7 @@ in another --mode with other --weapons and --spawn-weapon.";
 
 fn main() {
     let mut bind = "0.0.0.0:7777".to_string();
-    let mut map_path = "maps/arena.map".to_string();
+    let mut map_path = "maps/shipment.map".to_string();
     let mut maps_dir = "maps".to_string();
     let mut mode_name = "free-for-all".to_string();
     let mut score_limit: Option<i16> = None;

@@ -4,7 +4,7 @@ set shell := ["bash", "-cu"]
 default:
     @just --list
 
-# Run the game server; pass options through, e.g. `just server --map maps/duel.map`
+# Run the game server; pass options through, e.g. `just server --map maps/dust2.map`
 server *args:
     cargo run --manifest-path server/Cargo.toml -- {{args}}
 
@@ -29,7 +29,7 @@ spectate addr="127.0.0.1:7777" name="spectator":
     godot --path client -- --connect {{addr}} --name {{name}} --spectate
 
 # Clients are named dev1, dev2, ... Extra args go to the server, e.g.
-# `just dev 3 --map maps/duel.map`; bots fill the rest of a 4-player lobby
+# `just dev 3 --map maps/dust2.map`; bots fill the rest of a 4-player lobby
 # (`--lobby 0` for none). Closing every window or Ctrl-C stops it all.
 # Local playtest: build and start a server, then open CLIENTS windows that join it
 dev clients="1" *args:
@@ -154,7 +154,7 @@ export-templates:
     ls -lh "$dest"
 
 # Re-export a map scene from client/maps_src to maps/
-export-map name="arena":
+export-map name:
     godot --headless --path client --script res://tools/export_map.gd -- res://maps_src/{{name}}.tscn {{justfile_directory()}}/maps/{{name}}.map
 
 # Every model when no names are given, e.g. `just export-models pistol rifle`

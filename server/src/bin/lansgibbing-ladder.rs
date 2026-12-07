@@ -18,7 +18,7 @@ usage: lansgibbing-ladder [options]
   --skills MIN-MAX     skill levels in the ladder (default 0-10)
   --maps LIST          maps, comma-separated: names in maps/ or paths to .map
                        files; each round is on one at random
-                       (default arena,duel,ramps,shipment)
+                       (default shipment,dust2)
   --score-limit N      kills to win a round, 0 for none (default 20)
   --time-limit SECS    round length (default 600)
   --threads N          rounds played at once (default one per CPU)
@@ -40,7 +40,7 @@ fn main() {
     let mut rounds: usize = 100;
     let mut players: usize = 4;
     let mut skills = (0, MAX_BOT_SKILL);
-    let mut maps = "arena,duel,ramps,shipment".to_string();
+    let mut maps = "shipment,dust2".to_string();
     let mut score_limit: i16 = 20;
     let mut time_limit: u32 = 600;
     let mut threads = std::thread::available_parallelism().map_or(1, |n| n.get());

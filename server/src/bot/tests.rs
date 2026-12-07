@@ -10,7 +10,7 @@ use crate::protocol::{KillCause, ServerMsg, VehicleState, Weapon, MAX_HEALTH, TI
 use crate::sim::WeaponRules;
 
 fn load(name: &str) -> Arc<Map> {
-    Arc::new(Map::load(format!("{}/../maps/{name}.map", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap())
+    Arc::new(Map::load(format!("{}/tests/maps/{name}.map", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap())
 }
 
 struct Played {

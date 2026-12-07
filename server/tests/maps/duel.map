@@ -1,5 +1,5 @@
 lansgibbing-map 1
-# Small open room for the shooter/victim bot test: nothing blocks the line of
+# Test fixture for server tests and just e2e; not shipped. Its scene was deleted, so edit this file directly.
 # sight between the two spawns. The weapons are off to the sides, so the
 # bots' walk from one spawn toward the other passes none of them.
 name duel

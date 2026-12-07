@@ -28,18 +28,18 @@ smokelog=$(mktemp)
 lane=$(mktemp --suffix .map)
 printf 'lansgibbing-map 1\nname lane\nbounds -12 -30 12 30\nspawn 0 0 -24 0\nspawn 0 0 24 3.1416\nvehicle 0 0 16 0\n' > "$lane"
 $srv --bind 127.0.0.1:7799 --spawn-weapon pistol --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
-$srv --bind 127.0.0.1:7798 --spawn-weapon pistol --map maps/duel.map --score-limit 1 --intermission 2 --lobby 0 --db "$db" --no-admin 2>/dev/null & pids+=($!)
+$srv --bind 127.0.0.1:7798 --spawn-weapon pistol --map server/tests/maps/duel.map --score-limit 1 --intermission 2 --lobby 0 --db "$db" --no-admin 2>/dev/null & pids+=($!)
 $srv --bind 127.0.0.1:7797 --spawn-weapon pistol --map "$big" --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
-$srv --bind 127.0.0.1:7796 --spawn-weapon pistol --lobby 0 --no-db --admin 127.0.0.1:8796 2>/dev/null & pids+=($!)
-$srv --bind 127.0.0.1:7795 --spawn-weapon pistol --map maps/duel.map --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
-$srv --bind 127.0.0.1:7794 --spawn-weapon pistol --map maps/ramps.map --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
+$srv --bind 127.0.0.1:7796 --spawn-weapon pistol --map server/tests/maps/arena.map --maps server/tests/maps --lobby 0 --no-db --admin 127.0.0.1:8796 2>/dev/null & pids+=($!)
+$srv --bind 127.0.0.1:7795 --spawn-weapon pistol --map server/tests/maps/duel.map --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
+$srv --bind 127.0.0.1:7794 --spawn-weapon pistol --map server/tests/maps/ramps.map --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
 $srv --bind 127.0.0.1:7793 --spawn-weapon pistol --map "$lane" --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
 $srv --bind 127.0.0.1:7792 --spawn-weapon pistol --map "$lane" --lobby 0 --no-db --no-admin 2>/dev/null & pids+=($!)
 # The only server that adds bots of its own: one, which walks about.
-$srv --bind 127.0.0.1:7791 --spawn-weapon pistol --map maps/duel.map --lobby 2 --bot-skill 1 --no-db --no-admin 2>/dev/null & pids+=($!)
+$srv --bind 127.0.0.1:7791 --spawn-weapon pistol --map server/tests/maps/duel.map --lobby 2 --bot-skill 1 --no-db --no-admin 2>/dev/null & pids+=($!)
 # A full game of good bots for the client's smoke test, on a map with hulls
 # as well as boxes, so the client draws both.
-$srv --bind 127.0.0.1:7790 --spawn-weapon pistol --map maps/ramps.map --lobby 6 --bot-skill 8 --no-db --no-admin 2>/dev/null & pids+=($!)
+$srv --bind 127.0.0.1:7790 --spawn-weapon pistol --map server/tests/maps/ramps.map --lobby 6 --bot-skill 8 --no-db --no-admin 2>/dev/null & pids+=($!)
 for port in $(seq 7790 7799); do scripts/wait-udp.sh "$port"; done
 
 bot --server 127.0.0.1:7799 --name ada

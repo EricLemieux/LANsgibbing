@@ -11,12 +11,12 @@ follow.
 ## Running
 
 ```
-just server                      # 0.0.0.0:7777, maps/arena.map, data/lansgibbing.db,
+just server                      # 0.0.0.0:7777, maps/shipment.map, data/lansgibbing.db,
                                  # admin at http://127.0.0.1:7780/
 just client 192.168.1.20:7777 ada
 just dev                         # local playtest: server + a client window,
                                  # and 3 bots to make 4 players
-just dev 4 --map maps/duel.map   # 4 clients; extra args go to the server
+just dev 4 --map maps/dust2.map  # 4 clients; extra args go to the server
 just bots --count 3 192.168.1.20:7777   # 3 bots that join a server from here
 just bot-ladder                  # rate each bot skill by Elo over 1000 bot-only rounds
 just test                        # Rust tests, then Godot bots against live servers
@@ -164,7 +164,7 @@ The blast hurts everyone within 3.5 m, you included, from 500 at its heart
 down to nothing at the edge, unless a wall is in the way. That kills anyone
 within 2.8 m, so a near miss is enough. People inside a car are safe from
 the blast itself; the car takes the damage.
-Arena, ramps and duel each have one launcher.
+Medina has one in each caravanserai and one on the terrace bridge.
 
 Players hold two weapons and spawn with a pistol. Weapons lie on pads around
 the map and come back 10 s after someone takes one. Walk up to one and press
@@ -201,8 +201,7 @@ first of `--weapons`. The web admin can change the weapons for a new round.
 A red plus is a health pack. Walk into one while you're hurt and you're
 back to 100 health, with a green flash. At full health you walk straight
 through and leave it for someone else. A pack comes back 20 s after it's
-taken, and every pack is back at the start of a round. The arena has two,
-behind the low walls on opposite sides.
+taken, and every pack is back at the start of a round.
 
 Maps place them with `health X Y Z` lines, where X Y Z is the floor under
 the plus. In a map scene, add one from the Map tab's palette or with Add
@@ -218,7 +217,7 @@ barrels nearby, a tick later each, so a row of them goes off in turn. The
 kills are yours, or a suicide if you were too close. You can walk through
 a barrel, and so can vehicles, but shots and rockets stop at it. A barrel
 comes back 30 s after it blows up, and every barrel is back at the start
-of a round. The arena has a pair beside each corner block.
+of a round.
 
 Maps place them with `barrel X Y Z` lines, where X Y Z is the floor under
 the barrel. In a map scene, add one from the Map tab's palette or with Add
@@ -226,10 +225,9 @@ Node > Barrel.
 
 ## Vehicles
 
-There are cars, tanks and planes. Cars sit at spawners on the arena and
-ramps maps. `maps/garage.map` is a big field with all three: two planes on
-a runway, cars and tanks in and beside the garage, ramps and a mesa to drive
-over, and bunkers to shoot at. Walk up to a vehicle and press E (X on a
+There are cars, tanks and planes. Vale has all three: six cars, two tanks
+and two planes. Medina gives each team two cars and a tank to take down its
+streets. Walk up to a vehicle and press E (X on a
 gamepad) to get in. If a weapon is nearer, E takes the weapon instead. The
 first one in drives, and anyone else who gets in rides along. There's no
 limit. E gets you out beside it. When the driver gets out, the next one in
@@ -316,7 +314,7 @@ goes for the head.
 each skill level by Elo, the same way the server rates people. The rounds
 run in memory with no network, eight or so at a time, so 1000 rounds of 4
 bots take under a minute on 8 cores. Each round picks 4 different skills
-from 0 to 10 and one of arena, duel, ramps and shipment, and plays to 20
+from 0 to 10 and either shipment or dust2, and plays to 20
 kills or 10 minutes.
 
 ```

@@ -28,7 +28,7 @@ spawn 0 0 -12 3.1416
 ";
 
 /// The repo's maps, which the admin offers.
-const MAPS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../maps");
+const MAPS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/maps");
 
 fn start_server() -> SocketAddr {
     start_server_with(OPEN_MAP)

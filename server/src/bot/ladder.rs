@@ -263,7 +263,7 @@ mod tests {
 
     #[test]
     fn rounds_are_saved_rated_and_exported() {
-        let map = Arc::new(Map::load(format!("{}/../maps/duel.map", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap());
+        let map = Arc::new(Map::load(format!("{}/tests/maps/duel.map", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap());
         let nav = Arc::new(Nav::build(&map));
         // A good shot against one that only walks about: it wins by the
         // score limit, a long way inside the time limit.

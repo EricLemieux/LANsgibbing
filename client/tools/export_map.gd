@@ -1,7 +1,7 @@
 # Exports a Godot map scene to the text format the server loads (see
 # protocol/PROTOCOL.md):
 #   godot --headless --path client --script res://tools/export_map.gd -- SCENE OUT
-# e.g.  ... -- res://maps_src/arena.tscn /abs/path/maps/arena.map
+# e.g.  ... -- res://maps_src/shipment.tscn /abs/path/maps/shipment.map
 #
 # tools/map_export.gd does the work and lists the scene rules. The editor's
 # Map tab runs the same code when a map scene is saved.

@@ -371,7 +371,7 @@ mod tests {
     use super::*;
 
     fn load(name: &str) -> Map {
-        Map::load(format!("{}/../maps/{name}.map", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap()
+        Map::load(format!("{}/tests/maps/{name}.map", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap()
     }
 
     /// Path from the node nearest `a` to the one nearest `b`.

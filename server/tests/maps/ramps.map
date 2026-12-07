@@ -1,5 +1,5 @@
 lansgibbing-map 1
-# Exported from res://maps_src/ramps.tscn. Edit the scene and re-export rather than editing this file.
+# Test fixture for server tests and just e2e; not shipped. Its scene was deleted, so edit this file directly.
 name ramps
 bounds -21.0 -21.0 21.0 21.0
 box -21.0 0.0 -21.0 21.0 3.0 -20.0
