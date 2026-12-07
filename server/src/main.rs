@@ -35,9 +35,10 @@ usage: lansgibbing-server [options]
   --db PATH            SQLite file for players, ratings and results
                        (default data/lansgibbing.db; created if missing)
   --no-db              run without a database: no ratings, nothing saved
-  --admin ADDR         web admin address (default 127.0.0.1:7780). It has
-                       no login, so only bind it beyond loopback on a
-                       network you trust
+  --admin ADDR         web admin address (default 127.0.0.1:7780). It asks
+                       for the password in LANSGIBBING_ADMIN_PASSWORD; unset,
+                       the server makes one up and prints it, and set but
+                       empty, there's no login
   --no-admin           don't start the web admin
   --lobby N            while at least one person is playing or watching, the
                        server adds bots until there are N players, and drops
@@ -174,11 +175,22 @@ fn main() {
         eprintln!("bots fill the game to {} players, at skill {skill}", bots.lobby);
     }
     if let Some(addr) = admin_addr {
-        let (local, link) = admin::start(&addr, db_path.as_ref().map(Into::into), std::path::PathBuf::from(&maps_dir))
+        // Unset makes one up, empty means no login.
+        let (password, generated) = match std::env::var("LANSGIBBING_ADMIN_PASSWORD") {
+            Ok(p) if p.is_empty() => (None, false),
+            Ok(p) => (Some(p), false),
+            Err(std::env::VarError::NotPresent) => (Some(admin::generate_password()), true),
+            Err(e) => fail(&format!("LANSGIBBING_ADMIN_PASSWORD: {e}")),
+        };
+        let path = std::path::PathBuf::from(&maps_dir);
+        let (local, link) = admin::start(&addr, db_path.as_ref().map(Into::into), path, password.clone())
             .unwrap_or_else(|e| fail(&format!("failed to start admin on {addr}: {e}")));
         server.set_admin(link);
         eprintln!("admin at http://{local}/, with maps from {maps_dir}");
-        if !local.ip().is_loopback() {
+        if let Some(p) = password.as_deref().filter(|_| generated) {
+            eprintln!("admin password: {p} (any user name; set LANSGIBBING_ADMIN_PASSWORD to choose one, or to empty for none)");
+        }
+        if password.is_none() && !local.ip().is_loopback() {
             eprintln!("warning: the admin has no login; anyone who can reach {local} can kick players");
         }
     }

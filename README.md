@@ -380,9 +380,13 @@ The server runs a small web admin (axum, with htmx bundled into the binary) at
 - **Leaderboard**, **Rounds** and the round and player pages read the database.
   They open their own read-only connections and never touch the game loop.
 
-The admin has no login. It listens on loopback by default; binding it to a LAN
-address lets anyone on that network kick players, and the server prints a
-warning when you do. Its POSTs require the `HX-Request` header, so a page on
+The admin asks for a password (HTTP Basic auth, any user name) taken from the
+`LANSGIBBING_ADMIN_PASSWORD` environment variable. Unset, the server makes one
+up at startup and prints it; set to an empty string, there's no login. The
+justfile sets it empty, so `just server` and `just dev` have none. The admin
+listens on loopback by default; binding it to a LAN address with no password
+lets anyone on that network kick players, and the server prints a warning when
+you do. Its POSTs require the `HX-Request` header, so a page on
 another site can't send them through your browser.
 
 The game loop stays synchronous. It publishes a status snapshot to the admin

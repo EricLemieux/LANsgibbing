@@ -1,5 +1,9 @@
 set shell := ["bash", "-cu"]
 
+# No web admin password for local runs. Unset, the server makes one up and
+# prints it; export your own to override this.
+export LANSGIBBING_ADMIN_PASSWORD := env_var_or_default("LANSGIBBING_ADMIN_PASSWORD", "")
+
 # List the recipes
 default:
     @just --list

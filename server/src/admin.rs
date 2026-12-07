@@ -9,7 +9,8 @@
 //! each one once it's applied. Database pages open their own read-only
 //! connection; WAL mode lets them read while the persist thread writes.
 //!
-//! There's no login. Bind it to loopback (the default) or a trusted LAN.
+//! With a password, every page asks for it through HTTP Basic auth (any user
+//! name). Without one, bind it to loopback (the default) or a trusted LAN.
 //! POSTs must carry the `HX-Request` header, which a cross-site form can't
 //! set, so another web page can't make your browser kick players.
 
@@ -22,8 +23,9 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{Form, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -140,6 +142,8 @@ struct AppState {
     db: Option<PathBuf>,
     /// Where the new-round form finds maps.
     maps: PathBuf,
+    /// What every request must carry, or `None` for no login.
+    password: Option<String>,
     started: Instant,
 }
 
@@ -147,14 +151,14 @@ type Shared = Arc<AppState>;
 
 /// Binds the admin address and starts serving on a new thread. Binding
 /// happens here so a bad address fails at startup. The new-round form lists
-/// the `.map` files in `maps`.
-pub fn start(addr: &str, db: Option<PathBuf>, maps: PathBuf) -> io::Result<(SocketAddr, Link)> {
+/// the `.map` files in `maps`. With a `password`, every page asks for it.
+pub fn start(addr: &str, db: Option<PathBuf>, maps: PathBuf, password: Option<String>) -> io::Result<(SocketAddr, Link)> {
     let listener = TcpListener::bind(addr)?;
     listener.set_nonblocking(true)?;
     let local = listener.local_addr()?;
     let (status_tx, status_rx) = watch::channel(Status::default());
     let (cmd_tx, cmd_rx) = mpsc::channel();
-    let state = Arc::new(AppState { status: status_rx, commands: cmd_tx, db, maps, started: Instant::now() });
+    let state = Arc::new(AppState { status: status_rx, commands: cmd_tx, db, maps, password, started: Instant::now() });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build()?;
     std::thread::Builder::new().name("admin".into()).spawn(move || {
         runtime.block_on(async move {
@@ -182,7 +186,77 @@ fn router(state: Shared) -> Router {
         .route("/players/{name}", get(player))
         .route("/stats", get(stats::stats))
         .route("/htmx.min.js", get(htmx))
+        .layer(middleware::from_fn_with_state(state.clone(), login))
         .with_state(state)
+}
+
+/// Turns away any request without the password in an `Authorization: Basic`
+/// header. The browser asks for it once and sends it with every request after,
+/// htmx's included. The user name can be anything.
+async fn login(State(s): State<Shared>, req: Request, next: Next) -> Response {
+    let Some(password) = &s.password else { return next.run(req).await };
+    let given = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Basic "))
+        .and_then(|b64| base64_decode(b64.trim()))
+        .and_then(|creds| creds.splitn(2, |&b| b == b':').nth(1).map(<[u8]>::to_vec));
+    if given.is_some_and(|g| same(&g, password.as_bytes())) {
+        return next.run(req).await;
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, r#"Basic realm="LANsgibbing admin", charset="UTF-8""#)],
+        "the admin needs its password\n",
+    )
+        .into_response()
+}
+
+/// Compares in time that depends only on the lengths.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Standard base64 with optional padding, or `None` if it isn't valid.
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim_end_matches('=');
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = acc << 6 | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// A password for when none is given: twelve letters and digits, with no
+/// look-alikes (0/o, 1/l/i), in groups of four. The randomness comes from
+/// `RandomState`, whose keys the OS supplies.
+pub fn generate_password() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    const CHARS: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let keys = RandomState::new();
+    let mut out = String::new();
+    for i in 0..12 {
+        if i > 0 && i % 4 == 0 {
+            out.push('-');
+        }
+        out.push(CHARS[(keys.hash_one(i) % CHARS.len() as u64) as usize] as char);
+    }
+    out
 }
 
 async fn htmx() -> impl IntoResponse {
@@ -1333,6 +1407,22 @@ mod tests {
     fn escapes_html_and_urls() {
         assert_eq!(esc(r#"<a href="x">'&'</a>"#), "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;");
         assert_eq!(url_part("a b/c?é"), "a%20b%2Fc%3F%C3%A9");
+    }
+
+    #[test]
+    fn decodes_base64() {
+        assert_eq!(base64_decode("YWRtaW46aHVudGVyMg==").as_deref(), Some(&b"admin:hunter2"[..]));
+        assert_eq!(base64_decode("OnA").as_deref(), Some(&b":p"[..]));
+        assert_eq!(base64_decode(""), Some(vec![]));
+        assert_eq!(base64_decode("a b"), None);
+    }
+
+    #[test]
+    fn generates_passwords() {
+        let (a, b) = (generate_password(), generate_password());
+        assert_eq!(a.len(), 14);
+        assert_ne!(a, b);
+        assert!(same(a.as_bytes(), a.as_bytes()) && !same(a.as_bytes(), b.as_bytes()));
     }
 
     #[test]

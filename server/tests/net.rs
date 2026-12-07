@@ -78,7 +78,7 @@ fn start_full(
     let mut server = Server::bind("127.0.0.1:0", game, persist).unwrap();
     server.set_bots(bots);
     let http = admin.then(|| {
-        let (http, link) = lansgibbing_server::admin::start("127.0.0.1:0", db.map(Into::into), MAPS.into()).unwrap();
+        let (http, link) = lansgibbing_server::admin::start("127.0.0.1:0", db.map(Into::into), MAPS.into(), None).unwrap();
         server.set_admin(link);
         http
     });
@@ -531,6 +531,16 @@ fn wait_for_page(addr: SocketAddr, path: &str, done: impl Fn(&str) -> bool) -> S
         assert!(Instant::now() < deadline, "{path} never matched; last: {status} {body}");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn admin_asks_for_its_password() {
+    let (web, _link) = lansgibbing_server::admin::start("127.0.0.1:0", None, MAPS.into(), Some("hunter2".into())).unwrap();
+    let get = |auth: &str| http_with(web, "GET", "/settings", &[("Authorization", auth)], "").0;
+    assert_eq!(http(web, "GET", "/", false).0, 401);
+    assert_eq!(get("Basic YWRtaW46d3Jvbmc="), 401); // admin:wrong
+    assert_eq!(get("Basic YWRtaW46aHVudGVyMg=="), 200); // admin:hunter2
+    assert_eq!(get("Basic Omh1bnRlcjI="), 200); // no user name
 }
 
 #[test]
