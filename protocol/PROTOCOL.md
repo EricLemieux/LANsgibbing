@@ -203,6 +203,9 @@ health X Y Z                        health pack, up to 64; X Y Z is the
                                     middle of the bottom of its box
 barrel X Y Z                        explosive barrel, up to 64; X Y Z is
                                     the middle of its bottom
+sky day|night                       at most once; day if left out
+light X Y Z RANGE [colour RRGGBB]   a lamp, up to 128; RANGE is in metres,
+                                    above 0 and at most 50
 ```
 
 A box runs from MIN to MAX. With three more numbers (radians) it's rotated
@@ -236,6 +239,13 @@ shots, rockets, vehicles and AI bots' navigation go through it, and the
 spawn and spawner checks below ignore it. Clients draw it like a solid but
 leave it out of collision too, so prediction stays exact.
 
+`sky` and `light` only change how clients draw the map. The server checks
+them (`sky` takes `day` or `night`, once; a light takes four numbers, a range
+within its limits and an optional colour) and drops them. A night map gets a
+dark sky, a dim moon and a little blue ambient light, so its lights carry it.
+A light shines its colour, warm white if it has none, out to RANGE with no
+shadows, and clients draw a small glowing bulb where it is.
+
 The server rejects maps over 256 KiB, boxes with min not below max, spawns,
 weapon spawners or health packs outside the bounds or where a player
 standing there would overlap a box, barrels outside the bounds or below the
@@ -258,7 +268,9 @@ spawners, for the weapon picked in their inspector or a random one, and
 `VehicleSpawner` nodes (`client/tools/vehicle_spawner.gd`) become vehicle
 spawners facing along their Y rotation, `HealthPack` nodes
 (`client/tools/health_pack.gd`) become health packs, and `Barrel` nodes
-(`client/tools/barrel.gd`) become barrels. Rotated nodes become rotated boxes,
+(`client/tools/barrel.gd`) become barrels. `OmniLight3D` nodes become lights
+with their range and colour, and a `sky` metadata entry of `night` on the
+scene root writes `sky night`. Rotated nodes become rotated boxes,
 except that a box turned only by quarter turns is written axis-aligned. A
 box with a `StandardMaterial3D` gets its albedo colour. Any other mesh in a
 `MeshInstance3D` (a `PrismMesh` wedge, a `CylinderMesh` pillar, an

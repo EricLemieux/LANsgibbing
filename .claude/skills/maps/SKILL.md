@@ -25,6 +25,8 @@ Read the "Maps" section of `protocol/PROTOCOL.md` for the format and its limits,
 | `VehicleSpawner` (`tools/vehicle_spawner.gd`, `kind`) | vehicle spawner; origin is the ground under the vehicle |
 | `HealthPack`, `Barrel` (`tools/health_pack.gd`, `tools/barrel.gd`) | health pack, barrel, standing on their origin |
 | an instanced scene (a blueprint) | whatever is inside it |
+| `OmniLight3D` | light, drawn by clients only: its `omni_range` (at most 50 m) and `light_color`, up to 128 |
+| `sky` metadata `"night"` on the scene root | `sky night`: dark sky and dim moon, so the map's lights carry it |
 | plain `Node3D` | nothing; use them to group (`Walls`, `Cover`, `Spawns`, ...) |
 | any of the above with `decor` metadata `true` (`metadata/decor = true` in a `.tscn`), or under a node with it | boxes and hulls in it become decoration: drawn, but nothing collides with them and they don't widen the play area |
 

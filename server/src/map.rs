@@ -46,6 +46,9 @@ pub const MAX_HEALTH_PACKS: usize = 64;
 pub const MAX_BARRELS: usize = 64;
 /// Few enough that every vehicle fits in a snapshot with every player.
 pub const MAX_VEHICLE_SPAWNERS: usize = 16;
+/// Lights only clients draw: how many, and how far one reaches at most.
+pub const MAX_LIGHTS: usize = 128;
+pub const MAX_LIGHT_RANGE: f32 = 50.0;
 const MAGIC: &str = "lansgibbing-map 1";
 /// Slack for touching surfaces, so landing exactly on a box top or sliding
 /// along a wall never counts as overlapping it.
@@ -233,6 +236,8 @@ impl Map {
         // Decoration is checked like any box or hull and counts toward their
         // limits, then dropped: only clients draw it, and nothing collides with it.
         let (mut decor_boxes, mut decor_hulls) = (0, 0);
+        // The sky and lights are checked and dropped the same way.
+        let (mut sky, mut lights) = (None, 0);
         for (n, line) in lines.filter(|(_, l)| !l.is_empty()) {
             let mut words = line.split_whitespace();
             let mut keyword = words.next().unwrap();
@@ -369,6 +374,22 @@ impl Map {
                         return Err(err(n, format!("more than {MAX_BARRELS} barrels")));
                     }
                     barrels.push((n, [v[0], v[1], v[2]]));
+                }
+                "sky" => {
+                    let [word @ ("day" | "night")] = rest[..] else { return Err(err(n, "sky takes day or night".into())) };
+                    if sky.replace(word).is_some() {
+                        return Err(err(n, "more than one sky".into()));
+                    }
+                }
+                "light" => {
+                    let v = expect(nums(uncoloured()?)?, 4)?;
+                    if !(v[3] > 0.0 && v[3] <= MAX_LIGHT_RANGE) {
+                        return Err(err(n, format!("light range must be above 0 and at most {MAX_LIGHT_RANGE}")));
+                    }
+                    if lights == MAX_LIGHTS {
+                        return Err(err(n, format!("more than {MAX_LIGHTS} lights")));
+                    }
+                    lights += 1;
                 }
                 other => return Err(err(n, format!("unknown keyword {other:?}"))),
             }
@@ -1598,6 +1619,27 @@ spawn 0 0 10 0
         assert!(Map::parse(&source).is_ok());
         let source = format!("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nbox 0 0 0 1 1 1\n{many}spawn 5 0 5 0\n");
         assert!(Map::parse(&source).unwrap_err().message.contains("more than"));
+    }
+
+    #[test]
+    fn sky_and_lights_only_get_checked() {
+        let map = |extra: &str| format!("lansgibbing-map 1\nname x\nbounds 0 0 10 10\n{extra}spawn 5 0 5 0\n");
+        let m = Map::parse(&map("sky night\nlight 5 3 5 12 colour ffcc88\nlight 1 2 1 4\n")).unwrap();
+        assert_eq!(m, Map::parse(&map("")).map(|e| Map { source: m.source.clone(), ..e }).unwrap());
+        let cases = [
+            ("sky dusk\n", "day or night"),
+            ("sky day\nsky night\n", "more than one sky"),
+            ("light 5 3 5\n", "takes 4 numbers"),
+            ("light 5 3 5 0\n", "light range"),
+            ("light 5 3 5 51\n", "light range"),
+            ("light 5 3 5 4 colour fc8\n", "RRGGBB"),
+        ];
+        for (extra, why) in cases {
+            let e = Map::parse(&map(extra)).unwrap_err();
+            assert!(e.message.contains(why), "{extra:?}: {}", e.message);
+        }
+        let many = "light 5 3 5 4\n".repeat(MAX_LIGHTS + 1);
+        assert!(Map::parse(&map(&many)).unwrap_err().message.contains("more than"));
     }
 
     #[test]

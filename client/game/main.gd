@@ -111,6 +111,7 @@ var _interact_keys := ["", ""]
 
 var _camera: CameraRig
 var _sun: DirectionalLight3D
+var _env: Environment
 var _effects: Effects
 var _rockets: Rockets
 var _hud: Hud
@@ -583,7 +584,34 @@ func _on_map_loaded(map, mode: String) -> void:
         _yaw = 0.0
     _vehicle_models.clear()
     _level.build(map, mode)
+    _set_sky(map.sky)
     _effects.clear_decals()
+
+
+## Lights the world for the map's `sky`: Godot's default sky and a sun, or a
+## dark blue sky, a dim moon and enough blue ambient light to see by, so the
+## map's own lights do the rest.
+func _set_sky(sky: String) -> void:
+    var mat := ProceduralSkyMaterial.new()
+    if sky == "night":
+        mat.sky_top_color = Color(0.01, 0.015, 0.04)
+        mat.sky_horizon_color = Color(0.05, 0.06, 0.1)
+        mat.ground_bottom_color = Color(0.01, 0.01, 0.02)
+        mat.ground_horizon_color = Color(0.05, 0.06, 0.1)
+        mat.sun_angle_max = 2.0
+        _env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+        _env.ambient_light_color = Color(0.32, 0.38, 0.55)
+        _env.ambient_light_energy = 0.35
+        _sun.rotation = Vector3(deg_to_rad(-35), deg_to_rad(-60), 0)
+        _sun.light_color = Color(0.6, 0.7, 1.0)
+        _sun.light_energy = 0.18
+    else:
+        _env.ambient_light_source = Environment.AMBIENT_SOURCE_BG
+        _env.ambient_light_energy = 1.0
+        _sun.rotation = Vector3(deg_to_rad(-50), deg_to_rad(30), 0)
+        _sun.light_color = Color.WHITE
+        _sun.light_energy = 1.0
+    _env.sky.sky_material = mat
 
 
 func _on_spawned(id: int, _pos: Vector3, yaw: float) -> void:
@@ -825,18 +853,17 @@ func _build_world() -> void:
     _rockets.effects = _effects
     add_child(_rockets)
 
-    var env := Environment.new()
-    env.background_mode = Environment.BG_SKY
-    env.sky = Sky.new()
-    env.sky.sky_material = ProceduralSkyMaterial.new()
+    _env = Environment.new()
+    _env.background_mode = Environment.BG_SKY
+    _env.sky = Sky.new()
     var world_env := WorldEnvironment.new()
-    world_env.environment = env
+    world_env.environment = _env
     add_child(world_env)
 
     _sun = DirectionalLight3D.new()
-    _sun.rotation = Vector3(deg_to_rad(-50), deg_to_rad(30), 0)
     _sun.shadow_enabled = true
     add_child(_sun)
+    _set_sky("day")
 
     _camera = CameraRig.new()
     _camera.name = "Camera"

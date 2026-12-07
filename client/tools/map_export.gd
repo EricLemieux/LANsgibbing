@@ -39,6 +39,10 @@ extends RefCounted
 ##   health pack sitting at its origin.
 ## - Every Barrel node (tools/barrel.gd; Add Node > Barrel) is an explosive
 ##   barrel standing on its origin.
+## - Every OmniLight3D is a light, drawn only by clients, reaching its range
+##   (at most 50 m) in its colour.
+## - The scene root's SKY metadata, "day" or "night", picks the map's sky; a
+##   map without it is a day map.
 ## - A scene instanced in the map (a Map tab blueprint, from
 ##   maps_src/blueprints/) counts as the nodes in it, where the instance is.
 ## - The play area is the X/Z extent of all solid boxes and hulls. The floor is y = 0.
@@ -62,9 +66,11 @@ const ANGLE_DECIMALS := 0.00001
 ## The metadata entry that makes a node, and every box and hull under it,
 ## decoration.
 const DECOR := "decor"
+## The metadata entry on the scene root that makes a map a night map.
+const SKY := "sky"
 
 ## What a node in a map scene becomes in the map file.
-enum Kind { NONE, BOX, SPAWN, WEAPON, VEHICLE, HEALTH, BARREL, HULL }
+enum Kind { NONE, BOX, SPAWN, WEAPON, VEHICLE, HEALTH, BARREL, HULL, LIGHT }
 
 
 static func kind_of(node: Node) -> Kind:
@@ -80,6 +86,8 @@ static func kind_of(node: Node) -> Kind:
 		return Kind.HEALTH
 	if node.get_script() == BarrelScript:
 		return Kind.BARREL
+	if node is OmniLight3D:
+		return Kind.LIGHT
 	if node.get_script() == SpawnPointScript or (node is Marker3D and node.get_script() == null and node.name.begins_with("Spawn")):
 		return Kind.SPAWN
 	return Kind.NONE
@@ -136,8 +144,12 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 	var vehicles: Array[Dictionary] = []  # {transform: Transform3D, name: String}
 	var health_packs: Array[Vector3] = []
 	var barrels: Array[Vector3] = []
+	var lights: Array[Dictionary] = []  # {pos: Vector3, range: float, colour: Color}
 	var errors: Array[String] = []
-	_collect(root, boxes, hulls, spawns, weapons, vehicles, health_packs, barrels, errors)
+	_collect(root, boxes, hulls, spawns, weapons, vehicles, health_packs, barrels, lights, errors)
+	var sky: String = root.get_meta(SKY, "day")
+	if sky != "day" and sky != "night":
+		errors.append("the root's %s metadata must be day or night, not %s" % [SKY, sky])
 	var solids := (boxes + hulls).filter(func(b: Dictionary) -> bool: return not b.decor)
 	if solids.is_empty():
 		errors.append("no boxes that aren't decoration")
@@ -158,6 +170,8 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 		"name %s" % out.get_file().get_basename(),
 		"bounds %s" % _nums([extent.position.x, extent.position.z, extent.end.x, extent.end.z]),
 	]
+	if sky != "day":
+		lines.append("sky " + sky)
 	# Decoration goes after the solids, in the same order.
 	var decor_lines: Array[String] = []
 	for b in boxes:
@@ -209,17 +223,20 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 		lines.append("health %s" % _nums([pos.x, pos.y, pos.z]))
 	for pos in barrels:
 		lines.append("barrel %s" % _nums([pos.x, pos.y, pos.z]))
+	for l in lights:
+		lines.append("light %s colour %s" % [_nums([l.pos.x, l.pos.y, l.pos.z, l.range]), l.colour.to_html(false)])
 
 	var f := FileAccess.open(out, FileAccess.WRITE)
 	if f == null:
 		return {"ok": false, "message": "can't write %s: %s" % [out, error_string(FileAccess.get_open_error())]}
 	f.store_string("\n".join(lines) + "\n")
 	f.close()
-	return {"ok": true, "message": "wrote %s: %d boxes (%d rotated), %d hulls, %d coloured, %d decoration, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels" % [
-		out, boxes.size(), rotated, hulls.size(), coloured, decor, spawns.size(), weapons.size(), vehicles.size(), health_packs.size(), barrels.size()]}
+	return {"ok": true, "message": "wrote %s: %d boxes (%d rotated), %d hulls, %d coloured, %d decoration, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels, %d lights%s" % [
+		out, boxes.size(), rotated, hulls.size(), coloured, decor, spawns.size(), weapons.size(), vehicles.size(), health_packs.size(), barrels.size(),
+		lights.size(), ", night" if sky == "night" else ""]}
 
 
-static func _collect(node: Node, boxes: Array[Dictionary], hulls: Array[Dictionary], spawns: Array[Dictionary], weapons: Array[Dictionary], vehicles: Array[Dictionary], health_packs: Array[Vector3], barrels: Array[Vector3], errors: Array[String]) -> void:
+static func _collect(node: Node, boxes: Array[Dictionary], hulls: Array[Dictionary], spawns: Array[Dictionary], weapons: Array[Dictionary], vehicles: Array[Dictionary], health_packs: Array[Vector3], barrels: Array[Vector3], lights: Array[Dictionary], errors: Array[String]) -> void:
 	match kind_of(node):
 		Kind.HULL:
 			var h := hull_of(node)
@@ -261,6 +278,10 @@ static func _collect(node: Node, boxes: Array[Dictionary], hulls: Array[Dictiona
 			health_packs.append(_scene_transform(node).origin)
 		Kind.BARREL:
 			barrels.append(_scene_transform(node).origin)
+		Kind.LIGHT:
+			if not (node.omni_range > 0.0 and node.omni_range <= MapScript.MAX_LIGHT_RANGE):
+				errors.append("%s: a light's range must be above 0 and at most %s m" % [node.name, MapScript.MAX_LIGHT_RANGE])
+			lights.append({"pos": _scene_transform(node).origin, "range": node.omni_range, "colour": node.light_color})
 		Kind.SPAWN:
 			var team: String = node.team_name() if node.get_script() == SpawnPointScript else ""
 			if node.get_script() == SpawnPointScript and node.team >= 0 and team.is_empty():
@@ -271,7 +292,7 @@ static func _collect(node: Node, boxes: Array[Dictionary], hulls: Array[Dictiona
 				# Weapon spawners used to be markers named for their weapon.
 				errors.append("%s: a plain Marker3D isn't a weapon spawner; use a WeaponSpawner node" % node.name)
 	for child in node.get_children():
-		_collect(child, boxes, hulls, spawns, weapons, vehicles, health_packs, barrels, errors)
+		_collect(child, boxes, hulls, spawns, weapons, vehicles, health_packs, barrels, lights, errors)
 
 
 ## A mesh node's shape in the scene as a hull: {aabb, verts, faces}, each

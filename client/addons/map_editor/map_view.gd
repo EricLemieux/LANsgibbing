@@ -52,6 +52,7 @@ const HEALTH_BOX := AABB(Vector3(-P.HEALTH_PACK_HALF_WIDTH, 0, -P.HEALTH_PACK_HA
 	Vector3(P.HEALTH_PACK_HALF_WIDTH * 2, P.HEALTH_PACK_HEIGHT, P.HEALTH_PACK_HALF_WIDTH * 2))
 const BARREL_BOX := AABB(Vector3(-P.BARREL_RADIUS, 0, -P.BARREL_RADIUS),
 	Vector3(P.BARREL_RADIUS * 2, P.BARREL_HEIGHT, P.BARREL_RADIUS * 2))
+const LIGHT_BOX := AABB(Vector3(-0.2, -0.2, -0.2), Vector3(0.4, 0.4, 0.4))
 ## Gizmo length as a share of the view's height.
 const GIZMO_SHARE := 0.12
 ## How near the mouse must be to a handle, in pixels.
@@ -636,6 +637,8 @@ func _shapes(node: Node3D, kind: int) -> Array:
 			return [[Transform3D(Basis(), node.global_position), HEALTH_BOX]]
 		MapExport.Kind.BARREL:
 			return [[Transform3D(Basis(), node.global_position), BARREL_BOX]]
+		MapExport.Kind.LIGHT:
+			return [[Transform3D(Basis(), node.global_position), LIGHT_BOX]]
 		MapExport.Kind.VEHICLE:
 			var out := []
 			var stats: Dictionary = P.VEHICLES.get(node.kind, {})

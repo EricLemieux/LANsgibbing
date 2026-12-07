@@ -27,6 +27,8 @@ const MAX_HULLS := 512
 const MAX_HULL_VERTS := 64
 const MAX_HULL_FACES := 32
 const MAX_HULL_AXES := 128
+const MAX_LIGHTS := 128
+const MAX_LIGHT_RANGE := 50.0
 const HULL_TOLERANCE := 1e-3
 
 var name := ""
@@ -97,6 +99,11 @@ var barrels := PackedVector3Array()
 ## (same name and bounds) so they're drawn but never collide; null if there
 ## are none.
 var decor = null
+## "day" or "night", from the `sky` statement; only clients use it.
+var sky := "day"
+## Lights, in map order: {pos: Vector3, range: float, colour: Color}.
+## `colour` is NO_COLOUR when the statement gives none.
+var lights: Array[Dictionary] = []
 ## Empty if the text parsed.
 var error := ""
 
@@ -150,9 +157,15 @@ static func parse(text: String):
 		if words[0] == "vehicle" and words.size() == 6:
 			vehicle_name = words[5]
 			words = words.slice(0, 5)
-		# `box ... colour RRGGBB` and `hull ... colour RRGGBB`
+		if words[0] == "sky":
+			if words.size() != 2 or (words[1] != "day" and words[1] != "night"):
+				m.error = "line %d: sky takes day or night" % (i + 1)
+				return m
+			m.sky = words[1]
+			continue
+		# `box ... colour RRGGBB`, `hull ... colour RRGGBB` and `light ... colour RRGGBB`
 		var colour := NO_COLOUR
-		if (words[0] == "box" or words[0] == "hull") and words.size() >= 3 and words[-2] == "colour":
+		if (words[0] == "box" or words[0] == "hull" or words[0] == "light") and words.size() >= 3 and words[-2] == "colour":
 			if words[-1].length() != 6 or not words[-1].is_valid_hex_number():
 				m.error = "line %d: colour must be RRGGBB in hex" % (i + 1)
 				return m
@@ -234,6 +247,14 @@ static func parse(text: String):
 					m.error = "line %d: barrel takes 3 numbers" % (i + 1)
 					return m
 				m.barrels.append(Vector3(nums[0], nums[1], nums[2]))
+			"light":
+				if nums.size() != 4 or not (nums[3] > 0.0 and nums[3] <= MAX_LIGHT_RANGE):
+					m.error = "line %d: light takes 3 numbers and a range up to %s" % [i + 1, MAX_LIGHT_RANGE]
+					return m
+				if m.lights.size() == MAX_LIGHTS:
+					m.error = "line %d: more than %d lights" % [i + 1, MAX_LIGHTS]
+					return m
+				m.lights.append({"pos": Vector3(nums[0], nums[1], nums[2]), "range": nums[3], "colour": colour})
 			_:
 				m.error = "line %d: unknown keyword %s" % [i + 1, words[0]]
 				return m

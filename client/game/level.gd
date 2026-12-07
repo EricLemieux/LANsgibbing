@@ -1,6 +1,6 @@
 extends Node3D
 ## The map as drawn: floor, boxes and hulls (decoration too), weapon spawner
-## pads with the weapon each holds turning above it, health packs and barrels. build() replaces it all
+## pads with the weapon each holds turning above it, health packs, barrels and lights. build() replaces it all
 ## for a new map. main.gd puts vehicle models here too, so they go with the map.
 
 const P := preload("res://net/protocol.gd")
@@ -10,6 +10,9 @@ const SPIN := 1.5
 ## How wide a square of merged map boxes is on X and Z, in metres. Each one
 ## is culled on its own.
 const CHUNK := 32.0
+## A light with no colour of its own is a warm lamp.
+const LIGHT_COLOUR := Color(1.0, 0.82, 0.6)
+const BULB_RADIUS := 0.12
 
 ## What each weapon spawner holds (P.WEAPON_NONE when empty), from the
 ## server, in map order.
@@ -109,6 +112,32 @@ func build(map, mode: String) -> void:
 		node.visible = false
 		add_child(node)
 		_barrel_nodes.append(node)
+	# Lights: an omni light with a small glowing bulb where it is, so a lamp
+	# reads as one at night. They cast no shadows, to keep a map of a hundred
+	# of them cheap.
+	var bulb_mesh := SphereMesh.new()
+	bulb_mesh.radius = BULB_RADIUS
+	bulb_mesh.height = BULB_RADIUS * 2
+	bulb_mesh.radial_segments = 8
+	bulb_mesh.rings = 4
+	for light in map.lights:
+		var colour: Color = LIGHT_COLOUR if light.colour.a == 0 else light.colour
+		var omni := OmniLight3D.new()
+		omni.position = light.pos
+		omni.omni_range = light.range
+		omni.omni_attenuation = 1.2
+		omni.light_color = colour
+		omni.light_energy = 1.5
+		add_child(omni)
+		var bulb := MeshInstance3D.new()
+		bulb.mesh = bulb_mesh
+		bulb.position = light.pos
+		bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.albedo_color = colour
+		bulb.material_override = mat
+		add_child(bulb)
 	var decor: int = 0 if map.decor == null else map.decor.box_min.size() + map.decor.obb_centre.size() + map.decor.hull_colour.size()
 	print("map %s (%s): %d boxes, %d of them rotated, %d hulls, %d decorations, %d weapon spawners, %d health packs, %d barrels, %d vehicles" % [
 		map.name, mode, map.box_min.size() + map.obb_centre.size(), map.obb_centre.size(), map.hull_colour.size(), decor,
