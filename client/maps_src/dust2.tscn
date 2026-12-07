@@ -1,9 +1,7 @@
 [gd_scene format=3 uid="uid://csbqws6guy1bp"]
 
 [ext_resource type="Script" uid="uid://dqr42n6etm5mf" path="res://tools/spawn_point.gd" id="1_ygy4d"]
-
 [ext_resource type="Script" uid="uid://dce84yvsfinft" path="res://tools/weapon_spawner.gd" id="2_wspwn"]
-
 [ext_resource type="Script" uid="uid://drfu57wk31qq" path="res://tools/health_pack.gd" id="3_hpack"]
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass0"]
@@ -191,6 +189,12 @@ albedo_color = Color(0.6484375, 0.63970447, 0.6307068, 1)
 [sub_resource type="PrismMesh" id="PrismMesh_xoip4"]
 left_to_right = 0.0
 size = Vector3(13, 3, 0.4999998)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_0"]
+albedo_color = Color(0.6484375, 0.63970447, 0.6307068, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_1"]
+albedo_color = Color(0.6484375, 0.63970447, 0.6307068, 1)
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_4j0h5"]
 albedo_color = Color(0.6, 0.46, 0.32, 1)
@@ -709,6 +713,9 @@ albedo_color = Color(0.88, 0.83, 0.74, 1)
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_5fjcs"]
 albedo_color = Color(0.88, 0.83, 0.74, 1)
 
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_16"]
+albedo_color = Color(0.23, 0.23, 0.25, 1)
+
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass4"]
 albedo_color = Color(0.8, 0.73, 0.6, 1)
 
@@ -989,9 +996,6 @@ albedo_color = Color(0.375, 0.24718519, 0.11425781, 1)
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass20"]
 albedo_color = Color(0.69921875, 0.5840747, 0.46432495, 1)
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass19"]
-albedo_color = Color(0.6, 0.46, 0.32, 1)
-
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass21"]
 albedo_color = Color(0.52, 0.45, 0.37, 1)
 
@@ -1270,6 +1274,21 @@ albedo_color = Color(0.6, 0.46, 0.32, 1)
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_block55"]
 albedo_color = Color(0.6, 0.46, 0.32, 1)
 
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_2"]
+albedo_color = Color(0.375, 0.24718519, 0.11425781, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_3"]
+albedo_color = Color(0.375, 0.24718519, 0.11425781, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_4"]
+albedo_color = Color(0.375, 0.24718519, 0.11425781, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_5"]
+albedo_color = Color(0.375, 0.24718519, 0.11425781, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_6"]
+albedo_color = Color(0.375, 0.24718519, 0.11425781, 1)
+
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_3vj5u"]
 albedo_color = Color(0.6, 0.46, 0.32, 1)
 
@@ -1299,6 +1318,33 @@ albedo_color = Color(0.88, 0.83, 0.74, 1)
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_gjnqd"]
 albedo_color = Color(0.88, 0.83, 0.74, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_7"]
+albedo_color = Color(0.23, 0.23, 0.25, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_8"]
+albedo_color = Color(0.23, 0.23, 0.25, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_9"]
+albedo_color = Color(0.23, 0.23, 0.25, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_10"]
+albedo_color = Color(0.23, 0.23, 0.25, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_11"]
+albedo_color = Color(0.23, 0.23, 0.25, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_12"]
+albedo_color = Color(0.23, 0.23, 0.25, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_13"]
+albedo_color = Color(0.23, 0.23, 0.25, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_14"]
+albedo_color = Color(0.23, 0.23, 0.25, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_15"]
+albedo_color = Color(0.23, 0.23, 0.25, 1)
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_block49"]
 albedo_color = Color(0.52, 0.45, 0.37, 1)
@@ -1412,57 +1458,6 @@ albedo_color = Color(0.94, 0.86, 0.63, 1)
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_xvgqo"]
 albedo_color = Color(0.375, 0.24718519, 0.11425781, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_0"]
-albedo_color = Color(0.6484375, 0.63970447, 0.6307068, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_1"]
-albedo_color = Color(0.6484375, 0.63970447, 0.6307068, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_2"]
-albedo_color = Color(0.375, 0.24718519, 0.11425781, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_3"]
-albedo_color = Color(0.375, 0.24718519, 0.11425781, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_4"]
-albedo_color = Color(0.375, 0.24718519, 0.11425781, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_5"]
-albedo_color = Color(0.375, 0.24718519, 0.11425781, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_6"]
-albedo_color = Color(0.375, 0.24718519, 0.11425781, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_7"]
-albedo_color = Color(0.23, 0.23, 0.25, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_8"]
-albedo_color = Color(0.23, 0.23, 0.25, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_9"]
-albedo_color = Color(0.23, 0.23, 0.25, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_10"]
-albedo_color = Color(0.23, 0.23, 0.25, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_11"]
-albedo_color = Color(0.23, 0.23, 0.25, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_12"]
-albedo_color = Color(0.23, 0.23, 0.25, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_13"]
-albedo_color = Color(0.23, 0.23, 0.25, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_14"]
-albedo_color = Color(0.23, 0.23, 0.25, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_15"]
-albedo_color = Color(0.23, 0.23, 0.25, 1)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass3_16"]
-albedo_color = Color(0.23, 0.23, 0.25, 1)
 
 [node name="Dust2" type="Node3D" unique_id=1209891770]
 metadata/palette = PackedColorArray(0.69921875, 0.5840747, 0.46432495, 1, 0.6, 0.46, 0.32, 1, 0.8, 0.73, 0.6, 1, 0.52, 0.45, 0.37, 1, 0.6484375, 0.63970447, 0.6307068, 1, 0.375, 0.24718519, 0.11425781, 1, 0.66, 0.4, 0.3, 1, 0.42, 0.46, 0.55, 1, 0.48, 0.46, 0.42, 1, 0.23, 0.23, 0.25, 1, 0.88, 0.83, 0.74, 1, 0.94, 0.86, 0.63, 1, 0.66, 0.25, 0.24, 1, 0.24, 0.33, 0.63, 1)
@@ -1803,12 +1798,12 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 17.5, 14.5, 13.75)
 material_override = SubResource("StandardMaterial3D_78xjy")
 mesh = SubResource("PrismMesh_xoip4")
 
-[node name="FloorNorthRailWest" type="CSGBox3D" parent="RedBase"]
+[node name="FloorNorthRailWest" type="CSGBox3D" parent="RedBase" unique_id=760983758]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -12.75, 15.5, 10.25)
 size = Vector3(0.5, 1, 7.5)
 material = SubResource("StandardMaterial3D_pass3_0")
 
-[node name="FloorNorthRailSouth" type="CSGBox3D" parent="RedBase"]
+[node name="FloorNorthRailSouth" type="CSGBox3D" parent="RedBase" unique_id=2136880256]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7.25, 15.5, 6.25)
 size = Vector3(11.5, 1, 0.5)
 material = SubResource("StandardMaterial3D_pass3_1")
@@ -2794,11 +2789,10 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 23.4, 21.099998, -31.5)
 size = Vector3(0.29999924, 0.6000004, 5.5)
 material = SubResource("StandardMaterial3D_5fjcs")
 
-[node name="CrateStraps" type="Node3D" parent="Mid/Details"]
+[node name="CrateStraps" type="Node3D" parent="Mid/Details" unique_id=584725395]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11.25, 11.75, -26.75)
 
-[node name="Strap" type="CSGBox3D" parent="Mid/Details/CrateStraps"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+[node name="Strap" type="CSGBox3D" parent="Mid/Details/CrateStraps" unique_id=467290043]
 size = Vector3(1.6, 0.2, 1.6)
 material = SubResource("StandardMaterial3D_pass3_16")
 
@@ -3348,14 +3342,9 @@ material = SubResource("StandardMaterial3D_sfyyw")
 [node name="Platform" type="Node3D" parent="." unique_id=1164280481]
 
 [node name="Block" type="CSGBox3D" parent="Platform" unique_id=477519549]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 39.5, 16, -30.75)
-size = Vector3(20, 11, 12.5)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 38.25, 16, -30.75)
+size = Vector3(22.5, 11, 12.5)
 material = SubResource("StandardMaterial3D_pass20")
-
-[node name="BlockWall" type="CSGBox3D" parent="Platform" unique_id=303591868]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 28.5, 9.5, -30.75)
-size = Vector3(2, 19, 12.5)
-material = SubResource("StandardMaterial3D_pass19")
 
 [node name="Landing" type="CSGBox3D" parent="Platform" unique_id=1427518185]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 44.5, 12, -39.625)
@@ -3393,17 +3382,17 @@ metadata/decor = true
 [node name="Window1" type="Node3D" parent="Platform/Details" unique_id=1900245636]
 
 [node name="Frame" type="CSGBox3D" parent="Platform/Details/Window1" unique_id=1220768813]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 33, 15.900001, -37.025)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 31, 15.900001, -37.025)
 size = Vector3(1.5, 2.1000004, 0.049999237)
 material = SubResource("StandardMaterial3D_16aqj")
 
 [node name="Glass" type="CSGBox3D" parent="Platform/Details/Window1" unique_id=508363541]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 33, 15.9, -37.045)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 31, 15.9, -37.045)
 size = Vector3(1.199997, 1.7999992, 0.09000015)
 material = SubResource("StandardMaterial3D_h7b4m")
 
 [node name="Sill" type="CSGBox3D" parent="Platform/Details/Window1" unique_id=1994468499]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 33, 14.79, -37.08)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 31, 14.79, -37.08)
 size = Vector3(1.5999985, 0.12000084, 0.15999985)
 material = SubResource("StandardMaterial3D_hgfou")
 
@@ -3444,17 +3433,17 @@ material = SubResource("StandardMaterial3D_bp67b")
 [node name="Window4" type="Node3D" parent="Platform/Details" unique_id=169897626]
 
 [node name="Frame" type="CSGBox3D" parent="Platform/Details/Window4" unique_id=2062345523]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 33, 19.3, -37.025)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 31, 19.3, -37.025)
 size = Vector3(1.5, 2.1000004, 0.049999237)
 material = SubResource("StandardMaterial3D_2ewk3")
 
 [node name="Glass" type="CSGBox3D" parent="Platform/Details/Window4" unique_id=580181474]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 33, 19.3, -37.045)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 31, 19.3, -37.045)
 size = Vector3(1.199997, 1.8000011, 0.09000015)
 material = SubResource("StandardMaterial3D_yq1iv")
 
 [node name="Sill" type="CSGBox3D" parent="Platform/Details/Window4" unique_id=634694930]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 33, 18.189999, -37.08)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 31, 18.189999, -37.08)
 size = Vector3(1.5999985, 0.12000084, 0.15999985)
 material = SubResource("StandardMaterial3D_awcb8")
 
@@ -3563,17 +3552,17 @@ material = SubResource("StandardMaterial3D_5g8pg")
 [node name="Parapet1" type="Node3D" parent="Platform/Details" unique_id=794649863]
 
 [node name="North" type="CSGBox3D" parent="Platform/Details/Parapet1" unique_id=1119369271]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 39.5, 21.599998, -36.9)
-size = Vector3(20.099998, 0.6000004, 0.29999924)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 38.25, 21.599998, -36.9)
+size = Vector3(22.599998, 0.6000004, 0.29999924)
 material = SubResource("StandardMaterial3D_8hfp0")
 
 [node name="South" type="CSGBox3D" parent="Platform/Details/Parapet1" unique_id=1292695157]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 39.5, 21.599998, -24.6)
-size = Vector3(20.099998, 0.6000004, 0.29999924)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 38.25, 21.599998, -24.6)
+size = Vector3(22.599998, 0.6000004, 0.29999924)
 material = SubResource("StandardMaterial3D_rm80n")
 
 [node name="West" type="CSGBox3D" parent="Platform/Details/Parapet1" unique_id=1718210311]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 29.6, 21.599998, -30.75)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 27.1, 21.599998, -30.75)
 size = Vector3(0.29999924, 0.6000004, 12)
 material = SubResource("StandardMaterial3D_2a07a")
 
@@ -3651,8 +3640,8 @@ size = Vector3(12, 1, 0.5)
 material = SubResource("StandardMaterial3D_pass2_6")
 
 [node name="RailWest" type="CSGBox3D" parent="NorthDeck" unique_id=151069371]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 27.25, 15.5, -39.5)
-size = Vector3(0.5, 1, 10)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 27.25, 15.5, -40.75)
+size = Vector3(0.5, 1, 7.5)
 material = SubResource("StandardMaterial3D_pass2_9")
 
 [node name="RampFromBlue" type="MeshInstance3D" parent="NorthDeck" unique_id=952382030]
@@ -3880,27 +3869,27 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.25, 13.25, -54.75)
 size = Vector3(1.5, 1.5, 2.5)
 material = SubResource("StandardMaterial3D_pass3_block55")
 
-[node name="CrateStep" type="CSGBox3D" parent="WestLane"]
+[node name="CrateStep" type="CSGBox3D" parent="WestLane" unique_id=1326900101]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7.75, 13.5, -54.75)
 size = Vector3(1.5, 1, 2.5)
 material = SubResource("StandardMaterial3D_pass3_2")
 
-[node name="CrateNorth" type="CSGBox3D" parent="WestLane"]
+[node name="CrateNorth" type="CSGBox3D" parent="WestLane" unique_id=169043424]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8.25, 14.25, -52.25)
 size = Vector3(2.5, 2.5, 2.5)
 material = SubResource("StandardMaterial3D_pass3_3")
 
-[node name="CratePairNorth" type="CSGBox3D" parent="WestLane"]
+[node name="CratePairNorth" type="CSGBox3D" parent="WestLane" unique_id=1735372186]
 transform = Transform3D(0.9659258, 0, 0.25881904, 0, 1, 0, -0.25881904, 0, 0.9659258, -16.25, 14.25, -48.25)
 size = Vector3(2.5, 2.5, 2.5)
 material = SubResource("StandardMaterial3D_pass3_4")
 
-[node name="CratePairSouth" type="CSGBox3D" parent="WestLane"]
+[node name="CratePairSouth" type="CSGBox3D" parent="WestLane" unique_id=1638470935]
 transform = Transform3D(0.9659258, 0, -0.25881904, 0, 1, 0, 0.25881904, 0, 0.9659258, -16.25, 14.25, -45.25)
 size = Vector3(2.5, 2.5, 2.5)
 material = SubResource("StandardMaterial3D_pass3_5")
 
-[node name="CrateSouth" type="CSGBox3D" parent="WestLane"]
+[node name="CrateSouth" type="CSGBox3D" parent="WestLane" unique_id=480078673]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15.75, 14.25, -35.75)
 size = Vector3(2.5, 2.5, 2.5)
 material = SubResource("StandardMaterial3D_pass3_6")
@@ -3960,62 +3949,62 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.5, 15.025, -54.675003)
 size = Vector3(1.1999998, 0.25, 2.5499992)
 material = SubResource("StandardMaterial3D_gjnqd")
 
-[node name="CrateStepStraps" type="Node3D" parent="WestLane/Details"]
+[node name="CrateStepStraps" type="Node3D" parent="WestLane/Details" unique_id=728615933]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7.75, 13.5, -54.75)
 
-[node name="Strap" type="CSGBox3D" parent="WestLane/Details/CrateStepStraps"]
+[node name="Strap" type="CSGBox3D" parent="WestLane/Details/CrateStepStraps" unique_id=759865110]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.15, 0)
 size = Vector3(1.6, 0.2, 2.6)
 material = SubResource("StandardMaterial3D_pass3_7")
 
-[node name="CrateNorthStraps" type="Node3D" parent="WestLane/Details"]
+[node name="CrateNorthStraps" type="Node3D" parent="WestLane/Details" unique_id=533272092]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8.25, 14.25, -52.25)
 
-[node name="Lower" type="CSGBox3D" parent="WestLane/Details/CrateNorthStraps"]
+[node name="Lower" type="CSGBox3D" parent="WestLane/Details/CrateNorthStraps" unique_id=1685423093]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.625, 0)
 size = Vector3(2.6, 0.2, 2.6)
 material = SubResource("StandardMaterial3D_pass3_8")
 
-[node name="Upper" type="CSGBox3D" parent="WestLane/Details/CrateNorthStraps"]
+[node name="Upper" type="CSGBox3D" parent="WestLane/Details/CrateNorthStraps" unique_id=1236607830]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.625, 0)
 size = Vector3(2.6, 0.2, 2.6)
 material = SubResource("StandardMaterial3D_pass3_9")
 
-[node name="CratePairNorthStraps" type="Node3D" parent="WestLane/Details"]
+[node name="CratePairNorthStraps" type="Node3D" parent="WestLane/Details" unique_id=27199864]
 transform = Transform3D(0.9659258, 0, 0.25881904, 0, 1, 0, -0.25881904, 0, 0.9659258, -16.25, 14.25, -48.25)
 
-[node name="Lower" type="CSGBox3D" parent="WestLane/Details/CratePairNorthStraps"]
+[node name="Lower" type="CSGBox3D" parent="WestLane/Details/CratePairNorthStraps" unique_id=625967299]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.625, 0)
 size = Vector3(2.6, 0.2, 2.6)
 material = SubResource("StandardMaterial3D_pass3_10")
 
-[node name="Upper" type="CSGBox3D" parent="WestLane/Details/CratePairNorthStraps"]
+[node name="Upper" type="CSGBox3D" parent="WestLane/Details/CratePairNorthStraps" unique_id=461258477]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.625, 0)
 size = Vector3(2.6, 0.2, 2.6)
 material = SubResource("StandardMaterial3D_pass3_11")
 
-[node name="CratePairSouthStraps" type="Node3D" parent="WestLane/Details"]
+[node name="CratePairSouthStraps" type="Node3D" parent="WestLane/Details" unique_id=1263746438]
 transform = Transform3D(0.9659258, 0, -0.25881904, 0, 1, 0, 0.25881904, 0, 0.9659258, -16.25, 14.25, -45.25)
 
-[node name="Lower" type="CSGBox3D" parent="WestLane/Details/CratePairSouthStraps"]
+[node name="Lower" type="CSGBox3D" parent="WestLane/Details/CratePairSouthStraps" unique_id=129063869]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.625, 0)
 size = Vector3(2.6, 0.2, 2.6)
 material = SubResource("StandardMaterial3D_pass3_12")
 
-[node name="Upper" type="CSGBox3D" parent="WestLane/Details/CratePairSouthStraps"]
+[node name="Upper" type="CSGBox3D" parent="WestLane/Details/CratePairSouthStraps" unique_id=343933862]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.625, 0)
 size = Vector3(2.6, 0.2, 2.6)
 material = SubResource("StandardMaterial3D_pass3_13")
 
-[node name="CrateSouthStraps" type="Node3D" parent="WestLane/Details"]
+[node name="CrateSouthStraps" type="Node3D" parent="WestLane/Details" unique_id=650027008]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15.75, 14.25, -35.75)
 
-[node name="Lower" type="CSGBox3D" parent="WestLane/Details/CrateSouthStraps"]
+[node name="Lower" type="CSGBox3D" parent="WestLane/Details/CrateSouthStraps" unique_id=1725023717]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.625, 0)
 size = Vector3(2.6, 0.2, 2.6)
 material = SubResource("StandardMaterial3D_pass3_14")
 
-[node name="Upper" type="CSGBox3D" parent="WestLane/Details/CrateSouthStraps"]
+[node name="Upper" type="CSGBox3D" parent="WestLane/Details/CrateSouthStraps" unique_id=1362781885]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.625, 0)
 size = Vector3(2.6, 0.2, 2.6)
 material = SubResource("StandardMaterial3D_pass3_15")

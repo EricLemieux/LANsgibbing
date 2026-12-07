@@ -1115,6 +1115,9 @@ func _save_blueprint() -> void:
 	for node in nodes:
 		var copy: Node3D = node.duplicate()
 		copy.transform = origin.affine_inverse() * node.global_transform
+		# Decoration from a group above the selection stays decoration.
+		if MapExport.is_decor(node):
+			copy.set_meta(MapExport.DECOR, true)
 		blueprint.add_child(copy, true)
 		_own(copy, blueprint)
 	var packed := PackedScene.new()
@@ -1134,7 +1137,10 @@ func _save_blueprint() -> void:
 
 	var saved := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE) as PackedScene
 	var instance := saved.instantiate(PackedScene.GEN_EDIT_STATE_INSTANCE) as Node3D
-	var last: Node3D = nodes.back()
+	# The copy goes next to the last solid node, so a decoration group
+	# doesn't make the solid blocks in it decoration too.
+	var solid := nodes.filter(func(n: Node3D) -> bool: return not MapExport.is_decor(n))
+	var last: Node3D = solid.back() if not solid.is_empty() else nodes.back()
 	var parent := last.get_parent()
 	var parent_t: Transform3D = parent.global_transform if parent is Node3D else Transform3D()
 	instance.transform = parent_t.affine_inverse() * origin
