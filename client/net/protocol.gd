@@ -72,7 +72,7 @@ const SPLASH_RADIUS := 3.5
 ## they bounce about and blow up GRENADE_FUSE_TICKS after the throw,
 ## hurting what's within GRENADE_RADIUS (m). Players spawn with
 ## SPAWN_GRENADES when the game uses them.
-const GRENADE_SPEED := 18.0
+const GRENADE_SPEED := 24.0
 const GRENADE_FUSE_TICKS := 5 * TICK_RATE / 2
 const GRENADE_RADIUS := 5.0
 const SPAWN_GRENADES := 1

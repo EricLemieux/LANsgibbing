@@ -85,7 +85,7 @@ pub const SPLASH_RADIUS: f32 = 3.5;
 /// Grenades leave the thrower's eye at this speed (m/s), fall with GRAVITY
 /// and bounce off the map until they blow up GRENADE_FUSE_TICKS after the
 /// throw (2.5 s). Their blast hurts what's within GRENADE_RADIUS (m).
-pub const GRENADE_SPEED: f32 = 18.0;
+pub const GRENADE_SPEED: f32 = 24.0;
 pub const GRENADE_FUSE_TICKS: u32 = 5 * TICK_RATE as u32 / 2;
 pub const GRENADE_RADIUS: f32 = 5.0;
 /// Grenades a player spawns with, when the game uses them. Grenade
