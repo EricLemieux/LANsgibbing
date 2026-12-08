@@ -82,6 +82,15 @@ pub const ROCKET_SPEED: f32 = 25.0;
 pub const ROCKET_LIFETIME_TICKS: u32 = 5 * TICK_RATE as u32;
 /// A rocket's blast hurts what's this close (m), less the further away.
 pub const SPLASH_RADIUS: f32 = 3.5;
+/// Grenades leave the thrower's eye at this speed (m/s), fall with GRAVITY
+/// and bounce off the map until they blow up GRENADE_FUSE_TICKS after the
+/// throw (2.5 s). Their blast hurts what's within GRENADE_RADIUS (m).
+pub const GRENADE_SPEED: f32 = 18.0;
+pub const GRENADE_FUSE_TICKS: u32 = 5 * TICK_RATE as u32 / 2;
+pub const GRENADE_RADIUS: f32 = 5.0;
+/// Grenades a player spawns with, when the game uses them. Grenade
+/// spawners top them up to the grenade's `spare`.
+pub const SPAWN_GRENADES: u8 = 1;
 /// Every bot's name ends with this, and no one else's may.
 pub const BOT_SUFFIX: &str = "(bot)";
 /// Bot skill runs from 0 (stands still) to this (about as good as a person).
@@ -102,17 +111,19 @@ pub const CAPTURE_TICKS: u32 = 10 * TICK_RATE as u32;
 /// A point scores 1 for the team holding it every this long (10 s).
 pub const POINT_SCORE_TICKS: u32 = 10 * TICK_RATE as u32;
 
-pub const BTN_JUMP: u8 = 1 << 0;
-pub const BTN_FIRE: u8 = 1 << 1;
+pub const BTN_JUMP: u16 = 1 << 0;
+pub const BTN_FIRE: u16 = 1 << 1;
 /// Picks up a weapon, or gets into or out of a vehicle.
-pub const BTN_INTERACT: u8 = 1 << 2;
-pub const BTN_SWAP: u8 = 1 << 3;
-pub const BTN_SPRINT: u8 = 1 << 4;
-pub const BTN_CROUCH: u8 = 1 << 5;
+pub const BTN_INTERACT: u16 = 1 << 2;
+pub const BTN_SWAP: u16 = 1 << 3;
+pub const BTN_SPRINT: u16 = 1 << 4;
+pub const BTN_CROUCH: u16 = 1 << 5;
 /// Aiming down the sights: slower, no sprinting, no hip spread.
-pub const BTN_ZOOM: u8 = 1 << 6;
+pub const BTN_ZOOM: u16 = 1 << 6;
 /// Reloads the weapon in hand, if its clip isn't full and it has spare rounds.
-pub const BTN_RELOAD: u8 = 1 << 7;
+pub const BTN_RELOAD: u16 = 1 << 7;
+/// Throws a grenade, if the player has one.
+pub const BTN_THROW: u16 = 1 << 8;
 
 pub const FLAG_ALIVE: u8 = 1 << 0;
 /// The player has their second weapon slot in hand.
@@ -135,6 +146,8 @@ pub enum Weapon {
     Rifle = 2,
     Sniper = 3,
     Rocket = 4,
+    /// Thrown with its own button rather than held in a slot.
+    Grenade = 5,
 }
 
 pub struct WeaponStats {
@@ -161,22 +174,26 @@ pub struct WeaponStats {
     pub hip_spread: f32,
     /// Rounds a full clip holds; each shot takes one.
     pub clip: u8,
-    /// The most spare rounds a player carries for it, outside the clip.
+    /// The most spare rounds a player carries for it, outside the clip. For
+    /// the grenade, the most grenades.
     pub spare: u8,
     /// Simulated inputs a reload takes, after which the clip is filled from
     /// the spare rounds.
     pub reload: u8,
 }
 
-const WEAPON_STATS: [WeaponStats; 4] = [
+const WEAPON_STATS: [WeaponStats; 5] = [
     WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 17, rocket: false, spray: 0.0, range: 100.0, hip_spread: 0.025, clip: 12, spare: 48, reload: 96 },
     WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 7, rocket: false, spray: 0.004, range: 150.0, hip_spread: 0.035, clip: 30, spare: 120, reload: 128 },
     WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 128, rocket: false, spray: 0.0, range: 300.0, hip_spread: 0.1, clip: 5, spare: 20, reload: 192 },
     WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 96, rocket: true, spray: 0.0, range: 100.0, hip_spread: 0.03, clip: 1, spare: 4, reload: 96 },
+    WeaponStats { name: "grenade", damage: 200, headshot_damage: 200, automatic: false, fire_interval: 0, rocket: false, spray: 0.0, range: 0.0, hip_spread: 0.0, clip: 0, spare: 3, reload: 0 },
 ];
 
 impl Weapon {
-    pub const ALL: [Weapon; 4] = [Weapon::Pistol, Weapon::Rifle, Weapon::Sniper, Weapon::Rocket];
+    pub const ALL: [Weapon; 5] = [Weapon::Pistol, Weapon::Rifle, Weapon::Sniper, Weapon::Rocket, Weapon::Grenade];
+    /// The weapons that go in a slot: all but the grenade.
+    pub const GUNS: [Weapon; 4] = [Weapon::Pistol, Weapon::Rifle, Weapon::Sniper, Weapon::Rocket];
 
     pub fn stats(self) -> &'static WeaponStats {
         &WEAPON_STATS[self as usize - 1]
@@ -192,6 +209,11 @@ impl Weapon {
 
     pub fn from_u8(v: u8) -> Option<Self> {
         Self::ALL.into_iter().find(|&w| w as u8 == v)
+    }
+
+    /// Thrown, not held: never in a slot, and spawners only top it up.
+    pub fn thrown(self) -> bool {
+        self == Weapon::Grenade
     }
 }
 
@@ -357,6 +379,8 @@ pub enum KillCause {
     Rocket = 3,
     /// Caught in the blast of a barrel the killer set off.
     Barrel = 4,
+    /// Caught in the blast of the killer's grenade.
+    Grenade = 5,
 }
 
 impl KillCause {
@@ -367,6 +391,7 @@ impl KillCause {
             2 => Self::Explosion,
             3 => Self::Rocket,
             4 => Self::Barrel,
+            5 => Self::Grenade,
             _ => return None,
         })
     }
@@ -425,6 +450,7 @@ const ID_ROCKET_EXPLODED: u8 = 0x11;
 const ID_BOT_SKILL: u8 = 0x12;
 const ID_BARREL_EXPLODED: u8 = 0x13;
 const ID_OBJECTIVE: u8 = 0x14;
+const ID_GRENADE_EXPLODED: u8 = 0x15;
 const ID_SNAPSHOT: u8 = 0x20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,7 +486,7 @@ pub struct Input {
     pub move_y: f32,
     pub yaw: f32,
     pub pitch: f32,
-    pub buttons: u8,
+    pub buttons: u16,
     /// The server tick the client was showing other players at when it
     /// made this input, for lag compensation. 0 means "now".
     pub view_tick: u32,
@@ -511,6 +537,8 @@ pub struct EntityState {
     /// Simulated inputs until the weapon in hand finishes reloading; 0 when
     /// it isn't.
     pub reload: u8,
+    /// Grenades they carry.
+    pub grenades: u8,
     /// The vehicle they're in, and their seat in it: 0 drives.
     pub vehicle: Option<u8>,
     pub seat: u8,
@@ -530,6 +558,13 @@ pub struct VehicleState {
     /// The turret's yaw (positive left) and pitch (positive up) in the
     /// vehicle's frame, radians. Both 0 for vehicles without one.
     pub aim: [f32; 2],
+}
+
+/// A grenade on its way, in snapshots. IDs count up from 0 and wrap.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GrenadeState {
+    pub id: u16,
+    pub pos: [f32; 3],
 }
 
 /// A capture-the-flag flag, in snapshots: who carries it, if anyone, and
@@ -648,12 +683,16 @@ pub enum ServerMsg {
     /// The map's barrel `barrel` blew up, its blast at `pos`, the middle of
     /// the barrel. It's gone until it comes back in `Pickups`.
     BarrelExploded { barrel: u8, pos: [f32; 3] },
+    /// A grenade blew up at `pos`. `hit` is true if the blast reached a
+    /// player other than whoever threw it. Every grenade ends with one.
+    GrenadeExploded { grenade: u16, pos: [f32; 3], hit: bool },
     Snapshot {
         tick: u32,
         last_input_seq: u32,
         entities: Vec<EntityState>,
         vehicles: Vec<VehicleState>,
         objectives: Objectives,
+        grenades: Vec<GrenadeState>,
     },
     Objective(ObjectiveEvent),
     /// Only to bots: how well to play, 0..=MAX_BOT_SKILL. Comes after
@@ -816,7 +855,7 @@ impl ClientMsg {
                 move_y: r.f32()?,
                 yaw: r.f32()?,
                 pitch: r.f32()?,
-                buttons: r.u8()?,
+                buttons: r.u16()?,
                 view_tick: r.u32()?,
                 view_frac: r.u8()?,
             }),
@@ -843,7 +882,7 @@ impl ClientMsg {
                 w.f32(i.move_y);
                 w.f32(i.yaw);
                 w.f32(i.pitch);
-                w.u8(i.buttons);
+                w.u16(i.buttons);
                 w.u32(i.view_tick);
                 w.u8(i.view_frac);
             }
@@ -897,6 +936,7 @@ impl ServerMsg {
             },
             ID_ROCKET_EXPLODED => ServerMsg::RocketExploded { rocket: r.u16()?, pos: r.vec3()?, hit: r.u8()? != 0 },
             ID_BARREL_EXPLODED => ServerMsg::BarrelExploded { barrel: r.u8()?, pos: r.vec3()? },
+            ID_GRENADE_EXPLODED => ServerMsg::GrenadeExploded { grenade: r.u16()?, pos: r.vec3()?, hit: r.u8()? != 0 },
             ID_BOT_SKILL => ServerMsg::BotSkill { skill: r.u8()? },
             ID_OBJECTIVE => {
                 let (kind, who, index) = (r.u8()?, r.player()?, r.u8()?);
@@ -979,6 +1019,7 @@ impl ServerMsg {
                         clip: [r.u8()?, r.u8()?],
                         spare: [r.u8()?, r.u8()?],
                         reload: r.u8()?,
+                        grenades: r.u8()?,
                         vehicle: r.vehicle()?,
                         seat: r.u8()?,
                     });
@@ -1008,7 +1049,9 @@ impl ServerMsg {
                     points.push(PointState { owner: r.team()?, capturer: r.team()?, progress: r.u8()? });
                 }
                 let objectives = Objectives { turkey, flags, points };
-                ServerMsg::Snapshot { tick, last_input_seq, entities, vehicles, objectives }
+                let count = r.u8()?;
+                let grenades = (0..count).map(|_| Ok(GrenadeState { id: r.u16()?, pos: r.vec3()? })).collect::<Result<_, _>>()?;
+                ServerMsg::Snapshot { tick, last_input_seq, entities, vehicles, objectives, grenades }
             }
             _ => return Err(DecodeError),
         };
@@ -1085,6 +1128,12 @@ impl ServerMsg {
                 w.u8(*barrel);
                 w.vec3(*pos);
             }
+            ServerMsg::GrenadeExploded { grenade, pos, hit } => {
+                w.u8(ID_GRENADE_EXPLODED);
+                w.u16(*grenade);
+                w.vec3(*pos);
+                w.u8(*hit as u8);
+            }
             ServerMsg::BotSkill { skill } => {
                 w.u8(ID_BOT_SKILL);
                 w.u8(*skill);
@@ -1147,7 +1196,7 @@ impl ServerMsg {
                 w.u8(u8::try_from(barrels.len()).expect("over 255 barrels"));
                 barrels.iter().for_each(|&there| w.u8(there.into()));
             }
-            ServerMsg::Snapshot { tick, last_input_seq, entities, vehicles, objectives } => {
+            ServerMsg::Snapshot { tick, last_input_seq, entities, vehicles, objectives, grenades } => {
                 w.u8(ID_SNAPSHOT);
                 w.u32(*tick);
                 w.u32(*last_input_seq);
@@ -1170,6 +1219,7 @@ impl ServerMsg {
                     w.u8(e.spray);
                     e.clip.iter().chain(&e.spare).for_each(|&c| w.u8(c));
                     w.u8(e.reload);
+                    w.u8(e.grenades);
                     w.u8(e.vehicle.unwrap_or(NO_VEHICLE));
                     w.u8(e.seat);
                 }
@@ -1195,6 +1245,11 @@ impl ServerMsg {
                     w.u8(p.owner.unwrap_or(NO_TEAM));
                     w.u8(p.capturer.unwrap_or(NO_TEAM));
                     w.u8(p.progress);
+                }
+                w.u8(u8::try_from(grenades.len()).expect("over 255 grenades"));
+                for g in grenades {
+                    w.u16(g.id);
+                    w.vec3(g.pos);
                 }
             }
         }
@@ -1241,7 +1296,7 @@ mod tests {
                 move_y: 0.5,
                 yaw: 3.0,
                 pitch: -0.2,
-                buttons: 1,
+                buttons: BTN_THROW | BTN_JUMP,
                 view_tick: 90_000,
                 view_frac: 128,
             }),
@@ -1294,6 +1349,8 @@ mod tests {
             },
             ServerMsg::RocketExploded { rocket: 65535, pos: [1.0, 7.6, -10.0], hit: true },
             ServerMsg::BarrelExploded { barrel: 63, pos: [4.0, 0.5, -2.0] },
+            ServerMsg::GrenadeExploded { grenade: 513, pos: [2.0, 0.01, -6.0], hit: false },
+            ServerMsg::Killed { killer: 1, victim: 4, cause: KillCause::Grenade },
             ServerMsg::Objective(ObjectiveEvent::FlagTaken { player: 3, flag: 1 }),
             ServerMsg::Objective(ObjectiveEvent::FlagDropped { player: 3, flag: 1 }),
             ServerMsg::Objective(ObjectiveEvent::FlagReturned { player: None, flag: 0 }),
@@ -1365,6 +1422,7 @@ mod tests {
                         clip: [7, 1],
                         spare: [48, 0],
                         reload: 9,
+                        grenades: 2,
                         vehicle: None,
                         seat: 0,
                     },
@@ -1387,6 +1445,7 @@ mod tests {
                         clip: [0; 2],
                         spare: [0; 2],
                         reload: 0,
+                        grenades: 0,
                         vehicle: Some(1),
                         seat: 2,
                     },
@@ -1410,6 +1469,7 @@ mod tests {
                     aim: [-2.5, 0.3],
                 }],
                 objectives: Objectives::default(),
+                grenades: vec![GrenadeState { id: 7, pos: [1.0, 2.0, 3.0] }, GrenadeState { id: 65535, pos: [0.0; 3] }],
             },
             ServerMsg::Snapshot {
                 tick: 6,
@@ -1427,6 +1487,7 @@ mod tests {
                         PointState { owner: Some(0), capturer: None, progress: 0 },
                     ],
                 },
+                grenades: vec![],
             },
         ];
         for m in msgs {
@@ -1446,12 +1507,12 @@ mod tests {
         let mut input = ClientMsg::Input(Input::default()).encode();
         input[5..9].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(ClientMsg::decode(&input).is_err(), "NaN");
-        assert!(ServerMsg::decode(&[ID_PICKUPS, 1, 5, 0]).is_err(), "unknown weapon");
+        assert!(ServerMsg::decode(&[ID_PICKUPS, 1, 6, 0]).is_err(), "unknown weapon");
         assert!(ServerMsg::decode(&[ID_PICKUPS, 0, 1, 2]).is_err(), "health pack neither there nor gone");
         assert!(ServerMsg::decode(&[ID_PICKUPS, 1, 0]).is_err(), "no health pack count");
         assert!(ServerMsg::decode(&[ID_PICKUPS, 0, 0]).is_err(), "no barrel count");
         assert!(ServerMsg::decode(&[ID_PICKUPS, 0, 0, 1, 2]).is_err(), "barrel neither there nor gone");
-        assert!(ServerMsg::decode(&[ID_KILLED, 1, 2, 5]).is_err(), "unknown kill cause");
+        assert!(ServerMsg::decode(&[ID_KILLED, 1, 2, 6]).is_err(), "unknown kill cause");
         assert!(ServerMsg::decode(&[ID_OBJECTIVE, 6, 1, 0]).is_err(), "unknown objective event");
         assert!(ServerMsg::decode(&[ID_OBJECTIVE, OBJ_FLAG_TAKEN, NO_PLAYER, 0]).is_err(), "nobody took the flag");
         assert!(ServerMsg::decode(&[ID_OBJECTIVE, OBJ_POINT_CAPTURED, 2, 0]).is_err(), "unknown team");

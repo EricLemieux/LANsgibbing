@@ -28,10 +28,11 @@ usage: lansgibbing-server [options]
   --time-limit SECS    round length (default 600)
   --intermission SECS  pause between rounds (default 10)
   --weapons LIST       weapons in the game, comma-separated (default
-                       pistol,rifle,sniper,rocket). Random weapon spawners pick
-                       from these; spawners for other weapons stay empty
-  --spawn-weapon NAME  what players spawn holding: one of --weapons, none, or
-                       random for a random one of --weapons each spawn
+                       pistol,rifle,sniper,rocket,grenade). Random weapon
+                       spawners pick from these; spawners for other weapons
+                       stay empty. With grenade, players spawn with one
+  --spawn-weapon NAME  what players spawn holding: one of --weapons other than
+                       grenade, none, or random for a random one each spawn
                        (default the mode's: random in free-for-all and
                        turkey-hunt, rifle in the team modes). Each mode
                        also gives a pistol as a secondary weapon
@@ -88,7 +89,10 @@ fn main() {
                 spawn_weapon = Some(match name.as_str() {
                     "none" => SpawnWeapon::Nothing,
                     "random" => SpawnWeapon::Random,
-                    _ => SpawnWeapon::Fixed(weapon(&name)),
+                    _ => match weapon(&name) {
+                        w if w.thrown() => fail(&format!("--spawn-weapon can't be {name}: it's thrown, not held")),
+                        w => SpawnWeapon::Fixed(w),
+                    },
                 });
             }
             "--db" => db_path = Some(value()),
@@ -127,7 +131,9 @@ fn main() {
     );
     let [default_spawn, secondary] = mode::loadout(&mode_name);
     let spawn_weapon = spawn_weapon.unwrap_or(match default_spawn {
-        SpawnWeapon::Fixed(w) if !weapons.contains(&w) => SpawnWeapon::Fixed(weapons[0]),
+        SpawnWeapon::Fixed(w) if !weapons.contains(&w) => {
+            weapons.iter().find(|w| !w.thrown()).map_or(SpawnWeapon::Nothing, |&w| SpawnWeapon::Fixed(w))
+        }
         w => w,
     });
     let secondary = match secondary {
@@ -147,6 +153,7 @@ fn main() {
         SpawnWeapon::Random => format!("{holding} and a random one"),
         _ => holding.to_string(),
     };
+    let holding = if weapons.contains(&Weapon::Grenade) { format!("{holding}, and a grenade") } else { holding };
     eprintln!("weapons: {}; players spawn with {holding}", names(&weapons));
     let empty = map.weapons.iter().filter(|s| s.weapon.is_some_and(|w| !weapons.contains(&w))).count();
     if empty > 0 {

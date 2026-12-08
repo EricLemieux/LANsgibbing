@@ -216,7 +216,7 @@ pub(super) fn overview_html(o: &Overview) -> String {
 <div><dt>Accuracy</dt><dd>{}</dd></div>
 <div><dt>Headshots per hit</dt><dd>{}</dd></div>
 </dl>
-<p class="hint">Bots aren't counted. Accuracy counts hitscan shots only, not rockets.</p>"#,
+<p class="hint">Bots aren't counted. Accuracy counts hitscan shots only, not rockets or grenades.</p>"#,
         o.rounds,
         o.players.len(),
         duration(o.secs),

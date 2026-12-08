@@ -27,8 +27,8 @@ whatever skill the server gives them.
 | 0 | Stands still: target practice |
 | 1 | Walks about and never shoots |
 | 2 | Stands and shoots once it notices you, nearly a second later, and mostly misses |
-| 3 | Also hears shots, picks up better weapons and swaps between them, goes for a health pack when down to 60 health, and sometimes takes a car or tank |
-| 4 to 6 | Strafes, keeps its distance, hunts people it's heard or lost sight of, and won't blow itself up with a rocket. From 5 it leads rockets and flies planes |
+| 3 | Also hears shots, picks up better weapons and swaps between them, throws grenades now and then, goes for a health pack when down to 60 health, and sometimes takes a car or tank |
+| 4 to 6 | Strafes, keeps its distance, hunts people it's heard or lost sight of, runs from grenades, and won't blow itself up with a rocket. From 5 it leads rockets and flies planes |
 | 7 to 9 | Hops about in fights and swaps off a sniper while it waits to fire again |
 | 10 | About as good as a person: reacts in a quarter of a second, and aims for the head |
 
@@ -47,7 +47,9 @@ can walk, step, drop or jump from one spot to the next, so it climbs ramps and
 stairs and jumps onto boxes.
 
 Anyone in an enemy vehicle is a target, and the better bots step out of a fast
-vehicle's path. Bots that drive keep to open ground: cars run people over,
+vehicle's path. A bot with a grenade sometimes lobs it at someone on foot 7 to
+20 m away, aiming short so it rolls on to them, and walks over a grenade pad
+when it has none left. Bots that drive keep to open ground: cars run people over,
 tanks stop and fire, and planes cruise between waypoints and dive at targets.
 
 Bots play the objective modes. In capture the flag a third of them guard their

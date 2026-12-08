@@ -101,6 +101,9 @@ var _gun_marker: Label
 var _weapon_box: PanelContainer
 ## One per weapon slot.
 var _weapon_rows: Array[Label] = []
+## Under the weapons: how many grenades we carry. Hidden when the game has
+## none to throw.
+var _grenade_row: Label
 var _active_slot := -1
 var _prompt_label: Label
 var _screen_flash: ColorRect
@@ -292,8 +295,12 @@ func set_health(health: int, alive: bool) -> void:
 
 ## Both weapon slots of our predicted `state`, the one in hand marked, with
 ## rounds in the clip and spare, and the wait before a semi-automatic weapon
-## can fire again or the one in hand finishes reloading.
+## can fire again or the one in hand finishes reloading. Then the grenades
+## carried, while there are any or the map has grenade spawners.
 func set_weapons(state) -> void:
+	var grenades: bool = state.grenades > 0 or (Net.map != null and Net.map.weapons.any(func(s): return s.weapon == P.WEAPON_GRENADE))
+	_grenade_row.visible = grenades
+	_grenade_row.text = "  grenades  %d" % state.grenades
 	for i in 2:
 		var w: int = state.weapons[i]
 		var line: String = "-" if w == P.WEAPON_NONE else P.WEAPONS[w].name
@@ -399,6 +406,8 @@ func _on_killed(killer: int, victim: int, cause: int) -> void:
 			text = "%s blew themselves up" % victim_name if killer == victim else text + " (rocket)"
 		P.KILL_BARREL:
 			text = "%s stood too close to a barrel" % victim_name if killer == victim else text + " (barrel)"
+		P.KILL_GRENADE:
+			text = "%s held on to a grenade" % victim_name if killer == victim else text + " (grenade)"
 		_:
 			if not last.is_empty():
 				text += " (%s%s)" % [P.WEAPONS[last.weapon].name, ", headshot" if last.headshot else ""]
@@ -418,6 +427,8 @@ func _on_killed(killer: int, victim: int, cause: int) -> void:
 		how = "your own rocket" if killer == victim else "killed by %s's rocket" % killer_name
 	elif cause == P.KILL_BARREL:
 		how = "a barrel" if killer == victim else "%s blew up a barrel next to you" % killer_name
+	elif cause == P.KILL_GRENADE:
+		how = "your own grenade" if killer == victim else "killed by %s's grenade" % killer_name
 	_death_label.text = "%s\nrespawning..." % how
 	_death_label.show()
 
@@ -602,6 +613,13 @@ func _build() -> void:
 		slot.custom_minimum_size.x = 320
 		weapons.add_child(slot)
 		_weapon_rows.append(slot)
+	_grenade_row = Label.new()
+	_grenade_row.theme_type_variation = "HudLabel"
+	_grenade_row.uppercase = true
+	_grenade_row.add_theme_font_size_override("font_size", 22)
+	_grenade_row.add_theme_color_override("font_color", UiTheme.MUTED)
+	_grenade_row.hide()
+	weapons.add_child(_grenade_row)
 	_weapon_box = _chip(weapons)
 	_corner(_weapon_box, Control.PRESET_BOTTOM_RIGHT)
 	_overlay.add_child(_weapon_box)

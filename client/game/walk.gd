@@ -93,7 +93,8 @@ func _serve(me: Movement.State) -> void:
         "health": P.MAX_HEALTH, "alive": true, "active_slot": me.active_slot, "sprinting": me.sprinting,
         "crouched": me.crouched, "frozen": false, "zoomed": me.zoomed, "weapons": me.weapons.duplicate(),
         "cooldowns": me.cooldowns.duplicate(), "spray": me.spray, "clip": me.clip.duplicate(),
-        "spare": me.spare.duplicate(), "reload": me.reload, "weapon": me.weapon(), "vehicle": -1, "seat": 0,
+        "spare": me.spare.duplicate(), "reload": me.reload, "grenades": me.grenades, "weapon": me.weapon(),
+        "vehicle": -1, "seat": 0,
     }
     Net.snapshot_received.emit(_tick, Net.last_input_seq(), [e], _parked)
 

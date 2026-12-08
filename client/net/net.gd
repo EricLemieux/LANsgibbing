@@ -19,8 +19,8 @@ signal snapshot_received(tick: int, last_input_seq: int, entities: Array, vehicl
 ## `hit` is the victim's player ID, or -1 for a miss. `vehicle` is the
 ## vehicle it hit instead, or -1.
 signal shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int, vehicle: int)
-## `cause` is P.KILL_SHOT, P.KILL_ROADKILL, P.KILL_EXPLOSION, P.KILL_ROCKET or
-## P.KILL_BARREL.
+## `cause` is P.KILL_SHOT, P.KILL_ROADKILL, P.KILL_EXPLOSION, P.KILL_ROCKET,
+## P.KILL_BARREL or P.KILL_GRENADE.
 signal killed(killer: int, victim: int, cause: int)
 ## A vehicle blew up at `pos`. It's gone from snapshots until it respawns.
 signal vehicle_destroyed(vehicle: int, pos: Vector3)
@@ -32,6 +32,12 @@ signal rocket_exploded(rocket: int, pos: Vector3, hit: bool)
 ## The map's barrel `barrel` blew up, its blast at `pos`, the barrel's middle.
 ## It's gone until `pickups` says it's back.
 signal barrel_exploded(barrel: int, pos: Vector3)
+## Every grenade on its way, with every snapshot, just after
+## `snapshot_received`: [{id, pos}].
+signal grenades(tick: int, list: Array)
+## A grenade blew up at `pos`. `hit` is true if the blast reached a player
+## other than whoever threw it.
+signal grenade_exploded(grenade: int, pos: Vector3, hit: bool)
 ## Where the mode's objectives are, with every snapshot, just after
 ## `snapshot_received`. `turkey` is turkey hunt's turkey (-1 for nobody or
 ## another mode). `flags` are capture the flag's, in map order: [{carrier
@@ -216,6 +222,8 @@ func _on_packet(data: PackedByteArray) -> void:
 			rocket_exploded.emit(msg.rocket, msg.pos, msg.hit)
 		P.ID_BARREL_EXPLODED:
 			barrel_exploded.emit(msg.barrel, msg.pos)
+		P.ID_GRENADE_EXPLODED:
+			grenade_exploded.emit(msg.grenade, msg.pos, msg.hit)
 		P.ID_OBJECTIVE:
 			objective_event.emit(msg.kind, msg.who, msg.index)
 		P.ID_MAP_DATA:
@@ -236,6 +244,7 @@ func _on_packet(data: PackedByteArray) -> void:
 		P.ID_SNAPSHOT:
 			if map != null:
 				snapshot_received.emit(msg.tick, msg.last_input_seq, msg.entities, msg.vehicles)
+				grenades.emit(msg.tick, msg.grenades)
 				if msg.flags.size() != map.flags.size() and not msg.flags.is_empty() \
 						or msg.points.size() != map.points.size() and not msg.points.is_empty():
 					push_warning("dropping objectives for %d flags and %d points" % [msg.flags.size(), msg.points.size()])

@@ -1,6 +1,6 @@
 extends RefCounted
 ## Builds what the game draws out of boxes and balls: players, guns,
-## vehicles, health packs, barrels and the map's checker materials. Each function
+## grenades, vehicles, health packs, barrels and the map's checker materials. Each function
 ## returns new nodes for the caller to place; nothing here keeps state.
 
 const P := preload("res://net/protocol.gd")
@@ -31,6 +31,10 @@ const HEALTH_PACK_RED := Color(0.9, 0.05, 0.05)
 ## A health pack's plus is this deep. Its arms are as wide as the pack's box.
 const HEALTH_PACK_DEPTH := 0.12
 const BARREL_RED := Color(0.7, 0.08, 0.06)
+## A grenade: an olive ball this wide with a grey lever down one side and a
+## cap on top.
+const GRENADE_RADIUS := 0.07
+const GRENADE_GREEN := Color(0.3, 0.36, 0.18)
 ## How tall a capture-the-flag flag's pole is.
 const FLAG_HEIGHT := 2.2
 ## A player's legs: boxes this long, wide and deep, hanging from hips this
@@ -90,6 +94,7 @@ static func gun() -> Node3D:
 
 ## Shows `weapon`'s model in a gun from gun(), or hides it for
 ## P.WEAPON_NONE. `centred` turns it about its middle rather than the grip.
+## A grenade, which has no model file and is never held, is a grenade().
 static func show_gun(grip: Node3D, weapon: int, centred := false) -> void:
     grip.visible = weapon != P.WEAPON_NONE
     if not grip.visible or grip.get_meta("weapon") == weapon:
@@ -99,12 +104,42 @@ static func show_gun(grip: Node3D, weapon: int, centred := false) -> void:
     if old != null:
         grip.remove_child(old)
         old.queue_free()
-    var loaded := _gun_model(weapon)
-    var model: Node3D = loaded.scene.instantiate()
+    var model: Node3D
+    if weapon == P.WEAPON_GRENADE:
+        # Pads show weapons a little over life size; this one is small.
+        model = grenade()
+        model.scale = Vector3.ONE * 2.0
+    else:
+        var loaded := _gun_model(weapon)
+        model = loaded.scene.instantiate()
+        if centred:
+            model.position = -loaded.middle
     model.name = "Model"
-    if centred:
-        model.position = -loaded.middle
     grip.add_child(model)
+
+
+## A grenade, centred on the node's origin.
+static func grenade() -> Node3D:
+    var node := Node3D.new()
+    var green := StandardMaterial3D.new()
+    green.albedo_color = GRENADE_GREEN
+    green.roughness = 0.7
+    var ball := SphereMesh.new()
+    ball.radius = GRENADE_RADIUS
+    ball.height = GRENADE_RADIUS * 2
+    ball.radial_segments = 12
+    ball.rings = 6
+    var body := MeshInstance3D.new()
+    body.mesh = ball
+    body.material_override = green
+    node.add_child(body)
+    var metal := StandardMaterial3D.new()
+    metal.albedo_color = Color(0.55, 0.55, 0.52)
+    metal.metallic = 0.6
+    var r := GRENADE_RADIUS
+    node.add_child(box(Vector3(0, r + 0.012, 0), Vector3(0.04, 0.03, 0.04), metal))
+    node.add_child(box(Vector3(0.025, 0.02, 0), Vector3(0.015, r * 2.2, 0.025), metal))
+    return node
 
 
 ## The end of `weapon`'s barrel, from its grip.

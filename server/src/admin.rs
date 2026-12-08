@@ -397,6 +397,7 @@ fn weapons_table(st: &Status) -> String {
         let (row, state) =
             if on { ("", r#"<span class="badge on">In play</span>"#) } else { (r#" class="off""#, r#"<span class="badge">Off</span>"#) };
         let spawn = match (st.spawn_weapon, st.secondary) {
+            _ if w.thrown() && on => "one each",
             (SpawnWeapon::Fixed(f), _) if f == w => "primary",
             (_, SpawnWeapon::Fixed(f)) if f == w => "secondary",
             (SpawnWeapon::Random, _) if on => "random primary",
@@ -404,15 +405,18 @@ fn weapons_table(st: &Status) -> String {
             _ => "-",
         };
         let climb = if ws.spray > 0.0 { format!("{:.2}°", ws.spray.to_degrees()) } else { "-".into() };
+        let (rate, trigger, shot) = if w.thrown() {
+            ("-".into(), "throw", "grenade")
+        } else {
+            let trigger = if ws.automatic { "auto" } else { "semi" };
+            (format!("{:.1}", TICK_RATE as f32 / ws.fire_interval as f32), trigger, if ws.rocket { "rocket" } else { "hitscan" })
+        };
         let _ = write!(
             h,
-            r#"<tr{row}><th scope="row">{}</th><td>{state}</td><td>{spawn}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{:.1}</td><td>{}</td><td>{}</td><td class=n>{climb}</td></tr>"#,
+            r#"<tr{row}><th scope="row">{}</th><td>{state}</td><td>{spawn}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{rate}</td><td>{trigger}</td><td>{shot}</td><td class=n>{climb}</td></tr>"#,
             ws.name,
             ws.damage,
             ws.headshot_damage,
-            TICK_RATE as f32 / ws.fire_interval as f32,
-            if ws.automatic { "auto" } else { "semi" },
-            if ws.rocket { "rocket" } else { "hitscan" },
         );
     }
     h.push_str("</tbody></table></div>");
@@ -476,13 +480,16 @@ fn round_form(s: &AppState, maps: &[String]) -> String {
     for w in Weapon::ALL {
         let ws = w.stats();
         let checked = if st.weapons.contains(&w) { " checked" } else { "" };
+        let info = if w.thrown() {
+            format!("{} damage · thrown · one each spawn, up to {}", ws.damage, ws.spare)
+        } else {
+            let trigger = if ws.automatic { "auto" } else { "semi" };
+            format!("{} damage · {:.1} shots/s · {trigger}", ws.damage, TICK_RATE as f32 / ws.fire_interval as f32)
+        };
         let _ = write!(
             h,
-            r#"<label class="choice"><input type="checkbox" name="weapon" value="{0}"{checked}><span class="choice-name">{0}</span><span class="choice-info">{1} damage · {2:.1} shots/s · {3}</span></label>"#,
+            r#"<label class="choice"><input type="checkbox" name="weapon" value="{0}"{checked}><span class="choice-name">{0}</span><span class="choice-info">{info}</span></label>"#,
             ws.name,
-            ws.damage,
-            TICK_RATE as f32 / ws.fire_interval as f32,
-            if ws.automatic { "auto" } else { "semi" },
         );
     }
     h.push_str(
@@ -498,7 +505,7 @@ fn round_form(s: &AppState, maps: &[String]) -> String {
         );
     };
     radio(&mut h, "random", "Random", "a different weapon in play each spawn", st.spawn_weapon == SpawnWeapon::Random, false);
-    for w in Weapon::ALL {
+    for w in Weapon::GUNS {
         radio(&mut h, w.name(), w.name(), "every spawn", st.spawn_weapon == SpawnWeapon::Fixed(w), true);
     }
     radio(&mut h, "none", "Nothing", "pick weapons up from spawners", st.spawn_weapon == SpawnWeapon::Nothing, false);
@@ -653,6 +660,7 @@ async fn new_round(State(s): State<Shared>, headers: HeaderMap, Form(form): Form
         Some("random") => Some(SpawnWeapon::Random),
         Some("none") => Some(SpawnWeapon::Nothing),
         Some(name) => match Weapon::from_name(name) {
+            Some(w) if w.thrown() => return flash("error", "Grenades are thrown, not held; pick a spawn weapon."),
             Some(w) if weapons.contains(&w) => Some(SpawnWeapon::Fixed(w)),
             Some(w) => return flash("error", &format!("Players can't spawn with the {}, since it's off.", w.name())),
             None => return flash("error", "Pick a spawn weapon."),

@@ -15,6 +15,7 @@ extends Node3D
 ##   spectator.gd   where the camera goes while spectating
 ##   level.gd       the drawn map, weapon pads, health packs and barrels
 ##   rockets.gd     rockets in flight
+##   grenades.gd    grenades on their way
 ##   objectives.gd  the mode's flags, points and turkey marker
 ##   effects.gd     tracers, explosions, blood, gibs and sparks
 ##   models.gd      builders for players, guns, vehicles, health packs and barrels
@@ -41,6 +42,7 @@ const OWN_BODY_BACK := 0.4
 const Effects := preload("res://game/effects.gd")
 const Models := preload("res://game/models.gd")
 const Rockets := preload("res://game/rockets.gd")
+const Grenades := preload("res://game/grenades.gd")
 const Objectives := preload("res://game/objectives.gd")
 const Hud := preload("res://game/hud.gd")
 const Menu := preload("res://game/menu.gd")
@@ -116,6 +118,7 @@ var _sun: DirectionalLight3D
 var _env: Environment
 var _effects: Effects
 var _rockets: Rockets
+var _grenades: Grenades
 var _objectives: Objectives
 var _hud: Hud
 var _menu: Menu
@@ -373,7 +376,7 @@ func _draw_me(delta: float, on: bool) -> void:
 
 
 ## Places every other player's model where interpolation draws them, and
-## the vehicles and rockets.
+## the vehicles, rockets and grenades.
 func _draw_others(delta: float) -> void:
     for id in _models:
         if id == Net.player_id:
@@ -394,6 +397,7 @@ func _draw_others(delta: float) -> void:
         c.rotation = Vector3(0.0, s.yaw, 0.0)
     _update_vehicles(delta)
     _rockets.update(_interp.render_tick)
+    _grenades.update(_interp.render_tick)
 
 
 func _update_stats(delta: float) -> void:
@@ -681,7 +685,8 @@ func _interact_target() -> Dictionary:
     var best_distance := INF
     for i in _level.pickups.size():
         var w: int = _level.pickups[i]
-        if w == P.WEAPON_NONE or me.weapons.has(w):
+        # Grenades are taken by walking over them, never picked up.
+        if w == P.WEAPON_NONE or w == P.WEAPON_GRENADE or me.weapons.has(w):
             continue
         var d: float = Net.map.weapons[i].pos.distance_to(me.pos)
         if d <= P.PICKUP_RADIUS and d < best_distance:
@@ -867,6 +872,10 @@ func _build_world() -> void:
     _rockets.name = "Rockets"
     _rockets.effects = _effects
     add_child(_rockets)
+    _grenades = Grenades.new()
+    _grenades.name = "Grenades"
+    _grenades.effects = _effects
+    add_child(_grenades)
     _objectives = Objectives.new()
     _objectives.name = "Objectives"
     _objectives.locate = _drawn_at

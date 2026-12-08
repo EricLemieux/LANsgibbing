@@ -77,8 +77,9 @@ blocks that belong to that map.
 | `sky` metadata on the root | `sky night` | Same |
 
 Every one of those can also be added with Add Node in the Scene dock. Random
-weapon spawners pick from the server's `--weapons`, and spawners for weapons
-not in play stay empty.
+weapon spawners pick from the server's `--weapons`, grenades included, and
+spawners for weapons not in play stay empty. A `grenade` spawner tops players
+up to 3 grenades as they walk over it.
 
 Flags and points only matter in their own mode, and the client draws them only
 then. Capture the flag won't start on a map without a flag for each team, nor

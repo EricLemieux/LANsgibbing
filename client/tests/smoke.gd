@@ -7,7 +7,8 @@ extends Node
 ##
 ## Headless Godot draws nothing, but every script still runs. Once joined, the
 ## driver fakes one of each event the client draws (a shot into a wall and one
-## into a player, a rocket, a burning car, a barrel going off, a kill, an
+## into a player, a rocket, a burning car, a barrel going off, grenades
+## rolling and one going off, a kill, an
 ## intermission, a map change, and each objective mode's flags, points,
 ## turkey and news on the map's flags and points) by emitting Net's own signals, so it uses no names inside the
 ## client. The bots supply real ones. AI bots never sprint or crouch, so it
@@ -106,7 +107,15 @@ func _fake_events() -> void:
 	Net.vehicle_destroyed.emit(car.id, car.pos)
 	# The map's first barrel, or one that isn't on the map.
 	Net.barrel_exploded.emit(0, here + Vector3.BACK * 3)
-	for cause in [P.KILL_SHOT, P.KILL_ROADKILL, P.KILL_EXPLOSION, P.KILL_ROCKET, P.KILL_BARREL]:
+	# Two grenades rolling along for a few snapshots, then one blowing up,
+	# and one that was never seen.
+	for i in 4:
+		var rolled := Vector3.LEFT * 0.2 * i
+		Net.grenades.emit(_tick + 1, [{"id": 7, "pos": here + rolled}, {"id": 65535, "pos": here - rolled}])
+		await get_tree().process_frame
+	Net.grenade_exploded.emit(7, here, true)
+	Net.grenade_exploded.emit(8, here + Vector3.RIGHT, false)
+	for cause in [P.KILL_SHOT, P.KILL_ROADKILL, P.KILL_EXPLOSION, P.KILL_ROCKET, P.KILL_BARREL, P.KILL_GRENADE]:
 		Net.killed.emit(me, other, cause)
 	Net.match_state.emit(P.PHASE_INTERMISSION, _tick + 30, 20, other, -1)
 	Net.match_state.emit(P.PHASE_COUNTDOWN, _tick + P.COUNTDOWN_TICKS, 20, -1, -1)

@@ -633,7 +633,7 @@ fn admin_starts_a_new_round_on_another_map() {
     // The live page shows the round's weapons and spawn rule.
     let live = http(web, "GET", "/live", false).1;
     assert!(live.contains("<dt>Primary weapon</dt><dd>pistol</dd>"), "{live}");
-    assert_eq!(live.matches("In play</span>").count(), 4, "{live}");
+    assert_eq!(live.matches("In play</span>").count(), 5, "{live}");
 
     // The form lists the maps folder with every weapon checked. The server's
     // map isn't a file there, so nothing is picked yet.
@@ -642,7 +642,7 @@ fn admin_starts_a_new_round_on_another_map() {
         assert!(page.contains(&format!(r#"<option value="{map}">"#)), "{page}");
     }
     assert!(page.contains(r#"<option value="">Pick a map</option>"#), "{page}");
-    assert_eq!(page.matches(r#"name="weapon" value"#).count(), 4, "{page}");
+    assert_eq!(page.matches(r#"name="weapon" value"#).count(), 5, "{page}");
     assert_eq!(page.matches(r#"name="weapon" value="pistol" checked"#).count(), 1, "{page}");
     assert!(page.contains(r#"name="spawn" value="pistol" data-weapon checked"#), "{page}");
 
@@ -656,6 +656,8 @@ fn admin_starts_a_new_round_on_another_map() {
     assert!(post("map=nope&weapon=rifle").contains("Can&#39;t load nope.map"));
     assert!(post("map=duel&weapon=rifle&spawn=sniper").contains("can&#39;t spawn with the sniper"));
     assert!(post("map=duel&weapon=rifle&spawn=laser").contains("Pick a spawn weapon."));
+    assert!(post("map=duel&weapon=rifle&weapon=grenade&spawn=grenade").contains("Grenades are thrown"));
+    assert!(!page.contains(r#"name="spawn" value="grenade""#), "{page}");
 
     let flash = post("map=duel&weapon=rifle");
     // The duel map's sniper and rocket spawners have nothing to hold.

@@ -77,6 +77,10 @@ packet it can't decode.
 | `ROCKET_SPEED` | 25.0 | m/s a rocket launcher's rocket flies at (a tank's go twice as fast; see Vehicles) |
 | `ROCKET_LIFETIME_TICKS` | 320 | Server ticks a rocket flies before blowing up on its own (5 s) |
 | `SPLASH_RADIUS` | 3.5 | m; a rocket's blast hurts what's this close |
+| `GRENADE_SPEED` | 18.0 | m/s a grenade leaves the thrower's eye at (see Grenades) |
+| `GRENADE_FUSE_TICKS` | 160 | Server ticks from a throw to the grenade blowing up (2.5 s) |
+| `GRENADE_RADIUS` | 5.0 | m; a grenade's blast hurts what's this close |
+| `SPAWN_GRENADES` | 1 | Grenades a player spawns with, if the game uses grenades |
 | `HELLO_TIMEOUT_MS` | 5000 | Server drops connections that don't say `Hello` in time |
 | `BOT_SUFFIX` | `(bot)` | Every bot's name ends with this, and nobody else's may (see Bots) |
 | `MAX_BOT_SKILL` | 10 | Bot skill runs from 0 to this |
@@ -95,8 +99,11 @@ packet it can't decode.
 | 2 | `rifle` | 20 | 40 | while held | 7 (9.14 shots/s) | 150 m | 30 | 120 | 128 (2 s) |
 | 3 | `sniper` | 100 | 200 | once per press | 128 (2 s) | 300 m | 5 | 20 | 192 (3 s) |
 | 4 | `rocket` | 500 | 500 | while held | 96 (1.5 s) | unlimited | 1 | 4 | 96 (1.5 s) |
+| 5 | `grenade` | 200 | 200 | thrown | 0 | - | 0 | 3 | 0 |
 
-Body and Head are damage per hit. Range is how far a hitscan shot reaches. The rocket launcher fires rockets rather
+Body and Head are damage per hit. The grenade is different from the rest:
+it never goes in a slot, its damage is its blast's at the heart, and its
+`spare` is the most grenades a player carries (see Grenades). Range is how far a hitscan shot reaches. The rocket launcher fires rockets rather
 than hitscan shots (see Rockets); its damage is what a direct hit does,
 enough to destroy a car. ID 0 on the wire means no weapon. A
 weapon's `fire_interval` is how many simulated inputs it waits after firing
@@ -138,8 +145,8 @@ simulated input, so swapping to the other weapon and back doesn't skip a
 wait. Swap moves to the other slot if it holds a weapon.
 
 Interact (see Vehicles) picks up the nearest weapon lying within
-`PICKUP_RADIUS` that the player isn't already holding, unless a vehicle is
-nearer. The weapon goes into an empty slot if there is one, or replaces
+`PICKUP_RADIUS` that the player isn't already holding, other than grenades,
+unless a vehicle is nearer. The weapon goes into an empty slot if there is one, or replaces
 the weapon in hand, and it's in hand afterwards with no cooldown, a full
 clip, full spare rounds and no reload. A replaced weapon is gone. Dead
 players can't pick up. Players spawn with full clips and spare rounds.
@@ -148,13 +155,49 @@ A living player on foot within `PICKUP_RADIUS` of a spawner holding a
 weapon they already have, with fewer than its `spare` spare rounds for it,
 takes it as ammo without pressing anything: their spare rounds for it go
 back to `spare`, and the spawner empties as if it had been picked up.
+Grenades work the same way: a player with fewer than the grenade's `spare`
+grenades takes a spawner's grenade, and has `spare` (3) of them after.
 
 Weapons lie at weapon spawners (see Maps). A spawner that's been emptied
 fills again `WEAPON_RESPAWN_TICKS` later. A spawner that names a weapon
 fills with it, or stays empty if the game doesn't use that weapon. One
 without a name picks one of the game's weapons at random each time it
-fills. Every spawner fills when the server starts and at the start of each
+fills, grenades included. Every spawner fills when the server starts and at the start of each
 round.
+
+## Grenades
+
+Throw (input bit 8) throws a grenade. Players spawn with `SPAWN_GRENADES`
+when the game uses grenades (they're in `--weapons`), and none otherwise,
+and carry up to the grenade's `spare`. A throw needs a press, a grenade, and
+not to be sprinting, whatever is in hand; it doesn't touch the weapon in
+hand, its cooldown or a reload.
+
+A grenade leaves the thrower's eye on the tick they throw, at
+`aim × GRENADE_SPEED` (the aim as for a shot, without spray or hip spread).
+It first moves on the next tick, and blows up `GRENADE_FUSE_TICKS` after
+the throw, before moving that tick. Each tick its velocity's Y drops by
+`GRAVITY / TICK_RATE`, and then it moves by `velocity / TICK_RATE`. On the
+way it bounces off map boxes, the floor and the edge of the bounds, up to 4
+times a tick. Where it meets a surface, with outward normal `n` and `v_n =
+velocity · n` (negative), it stops there, moves 0.01 m out along `n`, and
+splits its velocity into `v_n × n` and the rest, along the surface:
+
+- if `-v_n` is over 1 m/s it bounces: 0.5 × along − 0.4 × `v_n × n`
+- otherwise it rolls: 0.8 × along, and nothing into the surface
+
+and goes on with what's left of the tick's move. Grenades pass through
+players, vehicles and barrels.
+
+Its blast works like a rocket's (see Rockets) with nothing hit directly:
+`round(200 × (1 - d / GRENADE_RADIUS))` to every player on foot, vehicle
+and barrel, the thrower included, so it kills a player at full health out
+to 2.5 m. A kill is cause grenade, credited to the thrower, or to the victim
+if the thrower has left. During intermission it does no damage.
+
+Snapshots list every grenade on its way, and `GrenadeExploded` says where
+one blew up. Throws aren't sent on their own: the thrower's grenade count
+in snapshots, and the new grenade in the next snapshot, show them.
 
 ## Health packs
 
@@ -216,8 +259,9 @@ spawn X Y Z YAW [TEAM]              up to 64; at least one. TEAM is a
                                     team from the table in Rounds, or
                                     leave it out for any team
 weapon X Y Z [NAME]                 weapon spawner, up to 64; NAME is a
-                                    weapon from the table in Weapons, or
-                                    leave it out for a random one
+                                    weapon from the table in Weapons
+                                    (grenade too), or leave it out for a
+                                    random one
 vehicle X Y Z YAW [KIND]            vehicle spawner, up to 16; X Y Z is the
                                     ground under the vehicle's centre and
                                     KIND a vehicle from the table in
@@ -440,6 +484,7 @@ else if resting, not jumped, and no box stopped it:
 if swap pressed and the other slot has a weapon:
     switch to it, spray = 0, reload = 0
 if fire not held or sprinting: spray = 0
+(the throw below happens even when this stops early)
 weapon = the one in hand; if there's none: stop
 if reload > 0:
     reload -= 1
@@ -456,6 +501,8 @@ if (automatic ? fire held : fire pressed) and cooldown[in hand] == 0
             clip -= 1, cooldown[in hand] = fire_interval
         spray += 1
         if clip == 0 and spare > 0: reload = weapon reload
+if throw pressed and grenades > 0 and not sprinting:
+    grenades -= 1, throw a grenade (see Grenades)
 interact = interact pressed (the server resolves it last; see Server tick)
 ```
 
@@ -511,7 +558,9 @@ getting out of a vehicle, so `resting` needs no extra state.
    weapon's body damage.
 5. Move every rocket in flight, in the order they were fired, blowing up
    those that hit something (see Rockets). Then launch the rockets fired
-   this tick, which first move on the next tick.
+   this tick, which first move on the next tick. Then grenades, in the
+   order they were thrown: those whose fuse is up blow up and the rest
+   move (see Grenades), and then the ones thrown this tick join them.
 6. Barrels with no health left blow up (see Barrels), in map order, then
    vehicles with no health left (see Vehicles).
 7. Hurt players take the health packs they touch (see Health packs),
@@ -526,7 +575,7 @@ getting out of a vehicle, so `resting` needs no extra state.
    empty vehicle the lower ID drives.
 8. Count kills and deaths, let the game mode score them, and check whether
    the round is over (see Rounds).
-9. Send `ShotFired`, `RocketFired`, `RocketExploded`, `BarrelExploded`,
+9. Send `ShotFired`, `RocketFired`, `RocketExploded`, `GrenadeExploded`, `BarrelExploded`,
    `VehicleDestroyed`, `Killed`, `Spawned` and `MatchState` events, one
    `Scoreboard` if any score changed, one `Pickups` if any weapon spawner,
    health pack or barrel changed, then a `Snapshot` to each client.
@@ -775,8 +824,10 @@ secondary in the second. Each mode has its own pair: `free-for-all` and
 `turkey-hunt` a random primary and a pistol, the team modes a rifle and a
 pistol. A weapon not in
 the game is left out. The server sets them with `--weapons` (default
-`pistol,rifle,sniper,rocket`) and `--spawn-weapon`, which replaces the primary
-(`none`, or `random` for a random one of them at each spawn).
+`pistol,rifle,sniper,rocket,grenade`) and `--spawn-weapon`, which replaces the primary
+(`none`, or `random` for a random one of them at each spawn). Neither the
+primary nor the secondary can be the grenade, and random ones never are;
+with grenades in the game, everyone also spawns with `SPAWN_GRENADES`.
 `MapData.mode` names the mode. The modes:
 
 - `free-for-all`: everyone for themselves. Each kill scores 1. The round
@@ -844,7 +895,8 @@ set of the weapons (at least one). Ratings are per mode, so switching modes
 sends every player a `Scoreboard` with rating 0 until the server has looked
 up their rating in the new one. Vehicles go back to that map's spawners. A round in progress ends there and isn't scored or saved.
 Players spawn with `--spawn-weapon` if it's one of the new weapons, or else
-the first of them in the order of the table in Weapons. The server sends
+the first of them in the order of the table in Weapons that isn't the
+grenade, or with nothing in hand if the grenade is all there is. The server sends
 everyone `MapData`, even for the same map, and then on that tick `Spawned`
 for every player, `MatchState`, `Scoreboard` and `Pickups`. Clients rebuild
 the world from the new `MapData` as they do on joining.
@@ -941,7 +993,7 @@ spectator flags gets `Reject(ProtocolError)`.
 | ID | Name | Ch | Fields |
 |---|---|---|---|
 | 0x01 | `Hello` | 1 | `u16 version`, `str name`, `u32 colour`, `u8 flags` (bit 0: bot, bit 1: spectator) |
-| 0x10 | `Input` | 0 | `u32 seq`, `f32 move_x`, `f32 move_y`, `f32 yaw`, `f32 pitch`, `u8 buttons`, `u32 view_tick`, `u8 view_frac` |
+| 0x10 | `Input` | 0 | `u32 seq`, `f32 move_x`, `f32 move_y`, `f32 yaw`, `f32 pitch`, `u16 buttons`, `u32 view_tick`, `u8 view_frac` |
 
 `Hello` must be the first message. The server answers with `Welcome` or
 `Reject`.
@@ -959,7 +1011,7 @@ going up by 1 each time. The server queues them per player and simulates one
 per server tick, so every input is simulated once. It keeps at most 8 queued
 and drops the oldest past that. Inputs with `seq` at or below the last one
 queued are dropped. `buttons`: bit 0 jump, bit 1 fire, bit 2 interact,
-bit 3 swap, bit 4 sprint, bit 5 crouch, bit 6 zoom, bit 7 reload, all meaning "held this tick". While a player drives,
+bit 3 swap, bit 4 sprint, bit 5 crouch, bit 6 zoom, bit 7 reload, bit 8 throw, all meaning "held this tick". While a player drives,
 `move_x` and `move_y` steer and accelerate, `yaw` and `pitch` aim, and fire
 fires the vehicle's gun (see Vehicles). A press is a bit that's set and wasn't
 on the previous input the server simulated, so a tap shorter than a tick
@@ -981,7 +1033,7 @@ after a frame hitch, stays well inside the allowance.
 | 0x04 | `PlayerJoined` | 1 | `u8 player_id`, `str name`, `u32 colour` |
 | 0x05 | `PlayerLeft` | 1 | `u8 player_id` |
 | 0x06 | `ShotFired` | 1 | `u8 shooter`, `f32×3 origin`, `f32×3 end`, `u8 hit` (0xff = no player), `u8 headshot` (1 if `hit` was in the head), `u8 weapon`, `u8 vehicle` (the vehicle it hit, 0xff = none) |
-| 0x07 | `Killed` | 1 | `u8 killer`, `u8 victim`, `u8 cause` (0 shot, 1 roadkill, 2 explosion, 3 rocket, 4 barrel) |
+| 0x07 | `Killed` | 1 | `u8 killer`, `u8 victim`, `u8 cause` (0 shot, 1 roadkill, 2 explosion, 3 rocket, 4 barrel, 5 grenade) |
 | 0x08 | `MapData` | 1 | `str map_name`, `str mode`, `u32 hash`, `u32 length`, then `length` bytes of map text |
 | 0x09 | `Spawned` | 1 | `u8 player_id`, `f32×3 pos`, `f32 yaw` |
 | 0x0A | `Scoreboard` | 1 | `u8 count`, then `count` × (`u8 player_id`, `i16 score`, `u16 kills`, `u16 deaths`, `u16 rating`, `u8 team` (0xff = none)), then `u8 team_count` and `team_count` × `i16 team_score` |
@@ -994,7 +1046,8 @@ after a frame hitch, stays well inside the allowance.
 | 0x12 | `BotSkill` | 1 | `u8 skill` (only to bots; see Bots) |
 | 0x13 | `BarrelExploded` | 1 | `u8 barrel`, `f32×3 pos` (its middle, where the blast is) |
 | 0x14 | `Objective` | 1 | `u8 kind` (0 flag taken, 1 flag dropped, 2 flag returned, 3 flag captured, 4 point captured, 5 turkey), `u8 who` (a player, or for kind 4 a team; 0xff = nobody), `u8 index` (the flag or point, 0xff for kind 5) |
-| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 spray`, `u8×2 clip`, `u8×2 spare`, `u8 reload`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`, `f32×2 aim`), then `u8 turkey` (0xff = nobody), `u8 flag_count` × (`u8 carrier` (0xff = none), `u8 home` (1 at its base), `f32×3 pos`), `u8 point_count` × (`u8 owner`, `u8 capturer` (team IDs, 0xff = none), `u8 progress` (0 to 255 of `CAPTURE_TICKS`, rounded down)) |
+| 0x15 | `GrenadeExploded` | 1 | `u16 grenade`, `f32×3 pos`, `u8 hit` (1 if the blast reached a player other than the thrower) |
+| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 spray`, `u8×2 clip`, `u8×2 spare`, `u8 reload`, `u8 grenades`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`, `f32×2 aim`), then `u8 turkey` (0xff = nobody), `u8 flag_count` × (`u8 carrier` (0xff = none), `u8 home` (1 at its base), `f32×3 pos`), `u8 point_count` × (`u8 owner`, `u8 capturer` (team IDs, 0xff = none), `u8 progress` (0 to 255 of `CAPTURE_TICKS`, rounded down)), then `u8 grenade_count` × (`u16 id`, `f32×3 pos`) |
 
 Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand,
 bit 2 sprinting, bit 3 crouched (both as the last simulated input left them),
@@ -1004,7 +1057,8 @@ input left them).
 slot's inputs left before it can fire. `spray` is the shots fired since fire
 was last let go (see Weapons). `clip` and `spare` are each slot's rounds
 in the clip and spare rounds, and `reload` the inputs left until the weapon
-in hand finishes reloading (0 when it isn't). A player's `vehicle` is the one
+in hand finishes reloading (0 when it isn't). `grenades` is how many
+grenades they carry. A player's `vehicle` is the one
 they're in and `seat` their place in it (0 drives).
 
 A snapshot lists every vehicle that isn't destroyed. A vehicle's `id` is its
@@ -1016,7 +1070,8 @@ can draw the explosion where it was.
 `Killed.cause` 0 means the killer's last hit, which a `ShotFired` reported
 with its weapon and whether it was a headshot. 1 is a roadkill, 2 a
 vehicle blowing up with the victim inside (see Vehicles), 3 a rocket
-(see Rockets) and 4 a barrel's blast (see Barrels). With nobody to blame,
+(see Rockets), 4 a barrel's blast (see Barrels) and 5 a grenade's (see
+Grenades). With nobody to blame,
 `killer` is the victim.
 
 `RocketFired` goes to everyone when a rocket is launched, and
@@ -1038,6 +1093,12 @@ Objectives), on that tick: flag taken by `who`, dropped by `who` (its
 carrier), returned by `who` or (0xff) by itself, captured by `who`; point
 `index` captured by team `who`; `who` is the new turkey, or nobody. One
 that comes from a kill comes after that `Killed`.
+
+`GrenadeExploded` goes to everyone when a grenade blows up, before any
+`Killed` its blast causes, and every grenade ends with exactly one, except
+those on their way when the map changes. Grenade IDs count up from 0 and
+wrap at 65536. A snapshot lists every grenade on its way, in the order
+they were thrown, where it is at the end of that tick.
 
 `BarrelExploded` goes to everyone when a barrel blows up, before any
 `Killed` its blast causes. `barrel` is its index among the map's barrels.
@@ -1096,11 +1157,11 @@ has simulated, or 0 if none yet.
 The client applies each input to its own player as it sends it, and keeps
 the inputs the server hasn't acked yet. On each snapshot it resets to the
 server's `pos`, `vel_y`, weapons, slot in hand, cooldowns, spray, clips,
-spare rounds and reload, drops inputs
+spare rounds, reload and grenades, drops inputs
 up to `last_input_seq`, and replays the rest. It tells presses from holds
 in the replay using the buttons of input `last_input_seq`, which is the
-input the server last simulated. Swaps, shots and reloads are predicted
-this way; pickups (ammo included) aren't, since they depend on other players, so a picked-up weapon
+input the server last simulated. Swaps, shots, reloads and the grenade
+count going down on a throw are predicted this way; pickups (ammo included) aren't, since they depend on other players, so a picked-up weapon
 shows up with the snapshot that acks the press. Health isn't predicted at
 all: it comes from snapshots, health packs included. Getting into or out of a
 vehicle isn't predicted either, and a player inside one isn't predicted at
@@ -1114,4 +1175,6 @@ snapshot. Rockets aren't predicted. Clients draw other players' rockets at
 the render tick, like remote players, and their own 2 ticks further on,
 about where their predicted player is, so they leave from where the
 player stands. A rocket's blast is drawn when the drawn rocket gets to
-where `RocketExploded` put it.
+where `RocketExploded` put it. Grenades aren't predicted either: clients
+draw every grenade, their own too, at the render tick between the two
+snapshots around it, and its blast when `GrenadeExploded` comes.

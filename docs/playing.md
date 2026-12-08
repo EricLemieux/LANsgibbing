@@ -24,6 +24,7 @@ you are. Names ending in `(bot)` are for bots.
 | Pick up, get in or out | E | X |
 | Swap weapons | Q or mouse wheel | Y |
 | Reload | R | B |
+| Throw a grenade | G | LB |
 | Scores | Tab | Back |
 | Menu | Escape | Start |
 
@@ -41,6 +42,7 @@ The Escape menu rebinds every action and holds the rest of the settings.
 | rifle | 20 | 40 | 5 times a second while held | 30 | 120 | 2 s |
 | sniper | 100 | 200 | once per click, then waits 2 s | 5 | 20 | 3 s |
 | rocket | 500 | 500 | once a second while held | 1 | 4 | 1.5 s |
+| grenade | 200 | 200 | thrown, once per press | | up to 3 | |
 
 Players are a box body with a ball head, and those are the hitboxes. The eyes
 only show which way someone faces; shots pass through them.
@@ -68,6 +70,16 @@ enough to destroy a car and everyone in it. The blast hurts everyone within
 a wall is in the way. That kills anyone within 2.8 m, so a near miss is
 enough. People inside a car are safe from the blast itself; the car takes the
 damage.
+
+Grenades don't take a slot. You spawn with one and throw it with G, whatever
+you're holding (but not while sprinting). It flies where you look, bounces off
+walls and the floor, rolls a little, and blows up 2.5 s after it leaves your
+hand. The blast hurts everyone within 5 m, you included, from 200 at its heart
+down to nothing at the edge, so it kills anyone within 2.5 m unless a wall is
+in the way. A level throw from standing lands about 6 m out and rolls on to
+about 10 m; aim higher to go further. Walk over a pad holding a grenade to
+carry 3. The pad stays put if you already have 3. The HUD shows how many you
+have under your weapons.
 
 ## Health packs
 

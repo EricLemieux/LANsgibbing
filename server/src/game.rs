@@ -212,7 +212,7 @@ impl Game {
         }
         let spawn_weapon = match self.loadout[0] {
             SpawnWeapon::Fixed(w) if !weapons.contains(&w) => {
-                weapons.first().map_or(SpawnWeapon::Nothing, |&w| SpawnWeapon::Fixed(w))
+                weapons.iter().find(|w| !w.thrown()).map_or(SpawnWeapon::Nothing, |&w| SpawnWeapon::Fixed(w))
             }
             w => w,
         };

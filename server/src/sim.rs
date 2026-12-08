@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use crate::map::{add, dot, len, player_height, ray_aabb, scale, sub, Aabb, Map, Spawn, Vec3};
 use crate::protocol::{
-    EntityState, Input, KillCause, VehicleState, Weapon, BARREL_HEALTH, BARREL_HEIGHT, BARREL_RADIUS,
+    EntityState, GrenadeState, Input, KillCause, VehicleState, Weapon, BARREL_HEALTH, BARREL_HEIGHT, BARREL_RADIUS,
     BARREL_RESPAWN_TICKS, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_CROUCH, BTN_RELOAD, BTN_ZOOM, ZOOM_SPEED,
-    BTN_FIRE, BTN_INTERACT, BTN_JUMP, BTN_SPRINT, BTN_SWAP, CROUCH_DROP, CROUCH_SPEED, DEFAULT_COLOURS, EYE_HEIGHT,
-    GRAVITY, HEAD_RADIUS, HEALTH_PACK_HALF_WIDTH, HEALTH_PACK_HEIGHT, HEALTH_RESPAWN_TICKS, JUMP_SPEED, MAX_HEALTH, SPRAY_SHOTS,
+    BTN_FIRE, BTN_INTERACT, BTN_JUMP, BTN_SPRINT, BTN_SWAP, BTN_THROW, CROUCH_DROP, CROUCH_SPEED, DEFAULT_COLOURS, EYE_HEIGHT,
+    GRAVITY, GRENADE_FUSE_TICKS, GRENADE_RADIUS, GRENADE_SPEED, HEAD_RADIUS, HEALTH_PACK_HALF_WIDTH, HEALTH_PACK_HEIGHT, HEALTH_RESPAWN_TICKS, JUMP_SPEED, MAX_HEALTH, SPRAY_SHOTS,
     MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HALF_WIDTH, PLAYER_HEIGHT,
-    RESPAWN_TICKS, ROADKILL_SPEED, ROCKET_LIFETIME_TICKS, ROCKET_SPEED, SPLASH_RADIUS, SPRINT_LEAN, SPRINT_SPEED,
+    RESPAWN_TICKS, ROADKILL_SPEED, ROCKET_LIFETIME_TICKS, ROCKET_SPEED, SPAWN_GRENADES, SPLASH_RADIUS, SPRINT_LEAN,
+    SPRINT_SPEED,
     TEAMS, TICK_RATE, VEHICLE_COLOUR, VEHICLE_REACH, VEHICLE_RESPAWN_TICKS, WEAPON_RESPAWN_TICKS,
 };
 use crate::rng::Rng;
@@ -39,6 +40,16 @@ const EXIT_GAP: f32 = 0.3;
 /// A rocket blows up this far short of what it hit, so its blast is clear
 /// of the surface.
 const BLAST_STANDOFF: f32 = 0.05;
+/// A grenade that meets the map keeps GRENADE_BOUNCE of its speed into the
+/// surface, coming back out, and GRENADE_FRICTION of its speed along it.
+/// One that meets it slower than GRENADE_REST_SPEED (m/s) stops going into
+/// it and rolls on, keeping GRENADE_ROLL of its speed along it each time.
+/// It ends up GRENADE_STANDOFF off the surface.
+const GRENADE_BOUNCE: f32 = 0.4;
+const GRENADE_FRICTION: f32 = 0.5;
+const GRENADE_REST_SPEED: f32 = 1.0;
+const GRENADE_ROLL: f32 = 0.8;
+const GRENADE_STANDOFF: f32 = 0.01;
 
 /// Which weapons a game uses. Random weapon spawners pick from `available`,
 /// and spawners for any other weapon stay empty.
@@ -89,8 +100,10 @@ pub struct Player {
     pub spare: [u8; 2],
     /// Inputs until the weapon in hand finishes reloading, or 0.
     reload: u8,
+    /// Grenades carried, up to the grenade's `spare`.
+    pub grenades: u8,
     /// Buttons held on the last simulated input, to tell presses from holds.
-    prev_buttons: u8,
+    prev_buttons: u16,
     /// As the last simulated input left them (see `stance`).
     pub sprinting: bool,
     pub crouched: bool,
@@ -126,6 +139,7 @@ impl Player {
             clip: [0; 2],
             spare: [0; 2],
             reload: 0,
+            grenades: 0,
             prev_buttons: 0,
             sprinting: false,
             crouched: false,
@@ -195,6 +209,9 @@ pub enum GameEvent {
     RocketExploded { rocket: u16, pos: Vec3, hit: bool },
     /// Map barrel `barrel` blew up, its blast at `pos`, the barrel's middle.
     BarrelExploded { barrel: u8, pos: Vec3 },
+    /// A grenade blew up at `pos`. `hit` is true if its blast reached a
+    /// player other than whoever threw it.
+    GrenadeExploded { grenade: u16, pos: Vec3, hit: bool },
 }
 
 /// What a player's input did besides moving them.
@@ -207,6 +224,8 @@ struct Action {
     stray: [f32; 2],
     /// Interact was pressed.
     interact: bool,
+    /// A grenade was thrown.
+    thrown: bool,
 }
 
 /// One vehicle spawner's vehicle, and what every kind of vehicle has.
@@ -296,6 +315,17 @@ struct Rocket {
     vehicle: Option<usize>,
 }
 
+/// A grenade on its way: where it is and how fast it's going. It blows up on
+/// `fuse_tick`.
+struct Grenade {
+    id: u16,
+    /// Who threw it, or None once they've left.
+    owner: Option<u8>,
+    pos: Vec3,
+    vel: Vec3,
+    fuse_tick: u32,
+}
+
 /// One weapon spawner's state.
 #[derive(Debug, Clone, Copy)]
 struct Pickup {
@@ -373,6 +403,8 @@ pub struct World {
     vehicles: Vec<VehicleSlot>,
     rockets: Vec<Rocket>,
     next_rocket: u16,
+    grenades: Vec<Grenade>,
+    next_grenade: u16,
     /// For random weapon spawners and spawn weapons.
     rng: Rng,
 }
@@ -397,6 +429,8 @@ impl World {
             vehicles: Vec::new(),
             rockets: Vec::new(),
             next_rocket: 0,
+            grenades: Vec::new(),
+            next_grenade: 0,
             rng: Rng::from_time(),
         };
         (0..w.pickups.len()).for_each(|i| w.fill(i));
@@ -423,13 +457,14 @@ impl World {
     /// start empty and everyone is left dead, so `respawn_all` places players
     /// without regard to where they stood on the old map, and `reset_pickups`
     /// fills them. Lag compensation forgets poses on the old map, and rockets
-    /// in flight there are gone.
+    /// and grenades in flight there are gone.
     pub fn change_map(&mut self, map: Arc<Map>, rules: WeaponRules) {
         self.pickups = vec![Pickup { weapon: None, refill_tick: None }; map.weapons.len()];
         self.health_packs = vec![None; map.health_packs.len()];
         self.barrels = vec![Barrel::FRESH; map.barrels.len()];
         self.vehicles = new_vehicles(&map);
         self.rockets.clear();
+        self.grenades.clear();
         self.map = map;
         self.rules = rules;
         self.history.clear();
@@ -538,6 +573,7 @@ impl World {
     pub fn add_player_on(&mut self, id: u8, name: String, team: Option<u8>) {
         let weapons = self.spawn_weapons();
         let mut p = Player::new(name, self.map.spawns[0], weapons);
+        p.grenades = self.spawn_grenades();
         p.colour = DEFAULT_COLOURS[id as usize];
         p.team = team;
         self.players[id as usize] = Some(p);
@@ -570,6 +606,9 @@ impl World {
         for r in self.rockets.iter_mut().filter(|r| r.owner == Some(id)) {
             r.owner = None;
         }
+        for g in self.grenades.iter_mut().filter(|g| g.owner == Some(id)) {
+            g.owner = None;
+        }
         for b in self.barrels.iter_mut().filter(|b| b.lit_by == Some(id)) {
             b.lit_by = None;
         }
@@ -595,7 +634,8 @@ impl World {
     }
 
     /// One tick: respawns and spawner refills, then every player's input,
-    /// then vehicles and their guns, then every shot, then rockets, then
+    /// then vehicles and their guns, then every shot, then rockets and
+    /// grenades, then
     /// barrels and vehicles blowing up, then health packs and interactions. Each shot is
     /// traced against other players and vehicles as they were at the
     /// shooter's view time (see `pose_at`), and against the map as it is.
@@ -639,6 +679,7 @@ impl World {
 
         let mut shots = Vec::new();
         let mut launches = Vec::new();
+        let mut throws = Vec::new();
         let mut interacting = Vec::new();
         for (id, slot) in self.players.iter_mut().enumerate() {
             let Some(p) = slot else { continue };
@@ -666,6 +707,9 @@ impl World {
                     shots.push(Shot { shooter, weapon, origin, dir, view: input.view_time(), vehicle: None });
                 }
                 None => {}
+            }
+            if action.thrown {
+                throws.push((shooter, origin, scale(aim_dir(p.yaw, p.pitch), GRENADE_SPEED)));
             }
             if action.interact {
                 interacting.push(id as u8);
@@ -701,6 +745,13 @@ impl World {
         self.step_rockets();
         for launch in launches {
             self.launch_rocket(launch);
+        }
+        // Grenades thrown this tick likewise sit in the thrower's hand.
+        self.step_grenades();
+        for (owner, pos, vel) in throws {
+            let id = self.next_grenade;
+            self.next_grenade = id.wrapping_add(1);
+            self.grenades.push(Grenade { id, owner: Some(owner), pos, vel, fuse_tick: self.tick + GRENADE_FUSE_TICKS });
         }
         self.blow_up_barrels();
         self.blow_up_wrecks();
@@ -884,21 +935,44 @@ impl World {
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
+    /// Blows up every grenade whose fuse is up, then moves the rest one tick
+    /// along (see `fly_grenade`).
+    fn step_grenades(&mut self) {
+        let mut i = 0;
+        while i < self.grenades.len() {
+            if self.tick >= self.grenades[i].fuse_tick {
+                let g = self.grenades.remove(i);
+                let blast = self.blast(g.pos, None, Weapon::Grenade.stats().damage as f32, GRENADE_RADIUS);
+                let hit = blast.players.iter().any(|&(id, _)| Some(id) != g.owner);
+                self.events.push(GameEvent::GrenadeExploded { grenade: g.id, pos: g.pos, hit });
+                self.apply_blast(blast, g.owner, KillCause::Grenade);
+                continue;
+            }
+            let g = &mut self.grenades[i];
+            (g.pos, g.vel) = fly_grenade(&self.map, g.pos, g.vel);
+            i += 1;
+        }
+    }
+
+    /// Every grenade on its way, for snapshots.
+    pub fn grenades(&self) -> Vec<GrenadeState> {
+        self.grenades.iter().map(|g| GrenadeState { id: g.id, pos: g.pos }).collect()
+    }
+
     /// Blows up a rocket at `at` (see `blast`), credited to whoever fired it.
     fn explode(&mut self, r: Rocket, at: Vec3, direct: Option<Target>) {
-        let blast = self.blast(at, direct);
+        let blast = self.blast(at, direct, Weapon::Rocket.stats().damage as f32, SPLASH_RADIUS);
         let hit = blast.players.iter().any(|&(id, _)| Some(id) != r.owner);
         self.events.push(GameEvent::RocketExploded { rocket: r.id, pos: at, hit });
         self.apply_blast(blast, r.owner, KillCause::Rocket);
     }
 
-    /// What a blast at `at` does. `direct`, what a rocket hit, takes the
-    /// rocket's full damage. Every other player on foot, vehicle and
-    /// standing barrel within SPLASH_RADIUS takes less the further away its
-    /// nearest point is, unless the map shields all of it from the blast.
-    fn blast(&self, at: Vec3, direct: Option<Target>) -> Blast {
-        let full = Weapon::Rocket.stats().damage as f32;
-        let falloff = |d: f32| (full * (1.0 - d / SPLASH_RADIUS)).round().max(0.0);
+    /// What a blast at `at` does. `direct`, what a rocket hit, takes `full`
+    /// damage. Every other player on foot, vehicle and standing barrel
+    /// within `radius` takes less the further away its nearest point is,
+    /// unless the map shields all of it from the blast.
+    fn blast(&self, at: Vec3, direct: Option<Target>, full: f32, radius: f32) -> Blast {
+        let falloff = |d: f32| (full * (1.0 - d / radius)).round().max(0.0);
         let mut blast = Blast::default();
         for (id, p) in self.players().filter(|(_, p)| p.alive && p.vehicle.is_none()) {
             let amount = if matches!(direct, Some(Target::Player(v, _)) if v == id) {
@@ -983,7 +1057,7 @@ impl World {
         for b in lit {
             self.barrels[b].respawn_tick = Some(self.tick + BARREL_RESPAWN_TICKS);
             let at = barrel_centre(self.map.barrels[b]);
-            let blast = self.blast(at, None);
+            let blast = self.blast(at, None, Weapon::Rocket.stats().damage as f32, SPLASH_RADIUS);
             self.events.push(GameEvent::BarrelExploded { barrel: b as u8, pos: at });
             self.events.push(GameEvent::Pickups);
             self.apply_blast(blast, self.barrels[b].lit_by, KillCause::Barrel);
@@ -1157,6 +1231,7 @@ impl World {
                 clip: p.clip,
                 spare: p.spare,
                 reload: p.reload,
+                grenades: p.grenades,
                 vehicle: p.vehicle.map(|v| v as u8),
                 seat: p.vehicle.map_or(0, |v| self.vehicles[v].occupants.iter().position(|&o| o == id).unwrap() as u8),
             })
@@ -1221,7 +1296,9 @@ impl World {
         self.leave_seat(id);
         let spawn = self.pick_spawn(id);
         let weapons = self.spawn_weapons();
+        let grenades = self.spawn_grenades();
         let p = self.players[id as usize].as_mut().unwrap();
+        p.grenades = grenades;
         p.pos = spawn.pos;
         p.yaw = spawn.yaw;
         p.vel_y = 0.0;
@@ -1242,21 +1319,19 @@ impl World {
     }
 
     /// What a player spawning now starts with, primary and secondary. A
-    /// random primary avoids the secondary when there's another weapon, and
-    /// a secondary that matches the primary is left out.
+    /// random primary avoids the secondary when there's another gun, and a
+    /// secondary that matches the primary is left out. Random ones are never
+    /// grenades, which go in no slot.
     fn spawn_weapons(&mut self) -> [Option<Weapon>; 2] {
+        let guns: Vec<_> = self.rules.available.iter().copied().filter(|w| !w.thrown()).collect();
         let secondary = match self.rules.secondary {
-            SpawnWeapon::Random => self.random_weapon(),
+            SpawnWeapon::Random => self.pick(&guns),
             other => self.fixed(other),
         };
         let primary = match self.rules.spawn_weapon {
             SpawnWeapon::Random => {
-                let others: Vec<_> = self.rules.available.iter().copied().filter(|&w| Some(w) != secondary).collect();
-                if others.is_empty() {
-                    self.random_weapon()
-                } else {
-                    Some(others[(self.rng.next_u64() % others.len() as u64) as usize])
-                }
+                let others: Vec<_> = guns.iter().copied().filter(|&w| Some(w) != secondary).collect();
+                if others.is_empty() { self.pick(&guns) } else { self.pick(&others) }
             }
             other => self.fixed(other),
         };
@@ -1271,13 +1346,23 @@ impl World {
         }
     }
 
+    /// SPAWN_GRENADES if the game uses grenades, else none.
+    fn spawn_grenades(&self) -> u8 {
+        if self.rules.available.contains(&Weapon::Grenade) { SPAWN_GRENADES } else { 0 }
+    }
+
     /// One of the game's weapons at random, or None if it has none.
     fn random_weapon(&mut self) -> Option<Weapon> {
-        if self.rules.available.is_empty() {
+        let available = self.rules.available.clone();
+        self.pick(&available)
+    }
+
+    /// One of `weapons` at random, or None if it's empty.
+    fn pick(&mut self, weapons: &[Weapon]) -> Option<Weapon> {
+        if weapons.is_empty() {
             return None;
         }
-        let n = self.rng.next_u64() % self.rules.available.len() as u64;
-        Some(self.rules.available[n as usize])
+        Some(weapons[(self.rng.next_u64() % weapons.len() as u64) as usize])
     }
 
     /// Every hurt player on foot takes a health pack they touch, if there's
@@ -1314,11 +1399,11 @@ impl World {
     }
 
     /// The nearest weapon within PICKUP_RADIUS of a player that they aren't
-    /// already holding: its distance and spawner.
+    /// already holding, and not a grenade: its distance and spawner.
     fn weapon_in_reach(&self, p: &Player) -> Option<(f32, usize)> {
         let mut nearest: Option<(f32, usize)> = None;
         for (i, pickup) in self.pickups.iter().enumerate() {
-            let Some(w) = pickup.weapon else { continue };
+            let Some(w) = pickup.weapon.filter(|w| !w.thrown()) else { continue };
             let d = len(sub(self.map.weapons[i].pos, p.pos));
             if d <= PICKUP_RADIUS && !p.weapons.contains(&Some(w)) && nearest.is_none_or(|(best, _)| d < best) {
                 nearest = Some((d, i));
@@ -1438,7 +1523,8 @@ impl World {
 
     /// Every player on foot within PICKUP_RADIUS of a weapon they're already
     /// holding, short of spare rounds for it, takes it as ammo: their spare
-    /// rounds for it are full again and the spawner empties.
+    /// rounds for it are full again and the spawner empties. Grenades work
+    /// the same way for anyone short of them, held or not.
     fn take_ammo(&mut self) {
         for p in self.players.iter_mut().flatten() {
             if !p.alive || p.vehicle.is_some() {
@@ -1446,11 +1532,22 @@ impl World {
             }
             for (i, pickup) in self.pickups.iter_mut().enumerate() {
                 let Some(w) = pickup.weapon else { continue };
-                let Some(slot) = p.weapons.iter().position(|&h| h == Some(w)) else { continue };
-                if p.spare[slot] >= w.stats().spare || len(sub(self.map.weapons[i].pos, p.pos)) > PICKUP_RADIUS {
+                if len(sub(self.map.weapons[i].pos, p.pos)) > PICKUP_RADIUS {
                     continue;
                 }
-                p.spare[slot] = w.stats().spare;
+                let full = w.stats().spare;
+                if w.thrown() {
+                    if p.grenades >= full {
+                        continue;
+                    }
+                    p.grenades = full;
+                } else {
+                    let Some(slot) = p.weapons.iter().position(|&h| h == Some(w)) else { continue };
+                    if p.spare[slot] >= full {
+                        continue;
+                    }
+                    p.spare[slot] = full;
+                }
                 *pickup = Pickup { weapon: None, refill_tick: Some(self.tick + WEAPON_RESPAWN_TICKS) };
                 self.events.push(GameEvent::Pickups);
             }
@@ -1574,7 +1671,58 @@ fn step_player(p: &mut Player, input: &Input, map: &Map, frozen: bool) -> Action
             }
         }
     }
-    Action { fired, spray, stray, interact: pressed & BTN_INTERACT != 0 }
+    // Grenades have their own button, whatever is in hand.
+    let thrown = pressed & BTN_THROW != 0 && p.grenades > 0 && !p.sprinting;
+    if thrown {
+        p.grenades -= 1;
+    }
+    Action { fired, spray, stray, interact: pressed & BTN_INTERACT != 0, thrown }
+}
+
+/// One tick of a grenade's flight: gravity, then a move that bounces off map
+/// boxes, the floor and the edge of the bounds (see GRENADE_BOUNCE). It
+/// passes through players, vehicles and barrels. Returns where it ends up
+/// and how fast it's going.
+fn fly_grenade(map: &Map, mut pos: Vec3, mut vel: Vec3) -> (Vec3, Vec3) {
+    vel[1] -= GRAVITY * DT;
+    let mut left = DT;
+    // A few bounces a tick is plenty, even into a corner.
+    for _ in 0..4 {
+        let step = scale(vel, left);
+        let d = len(step);
+        if d < 1e-6 {
+            break;
+        }
+        let dir = scale(step, 1.0 / d);
+        let (mut t, mut normal) = map.raycast_normal(pos, dir, d);
+        let [x0, z0, x1, z1] = map.bounds;
+        for (axis, lo, hi) in [(0, x0, x1), (2, z0, z1)] {
+            if dir[axis] == 0.0 {
+                continue;
+            }
+            let edge = if dir[axis] > 0.0 { hi } else { lo };
+            let te = ((edge - pos[axis]) / dir[axis]).max(0.0);
+            if te < t {
+                let mut n = [0.0; 3];
+                n[axis] = -dir[axis].signum();
+                (t, normal) = (te, Some(n));
+            }
+        }
+        pos = add(pos, scale(dir, t));
+        let Some(n) = normal else { break };
+        pos = add(pos, scale(n, GRENADE_STANDOFF));
+        let into = dot(vel, n);
+        if into < 0.0 {
+            let along = sub(vel, scale(n, into));
+            vel = if -into > GRENADE_REST_SPEED {
+                add(scale(along, GRENADE_FRICTION), scale(n, -into * GRENADE_BOUNCE))
+            } else {
+                scale(along, GRENADE_ROLL)
+            };
+        }
+        left *= 1.0 - t / d;
+    }
+    (pos, vel)
 }
 
 /// How far a shot fired from the hip on input `seq` strays from the aim, as
@@ -1595,7 +1743,7 @@ pub fn hip_spread(seq: u32, spread: f32) -> [f32; 2] {
 /// Whether an input with `buttons` held, moving `move_y` forward, has a
 /// player on foot sprinting, given whether it left them crouched. Only
 /// running forward standing up, not zoomed, is sprinting.
-pub fn sprinting(buttons: u8, move_y: f32, crouched: bool) -> bool {
+pub fn sprinting(buttons: u16, move_y: f32, crouched: bool) -> bool {
     buttons & BTN_SPRINT != 0 && buttons & BTN_ZOOM == 0 && !crouched && move_y > 0.0
 }
 
@@ -1617,7 +1765,7 @@ pub struct OnFoot {
 /// takes a player on foot. Of `buttons`, only jump, sprint and crouch
 /// matter. `yaw` must already be in 0..TAU, as `step_player` leaves it.
 /// Bots use this to tell where an input will take them.
-pub fn move_on_foot(map: &Map, s: OnFoot, yaw: f32, move_x: f32, move_y: f32, buttons: u8) -> OnFoot {
+pub fn move_on_foot(map: &Map, s: OnFoot, yaw: f32, move_x: f32, move_y: f32, buttons: u16) -> OnFoot {
     // Standing on something, or just bumped a ceiling, after the last input.
     let resting = s.vel_y == 0.0;
     let (mut pos, crouched) = crouch(map, s.pos, s.crouched, buttons & BTN_CROUCH != 0, resting);
@@ -1866,7 +2014,7 @@ mod tests {
     use crate::protocol::{VehicleKind, PLAYER_HALF_WIDTH};
 
     /// Fire aimed down the sights, so shots go exactly where they aim.
-    const FIRE_ADS: u8 = BTN_FIRE | BTN_ZOOM;
+    const FIRE_ADS: u16 = BTN_FIRE | BTN_ZOOM;
 
     /// No boxes, spawns on a 12 m cross facing the centre.
     const OPEN_MAP: &str = "\
@@ -1919,7 +2067,7 @@ spawn 0 0 -12 3.1416
     }
 
     /// Player 0 holds `buttons` for one input.
-    fn press(w: &mut World, seq: u32, buttons: u8) {
+    fn press(w: &mut World, seq: u32, buttons: u16) {
         w.push_input(0, Input { seq, buttons, ..Default::default() });
         w.step();
     }
@@ -2373,7 +2521,7 @@ spawn 0 0 -12 3.1416
     /// Metres player 0 covers in one second holding `buttons` and moving
     /// `(move_x, move_y)` facing -Z, and whether they were sprinting and
     /// crouched after it.
-    fn second_of(move_x: f32, move_y: f32, buttons: u8) -> (f32, bool, bool) {
+    fn second_of(move_x: f32, move_y: f32, buttons: u16) -> (f32, bool, bool) {
         let mut w = open_world();
         w.add_player(0, "a".into());
         let start = pos(&w);
@@ -2423,7 +2571,7 @@ spawn 0 0 0 0
 
     /// Player 0 at `z` walks `ticks` inputs facing `yaw`, holding `buttons`
     /// on each from `buttons(tick)`. Returns where they ended up.
-    fn walk_with(w: &mut World, seq: &mut u32, ticks: u32, yaw: f32, buttons: impl Fn(u32) -> u8) -> Vec3 {
+    fn walk_with(w: &mut World, seq: &mut u32, ticks: u32, yaw: f32, buttons: impl Fn(u32) -> u16) -> Vec3 {
         for t in 0..ticks {
             *seq += 1;
             w.push_input(0, Input { seq: *seq, move_y: 1.0, yaw, buttons: buttons(t), ..Default::default() });
@@ -2476,7 +2624,7 @@ spawn 0 0 0 0
 
     #[test]
     fn crouched_players_fit_under_low_roofs_and_stand_up_past_them() {
-        let roof = |buttons: u8| {
+        let roof = |buttons: u16| {
             let mut w = map_world(LEDGE_MAP);
             w.add_player(0, "a".into());
             let mut seq = 0;
@@ -2674,7 +2822,7 @@ box -5 0 -8 5 3 -7
 spawn 0 0 0 0
 ";
 
-    fn walk(w: &mut World, seq: &mut u32, ticks: u32, buttons: u8) {
+    fn walk(w: &mut World, seq: &mut u32, ticks: u32, buttons: u16) {
         for _ in 0..ticks {
             *seq += 1;
             w.push_input(0, Input { seq: *seq, move_y: 1.0, buttons, ..Default::default() });
@@ -3210,7 +3358,7 @@ weapon 0 0 9 rifle
     }
 
     /// One input for player `id`, then a tick.
-    fn act(w: &mut World, id: u8, seq: u32, move_y: f32, buttons: u8) {
+    fn act(w: &mut World, id: u8, seq: u32, move_y: f32, buttons: u16) {
         w.push_input(id, Input { seq, move_y, buttons, ..Default::default() });
         w.step();
     }
@@ -3543,7 +3691,7 @@ vehicle 30 0 0 0 plane
     }
 
     /// One input for player `id` looking along `yaw` and `pitch`, then a tick.
-    fn aim(w: &mut World, id: u8, seq: u32, move_y: f32, yaw: f32, pitch: f32, buttons: u8) {
+    fn aim(w: &mut World, id: u8, seq: u32, move_y: f32, yaw: f32, pitch: f32, buttons: u16) {
         w.push_input(id, Input { seq, move_y, yaw, pitch, buttons, ..Default::default() });
         w.step();
     }
@@ -3917,7 +4065,7 @@ vehicle 30 0 0 0 plane
     }
 
     /// Player 0's input aimed at the middle of the barrel on `barrel_range`.
-    fn at_barrel(seq: u32, buttons: u8) -> Input {
+    fn at_barrel(seq: u32, buttons: u16) -> Input {
         Input { seq, pitch: ((0.5 - EYE_HEIGHT) / 5.0f32).atan(), buttons, ..Default::default() }
     }
 
@@ -4027,5 +4175,114 @@ vehicle 30 0 0 0 plane
         assert_eq!(hit([0.0, 0.5, -6.0], [0.0, 0.0, -1.0]), None);
         assert_eq!(barrel_distance(base, [1.0, 0.5, -5.0]), 0.7);
         assert!((barrel_distance(base, [0.0, 4.0, -1.0]) - 3.7f32.hypot(3.0)).abs() < 1e-6);
+    }
+
+    /// Player 0 presses throw for one input, looking `pitch` up.
+    fn throw(w: &mut World, seq: u32, pitch: f32) {
+        w.push_input(0, Input { seq, pitch, buttons: BTN_THROW, ..Default::default() });
+        w.step();
+    }
+
+    #[test]
+    fn players_spawn_with_a_grenade_when_the_game_uses_them() {
+        let w = duel(5.0);
+        assert_eq!(w.player(0).unwrap().grenades, SPAWN_GRENADES);
+        assert_eq!(w.snapshot()[0].grenades, SPAWN_GRENADES);
+        let rules = WeaponRules { available: vec![Weapon::Pistol], ..WeaponRules::default() };
+        let mut w = World::new(Arc::new(Map::parse(OPEN_MAP).unwrap()), rules);
+        w.add_player(0, "a".into());
+        assert_eq!(w.player(0).unwrap().grenades, 0);
+    }
+
+    #[test]
+    fn throwing_takes_a_grenade_and_a_press() {
+        let mut w = duel(10.0);
+        w.players[0].as_mut().unwrap().grenades = 2;
+        throw(&mut w, 1, 0.0);
+        assert_eq!(w.grenades().len(), 1);
+        assert_eq!(w.grenades()[0].pos, [0.0, EYE_HEIGHT, 0.0], "in hand until the next tick");
+        // Held isn't pressed.
+        throw(&mut w, 2, 0.0);
+        assert_eq!((w.player(0).unwrap().grenades, w.grenades().len()), (1, 1));
+        press(&mut w, 3, 0);
+        throw(&mut w, 4, 0.0);
+        assert_eq!((w.player(0).unwrap().grenades, w.grenades().len()), (0, 2));
+        // None left, and sprinting holds throws as it holds fire.
+        press(&mut w, 5, 0);
+        throw(&mut w, 6, 0.0);
+        assert_eq!(w.grenades().len(), 2);
+        w.players[0].as_mut().unwrap().grenades = 1;
+        w.push_input(0, Input { seq: 7, move_y: 1.0, buttons: BTN_SPRINT, ..Default::default() });
+        w.step();
+        w.push_input(0, Input { seq: 8, move_y: 1.0, buttons: BTN_SPRINT | BTN_THROW, ..Default::default() });
+        w.step();
+        assert_eq!((w.player(0).unwrap().grenades, w.grenades().len()), (1, 2));
+    }
+
+    #[test]
+    fn grenades_blow_up_after_the_fuse_and_hurt_everyone_near() {
+        // Dropped at our feet, with them 2 m away.
+        let mut w = duel(2.0);
+        throw(&mut w, 1, -MAX_PITCH);
+        let thrown = w.tick;
+        let mut events = Vec::new();
+        while w.tick < thrown + GRENADE_FUSE_TICKS {
+            assert!(w.grenades().len() == 1 && w.grenades()[0].pos[1] >= 0.0, "{:?}", w.grenades());
+            w.step();
+            events.extend(w.drain_events());
+        }
+        assert!(w.grenades().is_empty());
+        let [GameEvent::GrenadeExploded { grenade: 0, pos, hit: true }, ..] = events[..] else { panic!("{events:?}") };
+        assert!(len(sub(pos, [0.0, 0.0, 0.0])) < 1.0, "{pos:?}");
+        assert!(events.contains(&GameEvent::Killed { killer: 0, victim: 1, cause: KillCause::Grenade }), "{events:?}");
+        assert!(events.contains(&GameEvent::Killed { killer: 0, victim: 0, cause: KillCause::Grenade }), "{events:?}");
+    }
+
+    #[test]
+    fn grenades_bounce_off_walls_and_come_to_rest() {
+        let map = Map::parse(&format!("{OPEN_MAP}box 5 0 -5 6 4 5\n")).unwrap();
+        let (mut pos, mut vel) = ([3.0, 1.0, 0.0], [10.0, 0.0, 0.0]);
+        let mut bounced = false;
+        for _ in 0..ticks(5.0) {
+            (pos, vel) = fly_grenade(&map, pos, vel);
+            assert!(pos[0] < 5.0 && pos[1] >= 0.0, "{pos:?}");
+            bounced |= vel[0] < 0.0;
+        }
+        assert!(bounced);
+        assert!(pos[1] < 0.02 && len(vel) < 0.5, "{pos:?} {vel:?}");
+        // The bounds are walls too.
+        let (mut pos, mut vel) = ([18.0, 1.0, 0.0], [10.0, 3.0, 0.0]);
+        for _ in 0..ticks(2.0) {
+            (pos, vel) = fly_grenade(&map, pos, vel);
+            assert!(pos[0] < 20.0, "{pos:?}");
+        }
+        assert!(vel[0] <= 0.0, "{vel:?}");
+    }
+
+    #[test]
+    fn grenade_spawners_top_up_grenades_and_cant_be_picked_up() {
+        let src = "lansgibbing-map 1\nname g\nbounds -20 -20 20 20\nspawn 0 0 0 0\nweapon 0.5 0 0 grenade\n";
+        let mut w = World::new(Arc::new(Map::parse(src).unwrap()), WeaponRules::default());
+        w.add_player(0, "a".into());
+        w.players[0].as_mut().unwrap().grenades = Weapon::Grenade.stats().spare;
+        // With all we can carry, interact leaves it be.
+        press(&mut w, 1, BTN_INTERACT);
+        assert_eq!(w.pickups(), vec![Some(Weapon::Grenade)]);
+        assert_eq!(held(&w).0, [Some(Weapon::Pistol), None]);
+        w.players[0].as_mut().unwrap().grenades = 0;
+        press(&mut w, 2, 0);
+        assert_eq!(w.player(0).unwrap().grenades, Weapon::Grenade.stats().spare);
+        assert_eq!(w.pickups(), vec![None]);
+    }
+
+    #[test]
+    fn random_spawn_weapons_are_never_grenades() {
+        use Weapon::*;
+        let rules = WeaponRules { available: vec![Grenade, Rifle], spawn_weapon: SpawnWeapon::Random, secondary: SpawnWeapon::Random };
+        let mut w = armory(rules);
+        for _ in 0..20 {
+            w.respawn(0);
+            assert_eq!(held(&w).0, [Some(Rifle), None]);
+        }
     }
 }

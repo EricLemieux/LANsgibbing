@@ -61,8 +61,8 @@ impl Offline {
         let events = msgs.len();
         msgs.push(pickups_msg(&game.world));
         let (entities, vehicles) = (game.world.snapshot(), game.world.vehicle_states());
-        let objectives = game.objectives();
-        msgs.push(ServerMsg::Snapshot { tick: game.world.tick, last_input_seq: 0, entities, vehicles, objectives });
+        let (objectives, grenades) = (game.objectives(), game.world.grenades());
+        msgs.push(ServerMsg::Snapshot { tick: game.world.tick, last_input_seq: 0, entities, vehicles, objectives, grenades });
         self.seq += 1;
         for (i, b) in self.brains.iter_mut().enumerate() {
             msgs.iter().for_each(|m| b.handle(m));

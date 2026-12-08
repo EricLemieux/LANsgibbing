@@ -736,9 +736,17 @@ impl Map {
     /// Distance along a unit ray to the first box or the floor, capped at
     /// `max_t`.
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_t: f32) -> f32 {
+        self.raycast_normal(origin, dir, max_t).0
+    }
+
+    /// `raycast`, plus the outward normal of the face the ray hit, or None if
+    /// it reached `max_t`.
+    pub fn raycast_normal(&self, origin: Vec3, dir: Vec3, max_t: f32) -> (f32, Option<Vec3>) {
         let mut best = max_t;
-        if dir[1] < 0.0 {
-            best = best.min(-origin[1] / dir[1]);
+        let mut normal = None;
+        if dir[1] < 0.0 && -origin[1] / dir[1] < best {
+            best = -origin[1] / dir[1];
+            normal = Some([0.0, 1.0, 0.0]);
         }
         // A box spans several cells, so it can turn up more than once.
         let mut seen = Near::empty();
@@ -753,19 +761,19 @@ impl Map {
                     continue;
                 }
                 let hit = if i < n {
-                    ray_aabb(origin, dir, &self.boxes[i])
+                    ray_aabb_normal(origin, dir, &self.boxes[i])
                 } else if i < m {
-                    self.obbs[i - n].ray(origin, dir)
+                    self.obbs[i - n].ray_normal(origin, dir)
                 } else {
-                    self.hulls[i - m].ray(origin, dir)
+                    self.hulls[i - m].ray_normal(origin, dir)
                 };
-                if let Some(t) = hit {
-                    best = best.min(t);
+                if let Some((t, n)) = hit.filter(|&(t, _)| t < best) {
+                    (best, normal) = (t, Some(n));
                 }
             }
             true
         });
-        best.max(0.0)
+        (best.max(0.0), normal)
     }
 
     /// The boxes a player could touch on the way from `a` to `b`.
@@ -1028,9 +1036,16 @@ impl Obb {
 
     /// Distance along a unit ray to the box, in the box's own frame.
     pub(crate) fn ray(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        self.ray_normal(origin, dir).map(|(t, _)| t)
+    }
+
+    /// `ray`, plus the outward normal of the face it enters.
+    pub(crate) fn ray_normal(&self, origin: Vec3, dir: Vec3) -> Option<(f32, Vec3)> {
         let local = |v: Vec3| [dot(v, self.axes[0]), dot(v, self.axes[1]), dot(v, self.axes[2])];
         let h = self.half;
-        ray_aabb(local(sub(origin, self.centre)), local(dir), &Aabb { min: [-h[0], -h[1], -h[2]], max: h })
+        let (t, n) = ray_aabb_normal(local(sub(origin, self.centre)), local(dir), &Aabb { min: [-h[0], -h[1], -h[2]], max: h })?;
+        let world = (0..3).fold([0.0; 3], |acc, i| add(acc, scale(self.axes[i], n[i])));
+        Some((t, world))
     }
 }
 
@@ -1160,7 +1175,13 @@ impl Hull {
     /// Distance along a unit ray to the hull: where it has entered every
     /// face's plane. None if it misses or starts inside.
     pub(crate) fn ray(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        self.ray_normal(origin, dir).map(|(t, _)| t)
+    }
+
+    /// `ray`, plus the outward normal of the face it enters.
+    pub(crate) fn ray_normal(&self, origin: Vec3, dir: Vec3) -> Option<(f32, Vec3)> {
         let (mut t0, mut t1) = (f32::NEG_INFINITY, f32::INFINITY);
+        let mut entered = [0.0; 3];
         for &(n, d) in &self.planes {
             // How far outside the plane the ray starts.
             let x = dot(n, origin) - d;
@@ -1173,12 +1194,14 @@ impl Hull {
             }
             let t = -x / v;
             if v < 0.0 {
-                t0 = t0.max(t);
+                if t > t0 {
+                    (t0, entered) = (t, n);
+                }
             } else {
                 t1 = t1.min(t);
             }
         }
-        (t0 <= t1 && t0 >= 0.0).then_some(t0)
+        (t0 <= t1 && t0 >= 0.0).then_some((t0, entered))
     }
 }
 
@@ -1319,8 +1342,14 @@ fn inside_except(r: &Aabb, p: Vec3, skip: usize) -> bool {
 /// Slab test. Returns the entry distance, or None if the ray misses or
 /// starts inside the box.
 pub(crate) fn ray_aabb(origin: Vec3, dir: Vec3, b: &Aabb) -> Option<f32> {
+    ray_aabb_normal(origin, dir, b).map(|(t, _)| t)
+}
+
+/// `ray_aabb`, plus the outward normal of the face the ray enters.
+fn ray_aabb_normal(origin: Vec3, dir: Vec3, b: &Aabb) -> Option<(f32, Vec3)> {
     let mut t0 = f32::NEG_INFINITY;
     let mut t1 = f32::INFINITY;
+    let mut normal = [0.0; 3];
     for i in 0..3 {
         if dir[i].abs() < 1e-8 {
             if origin[i] < b.min[i] || origin[i] > b.max[i] {
@@ -1333,10 +1362,14 @@ pub(crate) fn ray_aabb(origin: Vec3, dir: Vec3, b: &Aabb) -> Option<f32> {
         if a > c {
             std::mem::swap(&mut a, &mut c);
         }
-        t0 = t0.max(a);
+        if a > t0 {
+            t0 = a;
+            normal = [0.0; 3];
+            normal[i] = -dir[i].signum();
+        }
         t1 = t1.min(c);
     }
-    (t0 <= t1 && t0 >= 0.0).then_some(t0)
+    (t0 <= t1 && t0 >= 0.0).then_some((t0, normal))
 }
 
 /// 1-32 of [A-Za-z0-9_-], for a map's `name`. The admin holds map file names

@@ -25,6 +25,8 @@ class State:
 	var clip: Array[int] = [0, 0]
 	var spare: Array[int] = [0, 0]
 	var reload := 0
+	## Grenades carried.
+	var grenades := 0
 	## Buttons held on the previous input, to tell presses from holds.
 	var prev_buttons := 0
 	## As the last input left them (see stance()).
@@ -48,6 +50,7 @@ class State:
 		s.clip = clip.duplicate()
 		s.spare = spare.duplicate()
 		s.reload = reload
+		s.grenades = grenades
 		s.prev_buttons = prev_buttons
 		s.sprinting = sprinting
 		s.crouched = crouched
@@ -127,6 +130,17 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 		s.reload = 0
 	if buttons & P.BTN_FIRE == 0 or s.sprinting:
 		s.spray = 0
+	# Grenades have their own button, whatever is in hand. The server
+	# throws after the weapon in hand has had its go, but neither touches
+	# what the other needs, so the order makes no difference.
+	if pressed & P.BTN_THROW and s.grenades > 0 and not s.sprinting:
+		s.grenades -= 1
+	return _fire(s, buttons, pressed)
+
+
+## The weapon in hand's part of step(): reloading and firing. Returns the
+## weapon it fired, or P.WEAPON_NONE.
+static func _fire(s: State, buttons: int, pressed: int) -> int:
 	var weapon := s.weapon()
 	if weapon == P.WEAPON_NONE:
 		return P.WEAPON_NONE

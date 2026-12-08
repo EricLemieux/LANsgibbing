@@ -2,7 +2,9 @@
 //! as a client does, and sees only what's in front of it with nothing in
 //! the way. Once a tick it decides an input: where to walk, where to look,
 //! and when to shoot, reload, swap weapons or pick one up. Low on spare
-//! rounds, it walks over a spawner of that weapon for more. Hurt, it goes for a
+//! rounds, it walks over a spawner of that weapon for more, and out of
+//! grenades, over a grenade spawner. Now and then it lobs a grenade at
+//! someone in range, and canny bots run from grenades. Hurt, it goes for a
 //! health pack. Someone in a vehicle is a target like anyone else, aimed at
 //! through the vehicle's boxes, and a vehicle bearing down is something to
 //! step out of the way of. Now and then it gets into an empty vehicle and
@@ -27,8 +29,8 @@ use super::nav::{flat_dist, Nav};
 use crate::map::{add, dot, len, scale, sub, Map, Vec3};
 use crate::protocol::{
     EntityState, Input, LocalBox, Objectives, ServerMsg, VehicleKind, VehicleState, Weapon, BODY_HALF_WIDTH, BTN_CROUCH, BTN_FIRE,
-    BTN_INTERACT, BTN_JUMP, BTN_RELOAD, BTN_SPRINT, BTN_SWAP, BTN_ZOOM, CROUCH_DROP, EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL,
-    MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT, ROADKILL_SPEED, ROCKET_SPEED,
+    BTN_INTERACT, BTN_JUMP, BTN_RELOAD, BTN_SPRINT, BTN_SWAP, BTN_THROW, BTN_ZOOM, CROUCH_DROP, EYE_HEIGHT, GRAVITY,
+    GRENADE_RADIUS, GRENADE_SPEED, HEAD_RADIUS, MAX_BOT_SKILL, MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT, ROADKILL_SPEED, ROCKET_SPEED,
     SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH,
 };
 use crate::rng::Rng;
@@ -70,6 +72,15 @@ const BOARD_AGAIN_TICKS: u32 = 20 * SECOND;
 /// player is one to get out of the way of.
 const DODGE_SECS: f32 = 1.5;
 const DODGE_GAP: f32 = 1.5;
+/// Targets this far off on X and Z are in range for a grenade (m).
+const LOB_RANGE: [f32; 2] = [7.0, 20.0];
+/// A throw it hasn't got its aim round to in this long is given up.
+const LOB_TICKS: u32 = SECOND;
+/// It throws once its aim is this close to the throw's (rad).
+const LOB_AIM: f32 = 0.04;
+/// A grenade bounces and rolls on about a third as far again as it flew,
+/// so it's thrown to land this share of the way to the target.
+const LOB_SHORT: f32 = 0.7;
 
 /// What a skill level means in practice.
 #[derive(Debug, Clone, Copy)]
@@ -126,6 +137,8 @@ pub struct Skill {
     flies: bool,
     /// Chance of making for an empty vehicle nearby rather than wandering.
     boards: f32,
+    /// Chance a second of throwing a grenade at a target in range (3 and up).
+    throws: f32,
 }
 
 impl Skill {
@@ -161,6 +174,7 @@ impl Skill {
             drives: level >= 3,
             flies: level >= 5,
             boards: if level >= 3 { 0.4 } else { 0.0 },
+            throws: if level >= 3 { lerp(0.1, 0.35) } else { 0.0 },
         }
     }
 }
@@ -222,8 +236,8 @@ impl Legs {
         Legs { walk, ..Default::default() }
     }
 
-    fn buttons(&self) -> u8 {
-        let bit = |on: bool, b: u8| if on { b } else { 0 };
+    fn buttons(&self) -> u16 {
+        let bit = |on: bool, b: u16| if on { b } else { 0 };
         bit(self.jump, BTN_JUMP) | bit(self.sprint, BTN_SPRINT) | bit(self.crouch, BTN_CROUCH)
     }
 }
@@ -268,6 +282,10 @@ pub struct Brain {
     health_packs: Vec<bool>,
     /// The mode's flags, points and turkey, from the newest snapshot.
     objectives: Objectives,
+    /// Where every grenade on its way is, from the newest snapshot.
+    grenades: Vec<Vec3>,
+    /// A grenade throw at this target under way, given up on this tick.
+    lob: Option<(u8, u32)>,
     /// Where it means to look (yaw, pitch), and the wobble on top.
     aim: [f32; 2],
     wobble: [f32; 2],
@@ -295,7 +313,7 @@ pub struct Brain {
     strafe_until: u32,
     duck: bool,
     /// What it sent last tick.
-    buttons: u8,
+    buttons: u16,
     last_click: u32,
     last_swap: u32,
 }
@@ -315,6 +333,8 @@ impl Brain {
             pickups: Vec::new(),
             health_packs: Vec::new(),
             objectives: Objectives::default(),
+            grenades: Vec::new(),
+            lob: None,
             aim: [0.0; 2],
             wobble: [0.0; 2],
             shake: 1.0,
@@ -365,8 +385,9 @@ impl Brain {
     /// Takes in a message from the server.
     pub fn handle(&mut self, msg: &ServerMsg) {
         match msg {
-            ServerMsg::Snapshot { tick, entities, vehicles, objectives, .. } if *tick > self.tick => {
+            ServerMsg::Snapshot { tick, entities, vehicles, objectives, grenades, .. } if *tick > self.tick => {
                 self.objectives = objectives.clone();
+                self.grenades = grenades.iter().map(|g| g.pos).collect();
                 self.on_snapshot(*tick, entities, vehicles);
             }
             ServerMsg::Spawned { player_id, yaw, .. } if *player_id == self.id => {
@@ -467,7 +488,24 @@ impl Brain {
         let feet = OnFoot { pos: me.pos, vel_y: me.vel_y, crouched: me.crouched };
         let next = move_on_foot(&map, feet, yaw, mx, my, buttons);
         let eye = add(next.pos, [0.0, eye_height(next.crouched), 0.0]);
+        if self.lob.is_some_and(|(t, until)| target != Some(t) || self.tick >= until || me.grenades == 0) {
+            self.lob = None;
+        }
+        if let (Some(t), Some((dist, false))) = (target, fight)
+            && self.lob.is_none()
+            && me.grenades > 0
+            && (LOB_RANGE[0]..LOB_RANGE[1]).contains(&dist)
+            && self.rng.chance(self.skill.throws * DT)
+        {
+            self.lob = Some((t, self.tick + LOB_TICKS));
+        }
         match target {
+            Some(t) if self.lob.is_some() => {
+                if self.lob_at(eye, t) {
+                    buttons |= self.press(BTN_THROW);
+                    self.lob = None;
+                }
+            }
             Some(t) => {
                 let rocket = held.filter(|w| w.stats().rocket).map(|_| ROCKET_SPEED);
                 let clear = if rocket.is_some() && self.skill.canny { SPLASH_RADIUS + 1.0 } else { 0.0 };
@@ -479,11 +517,27 @@ impl Brain {
             }
             None => self.look_around(eye, walk),
         }
-        // Sprinting holds fire.
-        if buttons & BTN_FIRE != 0 {
+        // Sprinting holds fire and throws.
+        if buttons & (BTN_FIRE | BTN_THROW) != 0 {
             buttons &= !BTN_SPRINT;
         }
         self.output(walk, buttons)
+    }
+
+    /// Turns toward where a grenade has to leave to land just short of
+    /// target `t`, which then rolls on toward them. True once the aim is
+    /// there. A target out of a throw's reach ends the throw.
+    fn lob_at(&mut self, eye: Vec3, t: u8) -> bool {
+        self.last_mark = None;
+        let Some(pos) = self.players[t as usize].as_ref().map(|s| s.now.pos) else { return false };
+        let d = sub(pos, eye);
+        let Some(pitch) = lob_pitch(d[0].hypot(d[2]) * LOB_SHORT, d[1]) else {
+            self.lob = None;
+            return false;
+        };
+        let want = [yaw_of(d), pitch];
+        self.turn(want, self.skill.turn, self.skill.snap);
+        wrap(want[0] - self.aim[0]).hypot(want[1] - self.aim[1]) <= LOB_AIM
     }
 
     fn me(&self) -> Option<EntityState> {
@@ -704,7 +758,7 @@ impl Brain {
 
     /// Fire for this input: held for automatic weapons, or a click when
     /// the weapon's ready and it isn't too soon after the last.
-    fn trigger(&mut self, me: &EntityState) -> u8 {
+    fn trigger(&mut self, me: &EntityState) -> u16 {
         let slot = me.active_slot as usize;
         let Some(w) = me.weapons[slot] else { return 0 };
         if w.stats().automatic {
@@ -748,7 +802,7 @@ impl Brain {
     /// view.
     fn steer(&mut self, me: &EntityState, map: &Map, fighting: Option<Vec3>) -> Legs {
         if self.skill.canny
-            && let Some(away) = self.dodge_vehicles(me, map)
+            && let Some(away) = self.dodge_vehicles(me, map).or_else(|| self.flee_grenades(me, map))
         {
             return Legs { walk: away, sprint: fighting.is_none() && self.skill.sprints, ..Default::default() };
         }
@@ -834,6 +888,17 @@ impl Brain {
         let (_, away) = worst?;
         let back = [-away[0], -away[1]];
         Some(if clear_ahead(map, me, away) || !clear_ahead(map, me, back) { away } else { back })
+    }
+
+    /// The way out of the blast of the nearest grenade close enough to hurt,
+    /// if any: straight away from it, or else to one side.
+    fn flee_grenades(&self, me: &EntityState, map: &Map) -> Option<[f32; 2]> {
+        let near = |g: &&Vec3| len(sub(**g, me.pos)) < GRENADE_RADIUS;
+        let g = self.grenades.iter().filter(near).min_by(|a, b| len(sub(**a, me.pos)).total_cmp(&len(sub(**b, me.pos))))?;
+        let (dx, dz) = (me.pos[0] - g[0], me.pos[2] - g[2]);
+        let d = dx.hypot(dz);
+        let away = if d > 0.1 { [dx / d, dz / d] } else { [1.0, 0.0] };
+        [away, [-away[1], away[0]], [away[1], -away[0]]].into_iter().find(|&dir| clear_ahead(map, me, dir))
     }
 
     /// Moving in a fight. The lower levels stand and shoot. Better bots
@@ -1121,6 +1186,10 @@ impl Brain {
     /// ammo, worth fetching once we're down to half its spare rounds.
     fn pickup_gain(&self, me: &EntityState, i: usize) -> f32 {
         let Some(&Some(w)) = self.pickups.get(i) else { return 0.0 };
+        // Grenades go in no slot; out of them, more are worth the walk.
+        if w.thrown() {
+            return if me.grenades == 0 { 0.5 } else { 0.0 };
+        }
         if let Some(slot) = me.weapons.iter().position(|&h| h == Some(w)) {
             return if me.spare[slot] <= w.stats().spare / 2 { 0.5 } else { 0.0 };
         }
@@ -1152,20 +1221,24 @@ impl Brain {
             }
             Weapon::Rocket if d > 30.0 => 0.7,
             Weapon::Rocket => 1.5,
+            Weapon::Grenade => 0.0,
         }
     }
 
     /// Swap and interact for this input: picking up the weapon it's walked
     /// to, or swapping to the weapon that suits the fight better. `fight` is
     /// how far off the target is, and whether they're in a vehicle.
-    fn handle_weapons(&mut self, me: &EntityState, map: &Map, fight: Option<(f32, bool)>) -> u8 {
+    fn handle_weapons(&mut self, me: &EntityState, map: &Map, fight: Option<(f32, bool)>) -> u16 {
         let slot = me.active_slot as usize;
         let (held, other) = (me.weapons[slot], me.weapons[1 - slot]);
-        // Walking over a weapon we hold takes it as ammo, no interact needed.
+        // Walking over a weapon we hold, or grenades, takes it as ammo, no
+        // interact needed.
         if let Some(Goal { why: Why::Pickup(i), .. }) = self.goal
             && fight.is_none()
             && let Some(spawner) = map.weapons.get(i)
-            && !me.weapons.contains(self.pickups.get(i).unwrap_or(&None))
+            && let Some(&Some(w)) = self.pickups.get(i)
+            && !w.thrown()
+            && !me.weapons.contains(&Some(w))
         {
             let d = len(sub(spawner.pos, me.pos));
             if d <= PICKUP_RADIUS - 0.2 && !self.vehicle_nearer(me, d) {
@@ -1229,7 +1302,7 @@ impl Brain {
     }
 
     /// `bit`, unless it was held last input: presses need a release first.
-    fn press(&self, bit: u8) -> u8 {
+    fn press(&self, bit: u16) -> u16 {
         if self.buttons & bit == 0 { bit } else { 0 }
     }
 
@@ -1308,7 +1381,7 @@ impl Brain {
 
     /// Finishes an input: the wobble, the view, and the walk turned into
     /// the view's frame.
-    fn output(&mut self, walk: [f32; 2], buttons: u8) -> Input {
+    fn output(&mut self, walk: [f32; 2], buttons: u16) -> Input {
         self.drift();
         let [move_x, move_y] = view_frame(walk, self.view()[0]);
         self.input(move_x, move_y, buttons)
@@ -1325,7 +1398,7 @@ impl Brain {
     }
 
     /// An input with these controls and the current view.
-    fn input(&mut self, move_x: f32, move_y: f32, buttons: u8) -> Input {
+    fn input(&mut self, move_x: f32, move_y: f32, buttons: u16) -> Input {
         let [yaw, pitch] = self.view();
         self.buttons = buttons;
         Input {
@@ -1387,14 +1460,22 @@ fn sees(map: &Map, eye: Vec3, view: Vec3, fov: f32, range: f32, marks: [Vec3; 2]
     })
 }
 
-/// True if a few inputs' walk that way keeps a player on their feet and
+/// The pitch to throw a grenade at to land `d` away on X and Z and `dy`
+/// higher, the lower of the two arcs that get there; None if it can't.
+fn lob_pitch(d: f32, dy: f32) -> Option<f32> {
+    let (v2, g) = (GRENADE_SPEED * GRENADE_SPEED, GRAVITY);
+    let disc = v2 * v2 - g * (g * d * d + 2.0 * dy * v2);
+    (disc >= 0.0 && d > 0.1).then(|| ((v2 - disc.sqrt()) / (g * d)).atan())
+}
+
+/// True if a sixth of a second's walk that way keeps a player on their feet and
 /// gets them somewhere: no wall in the way, no ledge to fall off.
 fn clear_ahead(map: &Map, me: &EntityState, dir: [f32; 2]) -> bool {
     if me.vel_y != 0.0 {
         return true;
     }
     let mut s = OnFoot { pos: me.pos, vel_y: 0.0, crouched: me.crouched };
-    for _ in 0..5 {
+    for _ in 0..SECOND / 6 {
         s = move_on_foot(map, s, 0.0, dir[0], -dir[1], 0);
     }
     s.vel_y == 0.0 && flat_dist(s.pos, me.pos) > 0.5
@@ -1439,6 +1520,7 @@ mod tests {
             clip: [12, 0],
             spare: [48, 0],
             reload: 0,
+            grenades: 0,
             vehicle: None,
             seat: 0,
         }
@@ -1462,7 +1544,7 @@ mod tests {
                 aim: [0.0; 2],
             };
             let objectives = Default::default();
-            b.handle(&ServerMsg::Snapshot { tick, last_input_seq: 0, entities: vec![me], vehicles: vec![car], objectives });
+            b.handle(&ServerMsg::Snapshot { tick, last_input_seq: 0, entities: vec![me], vehicles: vec![car], objectives, grenades: vec![] });
         }
         (b, me, map)
     }
@@ -1484,5 +1566,50 @@ mod tests {
         assert_eq!(b.dodge_vehicles(&me, &map), None);
         let (b, me, map) = watching(VehicleKind::Car, [8.0, 0.75, -15.0], [8.0, 0.75, -15.0 + step]);
         assert_eq!(b.dodge_vehicles(&me, &map), None);
+    }
+
+    #[test]
+    fn lob_pitch_lands_the_grenade_where_asked() {
+        for (d, dy) in [(8.0, -1.6), (14.0, -1.6), (10.0, 2.0)] {
+            let pitch = lob_pitch(d, dy).unwrap();
+            let (vx, vy) = (GRENADE_SPEED * pitch.cos(), GRENADE_SPEED * pitch.sin());
+            // Coming down at height dy.
+            let t = (vy + (vy * vy - 2.0 * GRAVITY * dy).sqrt()) / GRAVITY;
+            assert!((vx * t - d).abs() < 1e-3, "{d} {dy}: {}", vx * t);
+        }
+        assert_eq!(lob_pitch(40.0, 0.0), None, "too far for any throw");
+    }
+
+    #[test]
+    fn bots_lob_grenades_at_targets_in_range() {
+        let map = Map::parse("lansgibbing-map 1\nname open\nbounds -50 -50 50 50\nspawn 0 0 0 0\n").unwrap();
+        let mut b = Brain::new(0, 8, 1);
+        b.set_map(Arc::new(map));
+        let me = EntityState { grenades: 1, ..me_at([0.0; 3]) };
+        let them = EntityState { player_id: 1, ..me_at([0.0, 0.0, -14.0]) };
+        let objectives = Objectives::default();
+        for tick in 1..40 * SECOND {
+            let entities = vec![me, them];
+            let snapshot = ServerMsg::Snapshot { tick, last_input_seq: 0, entities, vehicles: vec![], objectives: objectives.clone(), grenades: vec![] };
+            b.handle(&snapshot);
+            let input = b.think();
+            if input.buttons & BTN_THROW != 0 {
+                let want = lob_pitch(14.0 * LOB_SHORT, -EYE_HEIGHT).unwrap();
+                assert!((input.pitch - want).abs() < 0.1 && input.buttons & BTN_FIRE == 0, "{input:?}, want pitch {want}");
+                return;
+            }
+        }
+        panic!("never threw");
+    }
+
+    #[test]
+    fn canny_bots_run_from_grenades() {
+        let map = Map::parse("lansgibbing-map 1\nname open\nbounds -50 -50 50 50\nspawn 0 0 0 0\n").unwrap();
+        let mut b = Brain::new(0, 8, 1);
+        b.grenades = vec![[1.0, 0.0, 0.5]];
+        let away = b.flee_grenades(&me_at([0.0; 3]), &map).expect("stayed put");
+        assert!(away[0] < -0.8 && away[1] < 0.0, "{away:?}");
+        b.grenades = vec![[GRENADE_RADIUS + 1.0, 0.0, 0.0]];
+        assert_eq!(b.flee_grenades(&me_at([0.0; 3]), &map), None);
     }
 }

@@ -463,6 +463,7 @@ impl Server {
         let entities = self.game.world.snapshot();
         let vehicles = self.game.world.vehicle_states();
         let objectives = self.game.objectives();
+        let grenades = self.game.world.grenades();
         let tick = self.game.world.tick;
         for peer in self.joined_peers().collect::<Vec<_>>() {
             let player = match self.conns.get(&peer) {
@@ -476,6 +477,7 @@ impl Server {
                 entities: entities.clone(),
                 vehicles: vehicles.clone(),
                 objectives: objectives.clone(),
+                grenades: grenades.clone(),
             };
             self.send(peer, &snapshot);
         }
@@ -933,6 +935,7 @@ pub(crate) fn event_msg(event: GameEvent) -> Option<ServerMsg> {
         }
         GameEvent::RocketExploded { rocket, pos, hit } => ServerMsg::RocketExploded { rocket, pos, hit },
         GameEvent::BarrelExploded { barrel, pos } => ServerMsg::BarrelExploded { barrel, pos },
+        GameEvent::GrenadeExploded { grenade, pos, hit } => ServerMsg::GrenadeExploded { grenade, pos, hit },
         GameEvent::Spawned { player, pos, yaw } => ServerMsg::Spawned { player_id: player, pos, yaw },
         GameEvent::Pickups => return None,
     })

@@ -111,6 +111,7 @@ static func _from_snapshot(e: Dictionary) -> Movement.State:
 	s.clip.assign(e.clip)
 	s.spare.assign(e.spare)
 	s.reload = e.reload
+	s.grenades = e.grenades
 	s.vehicle = e.vehicle
 	s.frozen = e.frozen
 	return s

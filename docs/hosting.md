@@ -31,8 +31,8 @@ in the host's firewall if they can't.
 | `--score-limit N` | the mode's | Score to win a round (a team's in team modes); 0 for none |
 | `--time-limit SECS` | 600 | Round length |
 | `--intermission SECS` | 10 | Pause between rounds |
-| `--weapons LIST` | `pistol,rifle,sniper,rocket` | Weapons in the game |
-| `--spawn-weapon NAME` | the mode's | One of `--weapons`, `none`, or `random` |
+| `--weapons LIST` | `pistol,rifle,sniper,rocket,grenade` | Weapons in the game |
+| `--spawn-weapon NAME` | the mode's | One of `--weapons` other than `grenade`, `none`, or `random` |
 | `--db PATH` | `data/lansgibbing.db` | SQLite file for players, ratings and results |
 | `--no-db` | | Save nothing, rate nobody |
 | `--admin ADDR` | `127.0.0.1:7780` | Web admin address |
@@ -85,7 +85,10 @@ do nothing.
 `--weapons` sets which weapons are in play. Random weapon spawners pick from
 that list, and spawners for any other weapon stay empty. `--spawn-weapon`
 sets what players spawn holding in place of the mode's choice. Every mode also
-gives a pistol as the second weapon.
+gives a pistol as the second weapon. With `grenade` in `--weapons`, everyone
+also spawns with one grenade and gets more from grenade spawners; leave it out
+for a game without them. The grenade can't be the spawn weapon, since it's
+thrown rather than held.
 
 ## Bots
 

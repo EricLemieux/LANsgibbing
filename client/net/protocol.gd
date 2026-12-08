@@ -68,6 +68,14 @@ const VEHICLE_COLOUR := 0x808080
 const ROCKET_SPEED := 25.0
 const ROCKET_LIFETIME_TICKS := 5 * TICK_RATE
 const SPLASH_RADIUS := 3.5
+## Grenades; see protocol.rs. Thrown from the eye at GRENADE_SPEED (m/s),
+## they bounce about and blow up GRENADE_FUSE_TICKS after the throw,
+## hurting what's within GRENADE_RADIUS (m). Players spawn with
+## SPAWN_GRENADES when the game uses them.
+const GRENADE_SPEED := 18.0
+const GRENADE_FUSE_TICKS := 5 * TICK_RATE / 2
+const GRENADE_RADIUS := 5.0
+const SPAWN_GRENADES := 1
 ## Every bot's name ends with this, and no one else's may.
 const BOT_SUFFIX := "(bot)"
 ## Capture the flag; see protocol.rs. A living player on foot touches a
@@ -94,6 +102,8 @@ const BTN_CROUCH := 1 << 5
 const BTN_ZOOM := 1 << 6
 ## Reloads the weapon in hand, if its clip isn't full and it has spare rounds.
 const BTN_RELOAD := 1 << 7
+## Throws a grenade, if the player has one.
+const BTN_THROW := 1 << 8
 const FLAG_ALIVE := 1 << 0
 ## The player has their second weapon slot in hand.
 const FLAG_SECOND_SLOT := 1 << 1
@@ -139,6 +149,7 @@ const ID_ROCKET_EXPLODED := 0x11
 const ID_BOT_SKILL := 0x12
 const ID_BARREL_EXPLODED := 0x13
 const ID_OBJECTIVE := 0x14
+const ID_GRENADE_EXPLODED := 0x15
 const ID_SNAPSHOT := 0x20
 
 ## `Objective` events. `who` is a player, except for OBJ_POINT_CAPTURED,
@@ -158,6 +169,8 @@ const WEAPON_PISTOL := 1
 const WEAPON_RIFLE := 2
 const WEAPON_SNIPER := 3
 const WEAPON_ROCKET := 4
+## Thrown with its own button, never held in a slot.
+const WEAPON_GRENADE := 5
 ## Stats by weapon ID; see protocol.rs. `automatic` weapons fire whenever
 ## they can while fire is held; the others need a new press per shot.
 ## `fire_interval` is the simulated inputs after a shot before the next.
@@ -166,12 +179,14 @@ const WEAPON_ROCKET := 4
 ## `range` is the metres a hitscan shot reaches. `hip_spread` is the radians
 ## a shot fired from the hip (not zoomed) can stray (see Movement.hip_spread).
 ## `clip` is the rounds a full clip holds, `spare` the most spare rounds a
-## player carries, and `reload` the simulated inputs a reload takes.
+## player carries (for the grenade, the most grenades), and `reload` the
+## simulated inputs a reload takes.
 const WEAPONS := {
 	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 17, "rocket": false, "spray": 0.0, "range": 100.0, "hip_spread": 0.025, "clip": 12, "spare": 48, "reload": 96},
 	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 7, "rocket": false, "spray": 0.004, "range": 150.0, "hip_spread": 0.035, "clip": 30, "spare": 120, "reload": 128},
 	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 128, "rocket": false, "spray": 0.0, "range": 300.0, "hip_spread": 0.1, "clip": 5, "spare": 20, "reload": 192},
 	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 96, "rocket": true, "spray": 0.0, "range": 100.0, "hip_spread": 0.03, "clip": 1, "spare": 4, "reload": 96},
+	WEAPON_GRENADE: {"name": "grenade", "damage": 200, "headshot_damage": 200, "automatic": false, "fire_interval": 0, "rocket": false, "spray": 0.0, "range": 0.0, "hip_spread": 0.0, "clip": 0, "spare": 3, "reload": 0},
 }
 
 ## Vehicle kinds as on the wire, and their stats; see protocol.rs. `boxes`
@@ -230,6 +245,7 @@ const KILL_ROADKILL := 1
 const KILL_EXPLOSION := 2
 const KILL_ROCKET := 3
 const KILL_BARREL := 4
+const KILL_GRENADE := 5
 
 ## Colours are 0xRRGGBB ints. NO_COLOUR in Hello means "no choice": the
 ## server uses the colour saved for the name, or a default.
@@ -246,10 +262,11 @@ const REJECT_NAME_TAKEN := 5
 const REJECT_KICKED := 6
 
 const SNAPSHOT_HEADER_BYTES := 10
-const SNAPSHOT_ENTITY_BYTES := 39
+const SNAPSHOT_ENTITY_BYTES := 40
 const SNAPSHOT_VEHICLE_BYTES := 44
 const SNAPSHOT_FLAG_BYTES := 14
 const SNAPSHOT_POINT_BYTES := 3
+const SNAPSHOT_GRENADE_BYTES := 14
 
 
 static func reject_text(reason: int) -> String:
@@ -320,7 +337,7 @@ static func encode_input(seq: int, move: Vector2, yaw: float, pitch: float, butt
 	b.put_float(move.y)
 	b.put_float(yaw)
 	b.put_float(pitch)
-	b.put_u8(buttons)
+	b.put_u16(buttons)
 	if view_tick <= 0.0:
 		b.put_u32(0)
 		b.put_u8(0)
@@ -391,7 +408,7 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			msg.killer = b.get_u8()
 			msg.victim = b.get_u8()
 			msg.cause = b.get_u8()
-			if msg.cause > KILL_BARREL:
+			if msg.cause > KILL_GRENADE:
 				return {}
 		ID_VEHICLE_DESTROYED:
 			if n != 14:
@@ -418,6 +435,12 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				return {}
 			msg.barrel = b.get_u8()
 			msg.pos = _get_vec3(b)
+		ID_GRENADE_EXPLODED:
+			if n != 16:
+				return {}
+			msg.grenade = b.get_u16()
+			msg.pos = _get_vec3(b)
+			msg.hit = b.get_u8() != 0
 		ID_BOT_SKILL:
 			if n != 2:
 				return {}
@@ -543,6 +566,7 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				e.clip = [b.get_u8(), b.get_u8()]
 				e.spare = [b.get_u8(), b.get_u8()]
 				e.reload = b.get_u8()
+				e.grenades = b.get_u8()
 				for w in e.weapons:
 					if w != WEAPON_NONE and not WEAPONS.has(w):
 						return {}
@@ -589,7 +613,8 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 					return {}
 				msg.flags.append({"carrier": -1 if carrier == NO_PLAYER else carrier, "home": home == 1, "pos": _get_vec3(b)})
 			var point_count := b.get_u8()
-			if n != flags_end + 1 + point_count * SNAPSHOT_POINT_BYTES:
+			var points_end := flags_end + 1 + point_count * SNAPSHOT_POINT_BYTES
+			if n < points_end + 1:
 				return {}
 			msg.points = []
 			for i in point_count:
@@ -598,6 +623,13 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				if owner >= TEAMS.size() or capturer >= TEAMS.size():
 					return {}
 				msg.points.append({"owner": owner, "capturer": capturer, "progress": b.get_u8() / 255.0})
+			var grenade_count := b.get_u8()
+			if n != points_end + 1 + grenade_count * SNAPSHOT_GRENADE_BYTES:
+				return {}
+			msg.grenades = []
+			for i in grenade_count:
+				var grenade := b.get_u16()
+				msg.grenades.append({"id": grenade, "pos": _get_vec3(b)})
 		_:
 			return {}
 	return msg
