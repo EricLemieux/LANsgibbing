@@ -43,7 +43,7 @@ The Escape menu rebinds every action and holds the rest of the settings.
 | sniper | 100 | 200 | once per click, then waits 2 s | 5 | 20 | 3 s |
 | rocket | 500 | 500 | once a second while held | 1 | 4 | 1.5 s |
 | grenade | 200 | 200 | thrown, once per press | | up to 3 | |
-| shotgun | 12 a pellet | 24 a pellet | 9 pellets per click, at most once every 0.875 s | 6 | 24 | 2.5 s |
+| shotgun | 12 a pellet | 24 a pellet | 9 pellets per click, at most once every 0.625 s | 6 | 24 | 2.5 s |
 
 Players are a box body with a ball head, and those are the hitboxes. The eyes
 only show which way someone faces; shots pass through them.

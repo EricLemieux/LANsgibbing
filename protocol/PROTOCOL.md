@@ -100,7 +100,7 @@ packet it can't decode.
 | 3 | `sniper` | 100 | 200 | once per press | 128 (2 s) | 300 m | 5 | 20 | 192 (3 s) |
 | 4 | `rocket` | 500 | 500 | while held | 96 (1.5 s) | unlimited | 1 | 4 | 96 (1.5 s) |
 | 5 | `grenade` | 200 | 200 | thrown | 0 | - | 0 | 3 | 0 |
-| 6 | `shotgun` | 12 | 24 | once per press | 56 (0.875 s) | 40 m | 6 | 24 | 160 (2.5 s) |
+| 6 | `shotgun` | 12 | 24 | once per press | 40 (0.625 s) | 40 m | 6 | 24 | 160 (2.5 s) |
 
 Body and Head are damage per hit. The grenade is different from the rest:
 it never goes in a slot, its damage is its blast's at the heart, and its
