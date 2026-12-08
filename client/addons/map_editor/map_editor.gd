@@ -1,7 +1,8 @@
 @tool
 extends VBoxContainer
 ## The Map tab: a simpler editor for the map scenes in res://maps_src/. The
-## palette on the left adds blocks, ramps, spawns, health packs, barrels and
+## palette on the left adds blocks, ramps, spawns, health packs, barrels,
+## capture-the-flag bases, conquest points and
 ## weapon and vehicle spawners where the view is looking. The view (map_view.gd) selects,
 ## moves, turns and resizes them. The panel on the right edits the numbers a
 ## map file keeps (a spawn's team among them), whether blocks are decoration
@@ -27,6 +28,8 @@ const WeaponSpawner := preload("res://tools/weapon_spawner.gd")
 const VehicleSpawner := preload("res://tools/vehicle_spawner.gd")
 const HealthPack := preload("res://tools/health_pack.gd")
 const Barrel := preload("res://tools/barrel.gd")
+const FlagBase := preload("res://tools/flag_base.gd")
+const ControlPoint := preload("res://tools/control_point.gd")
 const Models := preload("res://game/models.gd")
 const MAPS_SRC := "res://maps_src/"
 ## The Walk button exports the open scene to WALK_MAP and plays WALK_SCENE
@@ -268,6 +271,11 @@ func _make_palette() -> Control:
 	list.add_child(_palette_button("Spawn", "Marker3D", "A spawn point for any team, facing away from the camera", _add_spawn))
 	list.add_child(_palette_button("Health pack", "Add", "A health pack: a hurt player who touches it is healed to full", _add_health_pack))
 	list.add_child(_palette_button("Barrel", "CylinderMesh", "An explosive barrel: it blows up like a rocket once it's taken %d damage" % P.BARREL_HEALTH, _add_barrel))
+	list.add_child(_heading("Objectives"))
+	for id in P.TEAMS.size():
+		var team: String = P.TEAMS[id].name
+		list.add_child(_palette_button("%s flag" % team.capitalize(), "Marker3D", "The %s team's flag base in capture the flag; hidden in other modes" % team, _add_flag.bind(id)))
+	list.add_child(_palette_button("Point", "CylinderMesh", "A conquest point, %d m across; hidden in other modes" % int(P.POINT_RADIUS * 2), _add_point))
 	list.add_child(_heading("Weapons"))
 	list.add_child(_palette_button("Random", "Marker3D", "A spawner that picks a weapon each time it fills", _add_weapon.bind(P.WEAPON_NONE)))
 	for id in P.WEAPONS:
@@ -479,6 +487,11 @@ func _rebuild_props() -> void:
 			_vector_row("Rotation", ["yaw", "pitch", "roll"], 0.1, "°", _rotation_of.bind(node), _set_rotation.bind(node), true)
 	if kind == MapExport.Kind.SPAWN:
 		_team_row(node)
+	elif kind == MapExport.Kind.FLAG:
+		var choices := {}
+		for id in P.TEAMS.size():
+			choices[id] = P.TEAMS[id].name.capitalize()
+		_choice_row("Team", choices, node, "team")
 	elif kind == MapExport.Kind.WEAPON:
 		var choices := {P.WEAPON_NONE: "Random"}
 		for id in P.WEAPONS:
@@ -868,6 +881,10 @@ func _kind_name(node: Node, kind: int) -> String:
 			return "Health pack"
 		MapExport.Kind.BARREL:
 			return "Barrel"
+		MapExport.Kind.FLAG:
+			return "Flag (%s)" % node.team_name()
+		MapExport.Kind.POINT:
+			return "Point"
 	return "Group" if node.get_child_count() > 0 else node.get_class()
 
 
@@ -887,10 +904,11 @@ func _summary() -> String:
 		if node != _root and not node.scene_file_path.is_empty():
 			copies += 1
 		stack.append_array(node.get_children())
-	var text := "%d blocks, %d hulls, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels." % [
+	var text := "%d blocks, %d hulls, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels, %d flags, %d points." % [
 		counts.get(MapExport.Kind.BOX, 0), counts.get(MapExport.Kind.HULL, 0), counts.get(MapExport.Kind.SPAWN, 0),
 		counts.get(MapExport.Kind.WEAPON, 0), counts.get(MapExport.Kind.VEHICLE, 0),
-		counts.get(MapExport.Kind.HEALTH, 0), counts.get(MapExport.Kind.BARREL, 0)]
+		counts.get(MapExport.Kind.HEALTH, 0), counts.get(MapExport.Kind.BARREL, 0),
+		counts.get(MapExport.Kind.FLAG, 0), counts.get(MapExport.Kind.POINT, 0)]
 	if decor > 0:
 		text += " %d of the blocks and hulls are decoration." % decor
 	if copies > 0:
@@ -1068,6 +1086,19 @@ func _add_barrel() -> void:
 	var barrel := Barrel.new()
 	barrel.name = "Barrel"
 	_add(barrel, "Barrels", false, Transform3D(Basis(), _view.drop_point()))
+
+
+func _add_flag(team: int) -> void:
+	var flag := FlagBase.new()
+	flag.team = team
+	flag.name = "%sFlag" % P.TEAMS[team].name.capitalize()
+	_add(flag, "Objectives", false, Transform3D(Basis(), _view.drop_point()))
+
+
+func _add_point() -> void:
+	var point := ControlPoint.new()
+	point.name = "Point"
+	_add(point, "Objectives", false, Transform3D(Basis(), _view.drop_point()))
 
 
 func _add_weapon(id: int) -> void:

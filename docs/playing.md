@@ -76,6 +76,18 @@ shots and rockets stop at them. A barrel comes back 30 s after it blows up.
 
 Every weapon, pack and barrel is back at the start of a round.
 
+## Objectives
+
+Capture the flag, conquest and turkey hunt (see
+[Hosting](hosting.md#game-modes) for their rules) put their objectives on the
+map: flags standing on coloured pads at each team's base, big circles on the
+ground for conquest's points, or a TURKEY marker over the turkey's head. Their
+labels show through walls. Under the round clock, the HUD says where each flag
+is, who holds each point and how far a capture has got, or who the turkey is,
+and the kill feed reports flags taken, dropped, returned and captured, points
+taken and each new turkey. A flag you carry doesn't show on your own screen;
+the HUD says you have it.
+
 ## Vehicles
 
 There are cars, tanks and planes. Vale has six cars, two tanks and two planes.

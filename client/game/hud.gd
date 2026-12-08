@@ -1,7 +1,8 @@
 extends CanvasLayer
 ## The in-game HUD: health, weapons, the interact prompt, the vehicle we're
-## in, the round clock, the kill feed, the scoreboard and the screen flash.
-## It follows the scoreboard, round and kill messages itself; main.gd sets
+## in, the round clock and how the mode's objectives stand, the kill feed
+## (objectives' news too), the scoreboard and the screen flash. It follows
+## the scoreboard, round, kill and objective messages itself; main.gd sets
 ## the rest each frame. Shown while joined. It uses UiTheme's look: outlined
 ## monospace text, and see-through boxes for what sits in a corner. What's
 ## ours (kills, our scoreboard row) is yellow and marked with ">" too.
@@ -69,6 +70,12 @@ var spectating := false:
 
 var _scores: Array = []  # rows from the latest Scoreboard
 var _team_scores: Array = []  # each team's score by team ID; empty outside team modes
+## The mode, and its objectives as the newest snapshot has them (see
+## Net.objectives).
+var _mode := ""
+var _turkey := -1
+var _flags: Array = []
+var _points: Array = []
 var _phase := P.PHASE_PLAYING
 var _phase_ends_at := 0
 var _score_limit := 0
@@ -124,6 +131,9 @@ func _ready() -> void:
 	Net.killed.connect(_on_killed)
 	Net.scoreboard.connect(_on_scoreboard)
 	Net.match_state.connect(_on_match_state)
+	Net.map_loaded.connect(func(_map, mode: String) -> void: _mode = mode)
+	Net.objectives.connect(_on_objectives)
+	Net.objective_event.connect(_on_objective_event)
 
 
 ## The round clock and score line for server tick `tick`, and the scoreboard
@@ -152,7 +162,84 @@ func update(tick: int) -> void:
 		var limit := " / %d" % _score_limit if _score_limit > 0 else ""
 		var you := "" if spectating else "  ·  you %d" % mine
 		_match_label.text = "%s%s  ·  best %d%s" % [clock, you, best, limit]
+	var status := _objective_status()
+	if not status.is_empty() and _phase != P.PHASE_INTERMISSION:
+		_match_label.text += "\n" + status
 	_scoreboard_panel.visible = _phase == P.PHASE_INTERMISSION or Input.is_action_pressed("scoreboard")
+
+
+## How the mode's objectives stand, for under the round clock: where each
+## flag is, who holds each point, or who's the turkey. Empty in other modes.
+func _objective_status() -> String:
+	var parts := PackedStringArray()
+	match _mode:
+		"capture-the-flag":
+			for i in mini(_flags.size(), Net.map.flags.size() if Net.map else 0):
+				var flag: Dictionary = _flags[i]
+				var team: String = P.TEAMS[Net.map.flags[i].team].name
+				if flag.carrier == Net.player_id and not spectating:
+					parts.append("you have the %s flag" % team)
+				elif flag.carrier >= 0:
+					parts.append("%s flag: %s has it" % [team, names.get(flag.carrier, "?")])
+				else:
+					parts.append("%s flag: %s" % [team, "home" if flag.home else "dropped"])
+		"conquest":
+			for i in _points.size():
+				var point: Dictionary = _points[i]
+				var text := "%s %s" % [_point_name(i), "--" if point.owner < 0 else P.TEAMS[point.owner].name]
+				if point.capturer >= 0 and point.progress > 0.0:
+					text += " (%s %d%%)" % [P.TEAMS[point.capturer].name, roundi(point.progress * 100)]
+				parts.append(text)
+		"turkey-hunt":
+			if _turkey < 0:
+				parts.append("no turkey yet: make a kill")
+			elif _turkey == Net.player_id and not spectating:
+				parts.append("you are the turkey")
+			else:
+				parts.append("turkey: %s" % names.get(_turkey, "?"))
+	return "  ·  ".join(parts)
+
+
+static func _point_name(i: int) -> String:
+	return "ABCDEFGH"[i] if i < 8 else str(i + 1)
+
+
+func _on_objectives(turkey: int, flags: Array, points: Array) -> void:
+	_turkey = turkey
+	_flags = flags
+	_points = points
+
+
+## A line in the kill feed for something that happened to an objective.
+func _on_objective_event(kind: int, who: int, index: int) -> void:
+	var who_name: String = names.get(who, "?")
+	var flag := ""
+	if Net.map != null and index < Net.map.flags.size():
+		flag = P.TEAMS[Net.map.flags[index].team].name
+	var text := ""
+	match kind:
+		P.OBJ_FLAG_TAKEN:
+			text = "%s took the %s flag" % [who_name, flag]
+		P.OBJ_FLAG_DROPPED:
+			text = "%s dropped the %s flag" % [who_name, flag]
+		P.OBJ_FLAG_RETURNED:
+			text = "%s returned the %s flag" % [who_name, flag] if who >= 0 else "the %s flag went home" % flag
+		P.OBJ_FLAG_CAPTURED:
+			text = "%s captured the %s flag" % [who_name, flag]
+		P.OBJ_POINT_CAPTURED:
+			text = "%s team took %s" % [P.TEAMS[who].name, _point_name(index)]
+		P.OBJ_TURKEY:
+			text = "%s is the turkey" % who_name if who >= 0 else "nobody is the turkey"
+		_:
+			return
+	var team_event := kind == P.OBJ_POINT_CAPTURED
+	var mine := not team_event and who >= 0 and who == Net.player_id
+	var accent = null
+	if team_event:
+		accent = team_colour(who)
+	elif who >= 0 and colour_of.is_valid():
+		accent = colour_of.call(who)
+	_feed(text, mine, accent)
 
 
 ## Counts 10 down to 1, with 1 showing for the last second. Through each
@@ -282,6 +369,9 @@ func _on_disconnected() -> void:
 	_root.hide()
 	_scores.clear()
 	_last_hit.clear()
+	_turkey = -1
+	_flags = []
+	_points = []
 
 
 func _on_shot_fired(_shooter: int, _origin: Vector3, _end: Vector3, hit: int, headshot: bool, weapon: int, _vehicle: int) -> void:
@@ -291,44 +381,27 @@ func _on_shot_fired(_shooter: int, _origin: Vector3, _end: Vector3, hit: int, he
 
 ## A line in the kill feed, and what killed us if it was us.
 func _on_killed(killer: int, victim: int, cause: int) -> void:
-	var line := Label.new()
 	var killer_name: String = names.get(killer, "?")
 	var victim_name: String = names.get(victim, "?")
-	line.text = "%s killed %s" % [killer_name, victim_name]
+	var text := "%s killed %s" % [killer_name, victim_name]
 	var last: Dictionary = _last_hit.get(victim, {})
 	match cause:
 		P.KILL_ROADKILL:
-			line.text = "%s was roadkill" % victim_name if killer == victim else line.text + " (roadkill)"
+			text = "%s was roadkill" % victim_name if killer == victim else text + " (roadkill)"
 		P.KILL_EXPLOSION:
-			line.text = "%s blew up" % victim_name if killer == victim else line.text + " (explosion)"
+			text = "%s blew up" % victim_name if killer == victim else text + " (explosion)"
 		P.KILL_ROCKET:
-			line.text = "%s blew themselves up" % victim_name if killer == victim else line.text + " (rocket)"
+			text = "%s blew themselves up" % victim_name if killer == victim else text + " (rocket)"
 		P.KILL_BARREL:
-			line.text = "%s stood too close to a barrel" % victim_name if killer == victim else line.text + " (barrel)"
+			text = "%s stood too close to a barrel" % victim_name if killer == victim else text + " (barrel)"
 		_:
 			if not last.is_empty():
-				line.text += " (%s%s)" % [P.WEAPONS[last.weapon].name, ", headshot" if last.headshot else ""]
-	line.theme_type_variation = "HudLabel"
-	line.uppercase = true
-	line.add_theme_font_size_override("font_size", 20)
-	var chip := PanelContainer.new()
-	chip.theme_type_variation = "HudChip"
-	chip.size_flags_horizontal = Control.SIZE_SHRINK_END
-	if killer == Net.player_id or victim == Net.player_id:
-		line.text = "> " + line.text
-		line.add_theme_color_override("font_color", HIGHLIGHT)
-		chip.theme_type_variation = "HudChipHot"
-	chip.add_child(line)
-	_kill_feed.add_child(chip)
+				text += " (%s%s)" % [P.WEAPONS[last.weapon].name, ", headshot" if last.headshot else ""]
+	var mine := killer == Net.player_id or victim == Net.player_id
 	# The accent is the killer's colour (the victim's for a death of their
 	# own), so a run of kills shows as a run of one colour.
-	if colour_of.is_valid():
-		# Only in the tree does the chip see the HUD's theme.
-		var style := chip.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
-		if style:
-			style.border_color = colour_of.call(victim if killer == victim or killer < 0 else killer)
-			chip.add_theme_stylebox_override("panel", style)
-	get_tree().create_timer(KILL_FEED_SECONDS).timeout.connect(chip.queue_free)
+	var accent = colour_of.call(victim if killer == victim or killer < 0 else killer) if colour_of.is_valid() else null
+	_feed(text, mine, accent)
 	if victim != Net.player_id:
 		return
 	var how := "killed by %s" % killer_name
@@ -342,6 +415,32 @@ func _on_killed(killer: int, victim: int, cause: int) -> void:
 		how = "a barrel" if killer == victim else "%s blew up a barrel next to you" % killer_name
 	_death_label.text = "%s\nrespawning..." % how
 	_death_label.show()
+
+
+## Adds `text` to the kill feed for KILL_FEED_SECONDS: yellow and marked if
+## it's `mine`, with its border in `accent` (a Color) if given.
+func _feed(text: String, mine: bool, accent) -> void:
+	var line := Label.new()
+	line.text = text
+	line.theme_type_variation = "HudLabel"
+	line.uppercase = true
+	line.add_theme_font_size_override("font_size", 20)
+	var chip := PanelContainer.new()
+	chip.theme_type_variation = "HudChip"
+	chip.size_flags_horizontal = Control.SIZE_SHRINK_END
+	if mine:
+		line.text = "> " + line.text
+		line.add_theme_color_override("font_color", HIGHLIGHT)
+		chip.theme_type_variation = "HudChipHot"
+	chip.add_child(line)
+	_kill_feed.add_child(chip)
+	if accent != null:
+		# Only in the tree does the chip see the HUD's theme.
+		var style := chip.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
+		if style:
+			style.border_color = accent
+			chip.add_theme_stylebox_override("panel", style)
+	get_tree().create_timer(KILL_FEED_SECONDS).timeout.connect(chip.queue_free)
 
 
 ## In a team mode, rows go under their team's name and score.
@@ -513,6 +612,7 @@ func _build() -> void:
 	_match_label.theme_type_variation = "HudLabel"
 	_match_label.uppercase = true
 	_match_label.add_theme_font_size_override("font_size", 22)
+	_match_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_match_box = _chip(_match_label)
 	_corner(_match_box, Control.PRESET_CENTER_TOP)
 	_overlay.add_child(_match_box)

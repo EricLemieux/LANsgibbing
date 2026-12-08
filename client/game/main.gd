@@ -15,6 +15,7 @@ extends Node3D
 ##   spectator.gd   where the camera goes while spectating
 ##   level.gd       the drawn map, weapon pads, health packs and barrels
 ##   rockets.gd     rockets in flight
+##   objectives.gd  the mode's flags, points and turkey marker
 ##   effects.gd     tracers, explosions, blood, gibs and sparks
 ##   models.gd      builders for players, guns, vehicles, health packs and barrels
 ##   net_stats.gd   frame and network timing for the debug text
@@ -40,6 +41,7 @@ const OWN_BODY_BACK := 0.4
 const Effects := preload("res://game/effects.gd")
 const Models := preload("res://game/models.gd")
 const Rockets := preload("res://game/rockets.gd")
+const Objectives := preload("res://game/objectives.gd")
 const Hud := preload("res://game/hud.gd")
 const Menu := preload("res://game/menu.gd")
 const EscapeMenu := preload("res://game/escape_menu.gd")
@@ -114,6 +116,7 @@ var _sun: DirectionalLight3D
 var _env: Environment
 var _effects: Effects
 var _rockets: Rockets
+var _objectives: Objectives
 var _hud: Hud
 var _menu: Menu
 var _escape_menu: EscapeMenu
@@ -584,6 +587,7 @@ func _on_map_loaded(map, mode: String) -> void:
         _yaw = 0.0
     _vehicle_models.clear()
     _level.build(map, mode)
+    _objectives.build(map, mode)
     _set_sky(map.sky)
     _effects.clear_decals()
 
@@ -764,6 +768,17 @@ func _interact_prompt() -> String:
     return ""
 
 
+## Where player `id` is drawn now (inside their vehicle if in one), or null
+## while they're dead or unknown. Ours is where prediction has us.
+func _drawn_at(id: int):
+    if id == Net.player_id and not Net.spectating:
+        return _prediction.render_pos() if _health > 0 else null
+    var s := _interp.sample(id)
+    if s.is_empty() or not s.alive:
+        return null
+    return s.pos
+
+
 ## Returns the model for a player, creating it on first use. Models stay
 ## hidden until _process places them (yours in _draw_me).
 func _model(id: int) -> Node3D:
@@ -852,6 +867,10 @@ func _build_world() -> void:
     _rockets.name = "Rockets"
     _rockets.effects = _effects
     add_child(_rockets)
+    _objectives = Objectives.new()
+    _objectives.name = "Objectives"
+    _objectives.locate = _drawn_at
+    add_child(_objectives)
 
     _env = Environment.new()
     _env.background_mode = Environment.BG_SKY

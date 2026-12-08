@@ -482,6 +482,14 @@ impl World {
         self.players[id as usize].as_mut().unwrap().health = health;
     }
 
+    /// Moves a player to `pos`, or kills them where they stand, for tests
+    /// outside this module.
+    #[cfg(test)]
+    pub(crate) fn teleport(&mut self, id: u8, pos: Vec3, alive: bool) {
+        let p = self.players[id as usize].as_mut().unwrap();
+        (p.pos, p.alive) = (pos, alive);
+    }
+
     /// Puts a player in vehicle `v`, as if they'd got in, for tests outside
     /// this module.
     #[cfg(test)]

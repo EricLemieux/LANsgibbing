@@ -86,6 +86,21 @@ pub const SPLASH_RADIUS: f32 = 3.5;
 pub const BOT_SUFFIX: &str = "(bot)";
 /// Bot skill runs from 0 (stands still) to this (about as good as a person).
 pub const MAX_BOT_SKILL: u8 = 10;
+/// Capture the flag: a living player on foot touches a flag when their
+/// position is this close to it on X and Z, and from 1 m below it to 2 m
+/// above.
+pub const FLAG_RADIUS: f32 = 1.5;
+/// A dropped flag goes home by itself after this long (30 s).
+pub const FLAG_RETURN_TICKS: u32 = 30 * TICK_RATE as u32;
+/// Conquest: a living player is on a point when their position is this close
+/// to it on X and Z, and from 1 m below it to POINT_HEIGHT above.
+pub const POINT_RADIUS: f32 = 5.0;
+pub const POINT_HEIGHT: f32 = 3.0;
+/// One player takes a point in this long (10 s); two in half the time, three
+/// or more in a third.
+pub const CAPTURE_TICKS: u32 = 10 * TICK_RATE as u32;
+/// A point scores 1 for the team holding it every this long (10 s).
+pub const POINT_SCORE_TICKS: u32 = 10 * TICK_RATE as u32;
 
 pub const BTN_JUMP: u8 = 1 << 0;
 pub const BTN_FIRE: u8 = 1 << 1;
@@ -400,6 +415,7 @@ const ID_INPUT: u8 = 0x10;
 const ID_ROCKET_EXPLODED: u8 = 0x11;
 const ID_BOT_SKILL: u8 = 0x12;
 const ID_BARREL_EXPLODED: u8 = 0x13;
+const ID_OBJECTIVE: u8 = 0x14;
 const ID_SNAPSHOT: u8 = 0x20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -501,6 +517,62 @@ pub struct VehicleState {
     pub aim: [f32; 2],
 }
 
+/// A capture-the-flag flag, in snapshots: who carries it, if anyone, and
+/// whether it's at its base. `pos` is where it is, on the ground or on its
+/// carrier's position.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlagState {
+    pub carrier: Option<u8>,
+    pub home: bool,
+    pub pos: [f32; 3],
+}
+
+/// A conquest point, in snapshots: the team holding it, the team taking it
+/// (from its holder or from nobody) and how far along, 0..=255 of
+/// CAPTURE_TICKS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointState {
+    pub owner: Option<u8>,
+    pub capturer: Option<u8>,
+    pub progress: u8,
+}
+
+/// What the game mode's objectives look like now. Empty outside the modes
+/// that have them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Objectives {
+    /// Turkey hunt's turkey.
+    pub turkey: Option<u8>,
+    /// Capture the flag's flags, in map order.
+    pub flags: Vec<FlagState>,
+    /// Conquest's points, in map order.
+    pub points: Vec<PointState>,
+}
+
+/// Something that happened to an objective, for the kill feed. Flags and
+/// points are by their index in the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectiveEvent {
+    FlagTaken { player: u8, flag: u8 },
+    /// Its carrier died, left or got into a vehicle.
+    FlagDropped { player: u8, flag: u8 },
+    /// A teammate touched it where it lay, or (None) it lay there too long.
+    FlagReturned { player: Option<u8>, flag: u8 },
+    /// `player` brought flag `flag` to their base.
+    FlagCaptured { player: u8, flag: u8 },
+    PointCaptured { team: u8, point: u8 },
+    /// Someone is the new turkey, or nobody is.
+    Turkey { player: Option<u8> },
+}
+
+const OBJ_FLAG_TAKEN: u8 = 0;
+const OBJ_FLAG_DROPPED: u8 = 1;
+const OBJ_FLAG_RETURNED: u8 = 2;
+const OBJ_FLAG_CAPTURED: u8 = 3;
+const OBJ_POINT_CAPTURED: u8 = 4;
+const OBJ_TURKEY: u8 = 5;
+const NO_INDEX: u8 = 0xff;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScoreEntry {
     pub player_id: u8,
@@ -561,7 +633,14 @@ pub enum ServerMsg {
     /// The map's barrel `barrel` blew up, its blast at `pos`, the middle of
     /// the barrel. It's gone until it comes back in `Pickups`.
     BarrelExploded { barrel: u8, pos: [f32; 3] },
-    Snapshot { tick: u32, last_input_seq: u32, entities: Vec<EntityState>, vehicles: Vec<VehicleState> },
+    Snapshot {
+        tick: u32,
+        last_input_seq: u32,
+        entities: Vec<EntityState>,
+        vehicles: Vec<VehicleState>,
+        objectives: Objectives,
+    },
+    Objective(ObjectiveEvent),
     /// Only to bots: how well to play, 0..=MAX_BOT_SKILL. Comes after
     /// `Welcome` and again at the start of every round.
     BotSkill { skill: u8 },
@@ -804,6 +883,22 @@ impl ServerMsg {
             ID_ROCKET_EXPLODED => ServerMsg::RocketExploded { rocket: r.u16()?, pos: r.vec3()?, hit: r.u8()? != 0 },
             ID_BARREL_EXPLODED => ServerMsg::BarrelExploded { barrel: r.u8()?, pos: r.vec3()? },
             ID_BOT_SKILL => ServerMsg::BotSkill { skill: r.u8()? },
+            ID_OBJECTIVE => {
+                let (kind, who, index) = (r.u8()?, r.player()?, r.u8()?);
+                let need = |v: Option<u8>| v.ok_or(DecodeError);
+                ServerMsg::Objective(match kind {
+                    OBJ_FLAG_TAKEN => ObjectiveEvent::FlagTaken { player: need(who)?, flag: index },
+                    OBJ_FLAG_DROPPED => ObjectiveEvent::FlagDropped { player: need(who)?, flag: index },
+                    OBJ_FLAG_RETURNED => ObjectiveEvent::FlagReturned { player: who, flag: index },
+                    OBJ_FLAG_CAPTURED => ObjectiveEvent::FlagCaptured { player: need(who)?, flag: index },
+                    OBJ_POINT_CAPTURED => match who {
+                        Some(team) if (team as usize) < TEAMS.len() => ObjectiveEvent::PointCaptured { team, point: index },
+                        _ => return Err(DecodeError),
+                    },
+                    OBJ_TURKEY if index == NO_INDEX => ObjectiveEvent::Turkey { player: who },
+                    _ => return Err(DecodeError),
+                })
+            }
             ID_MAP_DATA => ServerMsg::MapData { name: r.str()?, mode: r.str()?, hash: r.u32()?, source: r.long_str()? },
             ID_SPAWNED => ServerMsg::Spawned { player_id: r.u8()?, pos: r.vec3()?, yaw: r.f32()? },
             ID_SCOREBOARD => {
@@ -883,7 +978,19 @@ impl ServerMsg {
                         aim: [r.f32()?, r.f32()?],
                     });
                 }
-                ServerMsg::Snapshot { tick, last_input_seq, entities, vehicles }
+                let turkey = r.player()?;
+                let count = r.u8()?;
+                let mut flags = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    flags.push(FlagState { carrier: r.player()?, home: r.flag()?, pos: r.vec3()? });
+                }
+                let count = r.u8()?;
+                let mut points = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    points.push(PointState { owner: r.team()?, capturer: r.team()?, progress: r.u8()? });
+                }
+                let objectives = Objectives { turkey, flags, points };
+                ServerMsg::Snapshot { tick, last_input_seq, entities, vehicles, objectives }
             }
             _ => return Err(DecodeError),
         };
@@ -964,6 +1071,20 @@ impl ServerMsg {
                 w.u8(ID_BOT_SKILL);
                 w.u8(*skill);
             }
+            ServerMsg::Objective(event) => {
+                let (kind, who, index) = match *event {
+                    ObjectiveEvent::FlagTaken { player, flag } => (OBJ_FLAG_TAKEN, Some(player), flag),
+                    ObjectiveEvent::FlagDropped { player, flag } => (OBJ_FLAG_DROPPED, Some(player), flag),
+                    ObjectiveEvent::FlagReturned { player, flag } => (OBJ_FLAG_RETURNED, player, flag),
+                    ObjectiveEvent::FlagCaptured { player, flag } => (OBJ_FLAG_CAPTURED, Some(player), flag),
+                    ObjectiveEvent::PointCaptured { team, point } => (OBJ_POINT_CAPTURED, Some(team), point),
+                    ObjectiveEvent::Turkey { player } => (OBJ_TURKEY, player, NO_INDEX),
+                };
+                w.u8(ID_OBJECTIVE);
+                w.u8(kind);
+                w.u8(who.unwrap_or(NO_PLAYER));
+                w.u8(index);
+            }
             ServerMsg::MapData { name, mode, hash, source } => {
                 w.u8(ID_MAP_DATA);
                 w.str(name);
@@ -1008,7 +1129,7 @@ impl ServerMsg {
                 w.u8(u8::try_from(barrels.len()).expect("over 255 barrels"));
                 barrels.iter().for_each(|&there| w.u8(there.into()));
             }
-            ServerMsg::Snapshot { tick, last_input_seq, entities, vehicles } => {
+            ServerMsg::Snapshot { tick, last_input_seq, entities, vehicles, objectives } => {
                 w.u8(ID_SNAPSHOT);
                 w.u32(*tick);
                 w.u32(*last_input_seq);
@@ -1041,6 +1162,19 @@ impl ServerMsg {
                     w.u16(v.health);
                     w.u32(v.colour);
                     v.aim.iter().for_each(|&a| w.f32(a));
+                }
+                w.u8(objectives.turkey.unwrap_or(NO_PLAYER));
+                w.u8(u8::try_from(objectives.flags.len()).expect("over 255 flags"));
+                for f in &objectives.flags {
+                    w.u8(f.carrier.unwrap_or(NO_PLAYER));
+                    w.u8(f.home.into());
+                    w.vec3(f.pos);
+                }
+                w.u8(u8::try_from(objectives.points.len()).expect("over 255 points"));
+                for p in &objectives.points {
+                    w.u8(p.owner.unwrap_or(NO_TEAM));
+                    w.u8(p.capturer.unwrap_or(NO_TEAM));
+                    w.u8(p.progress);
                 }
             }
         }
@@ -1140,6 +1274,14 @@ mod tests {
             },
             ServerMsg::RocketExploded { rocket: 65535, pos: [1.0, 7.6, -10.0], hit: true },
             ServerMsg::BarrelExploded { barrel: 63, pos: [4.0, 0.5, -2.0] },
+            ServerMsg::Objective(ObjectiveEvent::FlagTaken { player: 3, flag: 1 }),
+            ServerMsg::Objective(ObjectiveEvent::FlagDropped { player: 3, flag: 1 }),
+            ServerMsg::Objective(ObjectiveEvent::FlagReturned { player: None, flag: 0 }),
+            ServerMsg::Objective(ObjectiveEvent::FlagReturned { player: Some(4), flag: 0 }),
+            ServerMsg::Objective(ObjectiveEvent::FlagCaptured { player: 5, flag: 1 }),
+            ServerMsg::Objective(ObjectiveEvent::PointCaptured { team: 1, point: 2 }),
+            ServerMsg::Objective(ObjectiveEvent::Turkey { player: Some(7) }),
+            ServerMsg::Objective(ObjectiveEvent::Turkey { player: None }),
             ServerMsg::MapData { name: "arena".into(), mode: "free-for-all".into(), hash: 7, source: "x\n".repeat(40_000) },
             ServerMsg::Spawned { player_id: 3, pos: [1.0, 0.0, 2.0], yaw: 1.5 },
             ServerMsg::Scoreboard {
@@ -1241,6 +1383,24 @@ mod tests {
                     colour: 0x123456,
                     aim: [-2.5, 0.3],
                 }],
+                objectives: Objectives::default(),
+            },
+            ServerMsg::Snapshot {
+                tick: 6,
+                last_input_seq: 0,
+                entities: vec![],
+                vehicles: vec![],
+                objectives: Objectives {
+                    turkey: Some(2),
+                    flags: vec![
+                        FlagState { carrier: None, home: true, pos: [1.0, 0.0, 2.0] },
+                        FlagState { carrier: Some(4), home: false, pos: [3.0, 1.5, -2.0] },
+                    ],
+                    points: vec![
+                        PointState { owner: None, capturer: Some(1), progress: 128 },
+                        PointState { owner: Some(0), capturer: None, progress: 0 },
+                    ],
+                },
             },
         ];
         for m in msgs {
@@ -1266,6 +1426,9 @@ mod tests {
         assert!(ServerMsg::decode(&[ID_PICKUPS, 0, 0]).is_err(), "no barrel count");
         assert!(ServerMsg::decode(&[ID_PICKUPS, 0, 0, 1, 2]).is_err(), "barrel neither there nor gone");
         assert!(ServerMsg::decode(&[ID_KILLED, 1, 2, 5]).is_err(), "unknown kill cause");
+        assert!(ServerMsg::decode(&[ID_OBJECTIVE, 6, 1, 0]).is_err(), "unknown objective event");
+        assert!(ServerMsg::decode(&[ID_OBJECTIVE, OBJ_FLAG_TAKEN, NO_PLAYER, 0]).is_err(), "nobody took the flag");
+        assert!(ServerMsg::decode(&[ID_OBJECTIVE, OBJ_POINT_CAPTURED, 2, 0]).is_err(), "unknown team");
     }
 
     #[test]

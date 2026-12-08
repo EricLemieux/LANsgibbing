@@ -3,6 +3,8 @@
 [ext_resource type="Script" uid="uid://dqr42n6etm5mf" path="res://tools/spawn_point.gd" id="1_ygy4d"]
 [ext_resource type="Script" uid="uid://dce84yvsfinft" path="res://tools/weapon_spawner.gd" id="2_wspwn"]
 [ext_resource type="Script" uid="uid://drfu57wk31qq" path="res://tools/health_pack.gd" id="3_hpack"]
+[ext_resource type="Script" path="res://tools/flag_base.gd" id="4_xoip4"]
+[ext_resource type="Script" path="res://tools/control_point.gd" id="5_u7j6k"]
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass0"]
 albedo_color = Color(0.69921875, 0.5840747, 0.46432495, 1)
@@ -4393,3 +4395,26 @@ script = ExtResource("3_hpack")
 [node name="HealthPack7" type="Marker3D" parent="HealthPacks" unique_id=949126445]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 24, 13, -26.5)
 script = ExtResource("3_hpack")
+
+[node name="Objectives" type="Node3D" parent="." unique_id=370464364]
+
+[node name="RedFlag" type="Marker3D" parent="Objectives" unique_id=687493758]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6, 15, 10)
+script = ExtResource("4_xoip4")
+
+[node name="BlueFlag" type="Marker3D" parent="Objectives" unique_id=1617426122]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8, 11, -40)
+script = ExtResource("4_xoip4")
+team = 1
+
+[node name="PointA" type="Marker3D" parent="Objectives" unique_id=1383510115]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 44.5, 13, -39.5)
+script = ExtResource("5_u7j6k")
+
+[node name="PointB" type="Marker3D" parent="Objectives" unique_id=1902528367]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 13, 0)
+script = ExtResource("5_u7j6k")
+
+[node name="PointC" type="Marker3D" parent="Objectives" unique_id=933734715]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10.5, 13, -35)
+script = ExtResource("5_u7j6k")

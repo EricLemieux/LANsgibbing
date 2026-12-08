@@ -39,6 +39,12 @@ extends RefCounted
 ##   health pack sitting at its origin.
 ## - Every Barrel node (tools/barrel.gd; Add Node > Barrel) is an explosive
 ##   barrel standing on its origin.
+## - Every FlagBase node (tools/flag_base.gd; Add Node > FlagBase) is its
+##   team's capture-the-flag base, the flag standing on its origin. At most
+##   one per team.
+## - Every ControlPoint node (tools/control_point.gd; Add Node >
+##   ControlPoint) is a conquest point on the ground at its origin, named A,
+##   B, C and so on in scene tree order. At most 8.
 ## - Every OmniLight3D is a light, drawn only by clients, reaching its range
 ##   (at most 50 m) in its colour.
 ## - The scene root's SKY metadata, "day" or "night", picks the map's sky; a
@@ -54,6 +60,10 @@ const SpawnerScript := preload("res://tools/weapon_spawner.gd")
 const VehicleSpawnerScript := preload("res://tools/vehicle_spawner.gd")
 const HealthPackScript := preload("res://tools/health_pack.gd")
 const BarrelScript := preload("res://tools/barrel.gd")
+const FlagBaseScript := preload("res://tools/flag_base.gd")
+const ControlPointScript := preload("res://tools/control_point.gd")
+## Conquest points a map can have; see map.rs.
+const MAX_POINTS := 8
 const DECIMALS := 0.001
 ## Hull vertices are written to this step, finer than boxes, so big faces
 ## stay flat within the parser's tolerance.
@@ -70,7 +80,7 @@ const DECOR := "decor"
 const SKY := "sky"
 
 ## What a node in a map scene becomes in the map file.
-enum Kind { NONE, BOX, SPAWN, WEAPON, VEHICLE, HEALTH, BARREL, HULL, LIGHT }
+enum Kind { NONE, BOX, SPAWN, WEAPON, VEHICLE, HEALTH, BARREL, HULL, LIGHT, FLAG, POINT }
 
 
 static func kind_of(node: Node) -> Kind:
@@ -86,6 +96,10 @@ static func kind_of(node: Node) -> Kind:
 		return Kind.HEALTH
 	if node.get_script() == BarrelScript:
 		return Kind.BARREL
+	if node.get_script() == FlagBaseScript:
+		return Kind.FLAG
+	if node.get_script() == ControlPointScript:
+		return Kind.POINT
 	if node is OmniLight3D:
 		return Kind.LIGHT
 	if node.get_script() == SpawnPointScript or (node is Marker3D and node.get_script() == null and node.name.begins_with("Spawn")):
@@ -145,8 +159,15 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 	var health_packs: Array[Vector3] = []
 	var barrels: Array[Vector3] = []
 	var lights: Array[Dictionary] = []  # {pos: Vector3, range: float, colour: Color}
+	var flags: Array[Dictionary] = []  # {pos: Vector3, team: String}
+	var points: Array[Vector3] = []
 	var errors: Array[String] = []
-	_collect(root, boxes, hulls, spawns, weapons, vehicles, health_packs, barrels, lights, errors)
+	_collect(root, boxes, hulls, spawns, weapons, vehicles, health_packs, barrels, lights, flags, points, errors)
+	for team in P.TEAMS:
+		if flags.filter(func(f: Dictionary) -> bool: return f.team == team.name).size() > 1:
+			errors.append("more than one %s flag" % team.name)
+	if points.size() > MAX_POINTS:
+		errors.append("more than %d points" % MAX_POINTS)
 	var sky: String = root.get_meta(SKY, "day")
 	if sky != "day" and sky != "night":
 		errors.append("the root's %s metadata must be day or night, not %s" % [SKY, sky])
@@ -223,6 +244,10 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 		lines.append("health %s" % _nums([pos.x, pos.y, pos.z]))
 	for pos in barrels:
 		lines.append("barrel %s" % _nums([pos.x, pos.y, pos.z]))
+	for f in flags:
+		lines.append("flag %s %s" % [_nums([f.pos.x, f.pos.y, f.pos.z]), f.team])
+	for pos in points:
+		lines.append("point %s" % _nums([pos.x, pos.y, pos.z]))
 	for l in lights:
 		lines.append("light %s colour %s" % [_nums([l.pos.x, l.pos.y, l.pos.z, l.range]), l.colour.to_html(false)])
 
@@ -231,12 +256,12 @@ static func write(root: Node, out: String, source: String) -> Dictionary:
 		return {"ok": false, "message": "can't write %s: %s" % [out, error_string(FileAccess.get_open_error())]}
 	f.store_string("\n".join(lines) + "\n")
 	f.close()
-	return {"ok": true, "message": "wrote %s: %d boxes (%d rotated), %d hulls, %d coloured, %d decoration, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels, %d lights%s" % [
+	return {"ok": true, "message": "wrote %s: %d boxes (%d rotated), %d hulls, %d coloured, %d decoration, %d spawns, %d weapon spawners, %d vehicle spawners, %d health packs, %d barrels, %d flags, %d points, %d lights%s" % [
 		out, boxes.size(), rotated, hulls.size(), coloured, decor, spawns.size(), weapons.size(), vehicles.size(), health_packs.size(), barrels.size(),
-		lights.size(), ", night" if sky == "night" else ""]}
+		flags.size(), points.size(), lights.size(), ", night" if sky == "night" else ""]}
 
 
-static func _collect(node: Node, boxes: Array[Dictionary], hulls: Array[Dictionary], spawns: Array[Dictionary], weapons: Array[Dictionary], vehicles: Array[Dictionary], health_packs: Array[Vector3], barrels: Array[Vector3], lights: Array[Dictionary], errors: Array[String]) -> void:
+static func _collect(node: Node, boxes: Array[Dictionary], hulls: Array[Dictionary], spawns: Array[Dictionary], weapons: Array[Dictionary], vehicles: Array[Dictionary], health_packs: Array[Vector3], barrels: Array[Vector3], lights: Array[Dictionary], flags: Array[Dictionary], points: Array[Vector3], errors: Array[String]) -> void:
 	match kind_of(node):
 		Kind.HULL:
 			var h := hull_of(node)
@@ -278,6 +303,12 @@ static func _collect(node: Node, boxes: Array[Dictionary], hulls: Array[Dictiona
 			health_packs.append(_scene_transform(node).origin)
 		Kind.BARREL:
 			barrels.append(_scene_transform(node).origin)
+		Kind.FLAG:
+			if node.team_name().is_empty():
+				errors.append("%s: no team with ID %d" % [node.name, node.team])
+			flags.append({"pos": _scene_transform(node).origin, "team": node.team_name()})
+		Kind.POINT:
+			points.append(_scene_transform(node).origin)
 		Kind.LIGHT:
 			if not (node.omni_range > 0.0 and node.omni_range <= MapScript.MAX_LIGHT_RANGE):
 				errors.append("%s: a light's range must be above 0 and at most %s m" % [node.name, MapScript.MAX_LIGHT_RANGE])
@@ -292,7 +323,7 @@ static func _collect(node: Node, boxes: Array[Dictionary], hulls: Array[Dictiona
 				# Weapon spawners used to be markers named for their weapon.
 				errors.append("%s: a plain Marker3D isn't a weapon spawner; use a WeaponSpawner node" % node.name)
 	for child in node.get_children():
-		_collect(child, boxes, hulls, spawns, weapons, vehicles, health_packs, barrels, lights, errors)
+		_collect(child, boxes, hulls, spawns, weapons, vehicles, health_packs, barrels, lights, flags, points, errors)
 
 
 ## A mesh node's shape in the scene as a hull: {aabb, verts, faces}, each

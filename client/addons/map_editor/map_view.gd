@@ -42,6 +42,7 @@ const WEAPON_COLOUR := Color(1, 0.85, 0.2)
 const VEHICLE_COLOUR := Color(0.55, 0.8, 1)
 const HEALTH_COLOUR := Color(1, 0.3, 0.3)
 const BARREL_COLOUR := Color(1, 0.45, 0.2)
+const POINT_COLOUR := Color(0.85, 0.85, 0.85)
 ## The player's collision box at a spawn, the space a weapon pad and its
 ## floating gun take (client/game/level.gd draws them), a health pack's
 ## box, which its plus turns inside, and the box around a barrel.
@@ -53,6 +54,10 @@ const HEALTH_BOX := AABB(Vector3(-P.HEALTH_PACK_HALF_WIDTH, 0, -P.HEALTH_PACK_HA
 const BARREL_BOX := AABB(Vector3(-P.BARREL_RADIUS, 0, -P.BARREL_RADIUS),
 	Vector3(P.BARREL_RADIUS * 2, P.BARREL_HEIGHT, P.BARREL_RADIUS * 2))
 const LIGHT_BOX := AABB(Vector3(-0.2, -0.2, -0.2), Vector3(0.4, 0.4, 0.4))
+## A flag's pole and cloth, and the middle of a conquest point, where its
+## label stands.
+const FLAG_BOX := AABB(Vector3(-0.1, 0, -0.1), Vector3(0.95, 2.2, 0.2))
+const POINT_BOX := AABB(Vector3(-0.5, 0, -0.5), Vector3(1.0, 3.0, 1.0))
 ## Gizmo length as a share of the view's height.
 const GIZMO_SHARE := 0.12
 ## How near the mouse must be to a handle, in pixels.
@@ -639,6 +644,10 @@ func _shapes(node: Node3D, kind: int) -> Array:
 			return [[Transform3D(Basis(), node.global_position), BARREL_BOX]]
 		MapExport.Kind.LIGHT:
 			return [[Transform3D(Basis(), node.global_position), LIGHT_BOX]]
+		MapExport.Kind.FLAG:
+			return [[Transform3D(Basis(), node.global_position), FLAG_BOX]]
+		MapExport.Kind.POINT:
+			return [[Transform3D(Basis(), node.global_position), POINT_BOX]]
 		MapExport.Kind.VEHICLE:
 			var out := []
 			var stats: Dictionary = P.VEHICLES.get(node.kind, {})
@@ -662,7 +671,7 @@ func _shapes_under(node: Node) -> Array:
 
 
 ## The node under the mouse and where the ray meets it: {node, point}, or
-## empty. A node inside a blueprint copy picks the copy, which moves as one. Spawns, weapons, health packs and barrels are drawn through walls,
+## empty. A node inside a blueprint copy picks the copy, which moves as one. Spawns, weapons, health packs, barrels, flags and points are drawn through walls,
 ## so they win over blocks and vehicles; otherwise the nearest wins, and a
 ## selected node wins a tie, so a duplicate on top of its original can be
 ## dragged off it.
@@ -674,7 +683,8 @@ func _pick(m: Vector2) -> Dictionary:
 	var best_t := INF
 	var best_marker := false
 	for item in _items:
-		var marker: bool = item.kind in [MapExport.Kind.SPAWN, MapExport.Kind.WEAPON, MapExport.Kind.HEALTH, MapExport.Kind.BARREL]
+		var marker: bool = item.kind in [MapExport.Kind.SPAWN, MapExport.Kind.WEAPON, MapExport.Kind.HEALTH, MapExport.Kind.BARREL,
+			MapExport.Kind.FLAG, MapExport.Kind.POINT]
 		if best_marker and not marker:
 			continue
 		for s in _shapes(item.node, item.kind):
@@ -728,7 +738,7 @@ func _gizmo_axes(node: Node3D) -> Basis:
 	return node.global_basis.orthonormalized() if local_space else Basis()
 
 
-## Spawns, weapons, health packs, barrels and vehicles only turn about Y, so only
+## Spawns, weapons, health packs, barrels, flags, points and vehicles only turn about Y, so only
 ## that ring shows unless a block or group is selected.
 func _ring_axes() -> Array[int]:
 	for node in _transformable():
@@ -1062,6 +1072,14 @@ func _arrow(from: Vector3, dir: Vector3, colour: Color) -> void:
 	_line(tip, tip - dir * 0.35 - side, colour, 2)
 
 
+## A level circle round `centre`, `radius` across.
+func _circle(centre: Vector3, radius: float, colour: Color) -> void:
+	for n in 48:
+		var a := TAU * n / 48
+		var b := TAU * (n + 1) / 48
+		_line(centre + Vector3(cos(a), 0, sin(a)) * radius, centre + Vector3(cos(b), 0, sin(b)) * radius, colour)
+
+
 func _draw_overlay() -> void:
 	if not _has_root():
 		return
@@ -1098,6 +1116,14 @@ func _draw_overlay() -> void:
 						_line(p + Vector3(cos(a) * r, y, sin(a) * r), p + Vector3(cos(b) * r, y, sin(b) * r), BARREL_COLOUR)
 			MapExport.Kind.VEHICLE:
 				_arrow(p, _flat_forward(node) * 3.0, VEHICLE_COLOUR)
+			MapExport.Kind.FLAG:
+				# The pole and the circle a player touches it from.
+				var colour := Color.hex(P.TEAMS[node.team].colour << 8 | 0xff) if node.team < P.TEAMS.size() else Color.WHITE
+				_line(p, p + Vector3.UP * 2.2, colour, 2)
+				_circle(p, P.FLAG_RADIUS, colour)
+			MapExport.Kind.POINT:
+				_circle(p, P.POINT_RADIUS, POINT_COLOUR)
+				_line(p, p + Vector3.UP * 3.0, POINT_COLOUR)
 	var selected := _selected()
 	if _hover != null and is_instance_valid(_hover) and _hover.is_inside_tree() and _hover not in selected and _drag.is_empty():
 		for s in _shapes_under(_hover):

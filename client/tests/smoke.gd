@@ -8,7 +8,8 @@ extends Node
 ## Headless Godot draws nothing, but every script still runs. Once joined, the
 ## driver fakes one of each event the client draws (a shot into a wall and one
 ## into a player, a rocket, a burning car, a barrel going off, a kill, an
-## intermission, a map change) by emitting Net's own signals, so it uses no names inside the
+## intermission, a map change, and each objective mode's flags, points,
+## turkey and news on the map's flags and points) by emitting Net's own signals, so it uses no names inside the
 ## client. The bots supply real ones. AI bots never sprint or crouch, so it
 ## also marks some of them as doing so in each snapshot, before the game
 ## sees it (this node is ready, and connects, before the main scene). It
@@ -52,7 +53,7 @@ func _run() -> void:
 	var host_port := address.rsplit(":", true, 1)
 	if not await _until(func() -> bool: return not _others.is_empty() and not _vehicles.is_empty(), "joined with bots and vehicles"):
 		return
-	_fake_events()
+	await _fake_events()
 	for i in 2:
 		_press(KEY_ESCAPE)
 		await get_tree().process_frame
@@ -67,7 +68,7 @@ func _run() -> void:
 	Net.connect_to_server(host_port[0], host_port[1].to_int(), "smoke")
 	if not await _until(func() -> bool: return _tick > 0 and not _others.is_empty(), "joined again"):
 		return
-	_fake_events()
+	await _fake_events()
 	await _sleep(PLAY_SECONDS)
 
 	# Back as a spectator.
@@ -79,7 +80,7 @@ func _run() -> void:
 	Net.connect_to_server(host_port[0], host_port[1].to_int(), "smoke", P.NO_COLOUR, true)
 	if not await _until(func() -> bool: return _tick > 0 and not _others.is_empty() and Net.spectating, "spectating"):
 		return
-	_fake_events()
+	await _fake_events()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	for action in ["fire", "fire", "swap", "zoom", "swap", "interact"]:
 		_action(action)
@@ -119,10 +120,37 @@ func _fake_events() -> void:
 	Net.scoreboard.emit(rows, [2, 3])
 	Net.match_state.emit(P.PHASE_INTERMISSION, _tick + 30, 20, -1, 1)
 	Net.match_state.emit(P.PHASE_PLAYING, _tick + 3000, 20, -1, -1)
+	# Capture the flag: one flag carried by someone else, one by us, then
+	# dropped; conquest: a point taken and one being taken. The map needs
+	# flags and points for these to be drawn.
+	Net.map_loaded.emit(Net.map, "capture-the-flag")
+	var flags := []
+	for base in Net.map.flags:
+		flags.append({"carrier": other, "home": false, "pos": base.pos})
+	if not flags.is_empty():
+		flags[-1].carrier = me
+	Net.objectives.emit(-1, flags, [])
+	await get_tree().process_frame
+	for kind in [P.OBJ_FLAG_TAKEN, P.OBJ_FLAG_DROPPED, P.OBJ_FLAG_RETURNED, P.OBJ_FLAG_CAPTURED]:
+		Net.objective_event.emit(kind, me, 0)
+	Net.objective_event.emit(P.OBJ_FLAG_RETURNED, -1, 0)
+	Net.map_loaded.emit(Net.map, "conquest")
+	var points := []
+	for i in Net.map.points.size():
+		points.append({"owner": i % 2, "capturer": 1 - i % 2, "progress": 0.4})
+	Net.objectives.emit(-1, [], points)
+	Net.objective_event.emit(P.OBJ_POINT_CAPTURED, 1, 0)
+	await get_tree().process_frame
 	for row in rows:
 		row.team = -1
 	Net.scoreboard.emit(rows, [])
+	Net.map_loaded.emit(Net.map, "turkey-hunt")
+	for turkey in [other, me, -1]:
+		Net.objectives.emit(turkey, [], [])
+		Net.objective_event.emit(P.OBJ_TURKEY, turkey, 0xff)
+		await get_tree().process_frame
 	Net.map_loaded.emit(Net.map, "free-for-all")
+	Net.objectives.emit(-1, [], [])
 
 
 ## Presses and lets go of a key.

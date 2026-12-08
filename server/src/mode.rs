@@ -4,9 +4,19 @@
 
 use std::collections::BTreeMap;
 
-use crate::protocol::TEAMS;
-use crate::protocol::Weapon;
-use crate::sim::{SpawnWeapon, WeaponRules};
+use crate::map::{Map, Vec3};
+use crate::protocol::{
+    FlagState, ObjectiveEvent, Objectives, PointState, Weapon, CAPTURE_TICKS, FLAG_RADIUS, FLAG_RETURN_TICKS,
+    POINT_HEIGHT, POINT_RADIUS, POINT_SCORE_TICKS, TEAMS, TICK_RATE,
+};
+use crate::sim::{SpawnWeapon, WeaponRules, World};
+
+/// Capture the flag: what a player scores for bringing a flag home, and for
+/// returning their own.
+const CAPTURE_SCORE: i16 = 5;
+const RETURN_SCORE: i16 = 2;
+/// Conquest: what each player on a point scores when their team takes it.
+const POINT_SCORE: i16 = 3;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScoreRow {
@@ -48,12 +58,27 @@ pub struct Rules {
 }
 
 /// Every mode by name, with a line about it for the web admin.
-pub const MODES: [(&str, &str); 2] = [
+pub const MODES: [(&str, &str); 5] = [
     ("free-for-all", "Everyone for themselves, spawning with a random weapon. Each kill scores 1, and the first to the score limit wins."),
     (
         "team-deathmatch",
         "Red against blue. Each kill scores 1 for the killer's team, and the first team to the score limit wins. \
          Teammates can't hurt each other.",
+    ),
+    (
+        "capture-the-flag",
+        "Red against blue. Take the other team's flag from its base and bring it to yours while your own is home. \
+         Each capture scores 1 for the team. Needs a map with a flag for each team.",
+    ),
+    (
+        "conquest",
+        "Red against blue over the map's points. Stand on one with nobody from the other team to take it. \
+         Every point a team holds scores it 1 every 10 seconds. Needs a map with points.",
+    ),
+    (
+        "turkey-hunt",
+        "Everyone for themselves. The first to make a kill is the turkey, and whoever kills the turkey takes over. \
+         Each second as the turkey scores 1.",
     ),
 ];
 
@@ -62,8 +87,25 @@ pub fn new(name: &str, rules: Rules) -> Option<Box<dyn GameMode>> {
     Some(match name {
         "free-for-all" => Box::new(FreeForAll(rules)),
         "team-deathmatch" => Box::new(TeamDeathmatch(rules)),
+        "capture-the-flag" => Box::new(CaptureTheFlag { rules, flags: Vec::new(), events: Vec::new() }),
+        "conquest" => Box::new(Conquest { rules, points: Vec::new(), events: Vec::new() }),
+        "turkey-hunt" => Box::new(TurkeyHunt { rules, turkey: None, ticks: 0, events: Vec::new() }),
         _ => return None,
     })
+}
+
+/// Why the mode called `name` can't be played on `map`, if it can't: capture
+/// the flag needs a flag for every team, and conquest at least one point.
+pub fn check(name: &str, map: &Map) -> Result<(), String> {
+    match name {
+        "capture-the-flag" if map.flags.len() < TEAMS.len() => {
+            Err(format!("{} has no flag for each team, so capture-the-flag can't be played there.", map.name))
+        }
+        "conquest" if map.points.is_empty() => {
+            Err(format!("{} has no points, so conquest can't be played there.", map.name))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// What players in the mode called `name` spawn holding, primary and
@@ -72,16 +114,22 @@ pub fn new(name: &str, rules: Rules) -> Option<Box<dyn GameMode>> {
 pub fn loadout(name: &str) -> [SpawnWeapon; 2] {
     match name {
         "free-for-all" => [SpawnWeapon::Random, SpawnWeapon::Fixed(Weapon::Pistol)],
-        "team-deathmatch" => [SpawnWeapon::Fixed(Weapon::Rifle), SpawnWeapon::Fixed(Weapon::Pistol)],
+        "team-deathmatch" | "capture-the-flag" | "conquest" => {
+            [SpawnWeapon::Fixed(Weapon::Rifle), SpawnWeapon::Fixed(Weapon::Pistol)]
+        }
+        "turkey-hunt" => [SpawnWeapon::Random, SpawnWeapon::Fixed(Weapon::Pistol)],
         _ => [SpawnWeapon::Nothing; 2],
     }
 }
 
-/// Kills to win a round in the mode called `name` (a team's, in a team
-/// mode), unless `--score-limit` or the web admin's settings say otherwise.
+/// The score that wins a round in the mode called `name` (a team's, in a
+/// team mode), unless `--score-limit` or the web admin's settings say
+/// otherwise: kills, captures, points or seconds as the turkey.
 pub fn score_limit(name: &str) -> i16 {
     match name {
-        "team-deathmatch" => 100,
+        "team-deathmatch" | "conquest" => 100,
+        "capture-the-flag" => 3,
+        "turkey-hunt" => 90,
         _ => 20,
     }
 }
@@ -101,6 +149,22 @@ pub trait GameMode: Send {
     fn on_kill(&mut self, scores: &mut Scores, teams: &mut [i16], killer: u8, victim: u8);
     /// Checked every tick while a round is being played.
     fn round_end(&self, scores: &Scores, teams: &[i16], elapsed_ticks: u32) -> Option<RoundEnd>;
+    /// Puts the objectives back where `map` starts them, for a new round.
+    fn start(&mut self, _map: &Map) {}
+    /// Called every tick while a round is being played, after the world has
+    /// stepped and `Game` has counted its kills. Returns true if any score
+    /// changed.
+    fn tick(&mut self, _world: &World, _scores: &mut Scores, _teams: &mut [i16]) -> bool {
+        false
+    }
+    /// Where the objectives are, for snapshots.
+    fn objectives(&self) -> Objectives {
+        Objectives::default()
+    }
+    /// What happened to the objectives since the last call.
+    fn drain_events(&mut self) -> Vec<ObjectiveEvent> {
+        Vec::new()
+    }
 }
 
 /// Free-for-all: a kill scores 1, and players spawn with a random weapon
@@ -172,11 +236,404 @@ impl GameMode for TeamDeathmatch {
     }
 
     fn round_end(&self, _scores: &Scores, teams: &[i16], elapsed_ticks: u32) -> Option<RoundEnd> {
-        let teams = teams.iter().enumerate().map(|(t, &score)| (t as u8, score));
-        decide(&self.0, teams, elapsed_ticks).map(|end| match end {
-            Some(t) => RoundEnd::Winner(Side::Team(t)),
+        team_round_end(&self.0, teams, elapsed_ticks)
+    }
+}
+
+/// The round ends when a team reaches the score limit, or at the time limit
+/// with the leading team winning (a tie is a draw).
+fn team_round_end(rules: &Rules, teams: &[i16], elapsed_ticks: u32) -> Option<RoundEnd> {
+    let teams = teams.iter().enumerate().map(|(t, &score)| (t as u8, score));
+    decide(rules, teams, elapsed_ticks).map(|end| match end {
+        Some(t) => RoundEnd::Winner(Side::Team(t)),
+        None => RoundEnd::Draw,
+    })
+}
+
+/// Adds `points` to player `id`'s score, if they're in the game.
+fn add_score(scores: &mut Scores, id: u8, points: i16) {
+    if let Some(row) = scores.get_mut(&id) {
+        row.score = row.score.saturating_add(points);
+    }
+}
+
+/// Where a flag dropped at `pos` lands: on the first thing below it, inside
+/// the bounds.
+fn ground(map: &Map, pos: Vec3) -> Vec3 {
+    let p = map.clamp_to_bounds(pos);
+    let top = [p[0], p[1] + 0.1, p[2]];
+    [p[0], top[1] - map.raycast(top, [0.0, -1.0, 0.0], top[1]), p[2]]
+}
+
+/// True if a player at `pos` is close enough to a flag at `flag` to touch it.
+pub fn touches_flag(pos: Vec3, flag: Vec3) -> bool {
+    let (dx, dz) = (pos[0] - flag[0], pos[2] - flag[2]);
+    dx * dx + dz * dz <= FLAG_RADIUS * FLAG_RADIUS && (flag[1] - 1.0..=flag[1] + 2.0).contains(&pos[1])
+}
+
+/// True if a player at `pos` is on a conquest point at `point`.
+pub fn on_point(pos: Vec3, point: Vec3) -> bool {
+    let (dx, dz) = (pos[0] - point[0], pos[2] - point[2]);
+    dx * dx + dz * dz <= POINT_RADIUS * POINT_RADIUS && (point[1] - 1.0..=point[1] + POINT_HEIGHT).contains(&pos[1])
+}
+
+/// Where a capture-the-flag flag is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FlagAt {
+    Home,
+    /// `last` is where the carrier was at the end of the last tick, in case
+    /// they leave.
+    Carried { by: u8, last: Vec3 },
+    /// On the ground since tick `since`.
+    Dropped { pos: Vec3, since: u32 },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Flag {
+    team: u8,
+    base: Vec3,
+    at: FlagAt,
+}
+
+impl Flag {
+    fn pos(&self) -> Vec3 {
+        match self.at {
+            FlagAt::Home => self.base,
+            FlagAt::Carried { last, .. } => last,
+            FlagAt::Dropped { pos, .. } => pos,
+        }
+    }
+}
+
+/// Two teams, each with a flag at its base. A player on foot touching the
+/// other team's flag picks it up, and touching their own base with it while
+/// their own flag is home captures it: 1 for the team, CAPTURE_SCORE for
+/// them, and the flag goes home. A carrier who dies, leaves or gets into a
+/// vehicle drops it where they were. Touching your own dropped flag returns
+/// it home (RETURN_SCORE), and one left lying FLAG_RETURN_TICKS goes home by
+/// itself. Kills score 1 for the killer but nothing for the team. The round
+/// ends like team deathmatch's, on captures.
+pub struct CaptureTheFlag {
+    rules: Rules,
+    /// One per map flag base, in map order.
+    flags: Vec<Flag>,
+    events: Vec<ObjectiveEvent>,
+}
+
+impl GameMode for CaptureTheFlag {
+    fn name(&self) -> &'static str {
+        "capture-the-flag"
+    }
+
+    fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    fn rules_mut(&mut self) -> &mut Rules {
+        &mut self.rules
+    }
+
+    fn teams(&self) -> usize {
+        TEAMS.len()
+    }
+
+    fn on_kill(&mut self, scores: &mut Scores, _teams: &mut [i16], killer: u8, victim: u8) {
+        if killer != victim {
+            add_score(scores, killer, 1);
+        }
+    }
+
+    fn round_end(&self, _scores: &Scores, teams: &[i16], elapsed_ticks: u32) -> Option<RoundEnd> {
+        team_round_end(&self.rules, teams, elapsed_ticks)
+    }
+
+    fn start(&mut self, map: &Map) {
+        self.flags = map.flags.iter().map(|f| Flag { team: f.team, base: f.pos, at: FlagAt::Home }).collect();
+    }
+
+    fn tick(&mut self, world: &World, scores: &mut Scores, teams: &mut [i16]) -> bool {
+        let mut changed = false;
+        for (i, flag) in self.flags.iter_mut().enumerate() {
+            match flag.at {
+                FlagAt::Carried { by, last } => match world.player(by) {
+                    Some(p) if p.alive && p.vehicle.is_none() => flag.at = FlagAt::Carried { by, last: p.pos },
+                    p => {
+                        let pos = ground(&world.map, p.map_or(last, |p| p.pos));
+                        flag.at = FlagAt::Dropped { pos, since: world.tick };
+                        self.events.push(ObjectiveEvent::FlagDropped { player: by, flag: i as u8 });
+                    }
+                },
+                FlagAt::Dropped { since, .. } if world.tick.wrapping_sub(since) >= FLAG_RETURN_TICKS => {
+                    flag.at = FlagAt::Home;
+                    self.events.push(ObjectiveEvent::FlagReturned { player: None, flag: i as u8 });
+                }
+                _ => {}
+            }
+        }
+        for (id, p) in world.players() {
+            let Some(team) = p.team.filter(|_| p.alive && p.vehicle.is_none()) else { continue };
+            for i in 0..self.flags.len() {
+                let flag = self.flags[i];
+                if !touches_flag(p.pos, flag.pos()) {
+                    continue;
+                }
+                match flag.at {
+                    FlagAt::Home | FlagAt::Dropped { .. } if flag.team != team => {
+                        self.flags[i].at = FlagAt::Carried { by: id, last: p.pos };
+                        self.events.push(ObjectiveEvent::FlagTaken { player: id, flag: i as u8 });
+                    }
+                    FlagAt::Dropped { .. } => {
+                        self.flags[i].at = FlagAt::Home;
+                        self.events.push(ObjectiveEvent::FlagReturned { player: Some(id), flag: i as u8 });
+                        add_score(scores, id, RETURN_SCORE);
+                        changed = true;
+                    }
+                    FlagAt::Home if flag.team == team => {
+                        let carried = self.flags.iter().position(|f| matches!(f.at, FlagAt::Carried { by, .. } if by == id));
+                        if let Some(g) = carried {
+                            self.flags[g].at = FlagAt::Home;
+                            self.events.push(ObjectiveEvent::FlagCaptured { player: id, flag: g as u8 });
+                            add_score(scores, id, CAPTURE_SCORE);
+                            if let Some(total) = teams.get_mut(team as usize) {
+                                *total = total.saturating_add(1);
+                            }
+                            changed = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        changed
+    }
+
+    fn objectives(&self) -> Objectives {
+        let flags = self
+            .flags
+            .iter()
+            .map(|f| FlagState {
+                carrier: match f.at {
+                    FlagAt::Carried { by, .. } => Some(by),
+                    _ => None,
+                },
+                home: f.at == FlagAt::Home,
+                pos: f.pos(),
+            })
+            .collect();
+        Objectives { flags, ..Objectives::default() }
+    }
+
+    fn drain_events(&mut self) -> Vec<ObjectiveEvent> {
+        std::mem::take(&mut self.events)
+    }
+}
+
+/// A conquest point.
+#[derive(Debug, Clone, Copy)]
+struct Point {
+    pos: Vec3,
+    owner: Option<u8>,
+    /// The team taking it, and how many ticks' worth of the capture it's
+    /// done (out of CAPTURE_TICKS).
+    capturer: Option<u8>,
+    progress: u32,
+    /// Ticks its owner has held it.
+    held: u32,
+}
+
+/// Two teams and the map's points. Each tick, a point with living players of
+/// only one team on it moves toward that team: it pushes back the other
+/// team's capture, or else counts up toward its own at one tick per player
+/// on it (up to three), and at CAPTURE_TICKS the point is theirs, scoring
+/// POINT_SCORE for each of them there. Players of both teams on a point
+/// stop it moving. Nobody from the capturing team on it, it counts back
+/// down. Every point scores 1 for the team holding it each
+/// POINT_SCORE_TICKS. Kills score 1 for the killer but nothing for the team.
+/// The round ends like team deathmatch's, on points.
+pub struct Conquest {
+    rules: Rules,
+    points: Vec<Point>,
+    events: Vec<ObjectiveEvent>,
+}
+
+impl GameMode for Conquest {
+    fn name(&self) -> &'static str {
+        "conquest"
+    }
+
+    fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    fn rules_mut(&mut self) -> &mut Rules {
+        &mut self.rules
+    }
+
+    fn teams(&self) -> usize {
+        TEAMS.len()
+    }
+
+    fn on_kill(&mut self, scores: &mut Scores, _teams: &mut [i16], killer: u8, victim: u8) {
+        if killer != victim {
+            add_score(scores, killer, 1);
+        }
+    }
+
+    fn round_end(&self, _scores: &Scores, teams: &[i16], elapsed_ticks: u32) -> Option<RoundEnd> {
+        team_round_end(&self.rules, teams, elapsed_ticks)
+    }
+
+    fn start(&mut self, map: &Map) {
+        self.points =
+            map.points.iter().map(|&pos| Point { pos, owner: None, capturer: None, progress: 0, held: 0 }).collect();
+    }
+
+    fn tick(&mut self, world: &World, scores: &mut Scores, teams: &mut [i16]) -> bool {
+        let mut changed = false;
+        for (i, point) in self.points.iter_mut().enumerate() {
+            let on: Vec<(u8, u8)> = world
+                .players()
+                .filter(|(_, p)| p.alive && on_point(p.pos, point.pos))
+                .filter_map(|(id, p)| Some((id, p.team?)))
+                .collect();
+            let count = |t: u8| on.iter().filter(|&&(_, team)| team == t).count() as u32;
+            let present: Vec<u8> = (0..TEAMS.len() as u8).filter(|&t| count(t) > 0).collect();
+            match present[..] {
+                [t] if point.owner != Some(t) && point.capturer.is_none_or(|c| c == t) => {
+                    point.capturer = Some(t);
+                    point.progress += count(t).min(3);
+                    if point.progress >= CAPTURE_TICKS {
+                        (point.owner, point.capturer, point.progress, point.held) = (Some(t), None, 0, 0);
+                        self.events.push(ObjectiveEvent::PointCaptured { team: t, point: i as u8 });
+                        for &(id, _) in on.iter().filter(|&&(_, team)| team == t) {
+                            add_score(scores, id, POINT_SCORE);
+                        }
+                        changed = true;
+                    }
+                }
+                // The owner, or a team the other is taking it from, pushes
+                // the capture back.
+                [t] => {
+                    point.progress = point.progress.saturating_sub(count(t).min(3));
+                    if point.progress == 0 {
+                        point.capturer = (point.owner != Some(t)).then_some(t);
+                    }
+                }
+                [] => {
+                    point.progress = point.progress.saturating_sub(1);
+                    if point.progress == 0 {
+                        point.capturer = None;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(t) = point.owner {
+                point.held += 1;
+                if point.held.is_multiple_of(POINT_SCORE_TICKS)
+                    && let Some(total) = teams.get_mut(t as usize)
+                {
+                    *total = total.saturating_add(1);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    fn objectives(&self) -> Objectives {
+        let points = self
+            .points
+            .iter()
+            .map(|p| PointState {
+                owner: p.owner,
+                capturer: p.capturer,
+                progress: (p.progress.min(CAPTURE_TICKS) * 255 / CAPTURE_TICKS) as u8,
+            })
+            .collect();
+        Objectives { points, ..Objectives::default() }
+    }
+
+    fn drain_events(&mut self) -> Vec<ObjectiveEvent> {
+        std::mem::take(&mut self.events)
+    }
+}
+
+/// Everyone for themselves, and one of them is the turkey: nobody at first,
+/// then whoever makes the first kill, then whoever kills the turkey. A
+/// turkey who dies any other way, or leaves, leaves nobody the turkey until
+/// the next kill. Each second as the turkey scores 1, and the round ends
+/// like free-for-all's, on those scores.
+pub struct TurkeyHunt {
+    rules: Rules,
+    turkey: Option<u8>,
+    /// Ticks the turkey has been it since they last scored.
+    ticks: u32,
+    events: Vec<ObjectiveEvent>,
+}
+
+impl TurkeyHunt {
+    fn crown(&mut self, turkey: Option<u8>) {
+        if self.turkey != turkey {
+            (self.turkey, self.ticks) = (turkey, 0);
+            self.events.push(ObjectiveEvent::Turkey { player: turkey });
+        }
+    }
+}
+
+impl GameMode for TurkeyHunt {
+    fn name(&self) -> &'static str {
+        "turkey-hunt"
+    }
+
+    fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    fn rules_mut(&mut self) -> &mut Rules {
+        &mut self.rules
+    }
+
+    fn on_kill(&mut self, _scores: &mut Scores, _teams: &mut [i16], killer: u8, victim: u8) {
+        if killer != victim && self.turkey.is_none_or(|t| t == victim) {
+            self.crown(Some(killer));
+        } else if self.turkey == Some(victim) {
+            self.crown(None);
+        }
+    }
+
+    fn round_end(&self, scores: &Scores, _teams: &[i16], elapsed_ticks: u32) -> Option<RoundEnd> {
+        let scores = scores.iter().map(|(&id, r)| (id, r.score));
+        decide(&self.rules, scores, elapsed_ticks).map(|end| match end {
+            Some(id) => RoundEnd::Winner(Side::Player(id)),
             None => RoundEnd::Draw,
         })
+    }
+
+    fn start(&mut self, _map: &Map) {
+        self.crown(None);
+    }
+
+    fn tick(&mut self, world: &World, scores: &mut Scores, _teams: &mut [i16]) -> bool {
+        let Some(t) = self.turkey else { return false };
+        if world.player(t).is_none() {
+            self.crown(None);
+            return false;
+        }
+        self.ticks += 1;
+        if self.ticks < TICK_RATE as u32 {
+            return false;
+        }
+        self.ticks = 0;
+        add_score(scores, t, 1);
+        true
+    }
+
+    fn objectives(&self) -> Objectives {
+        Objectives { turkey: self.turkey, ..Objectives::default() }
+    }
+
+    fn drain_events(&mut self) -> Vec<ObjectiveEvent> {
+        std::mem::take(&mut self.events)
     }
 }
 
@@ -202,6 +659,8 @@ fn decide(rules: &Rules, sides: impl Iterator<Item = (u8, i16)>, elapsed_ticks: 
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn scores(rows: &[(u8, i16)]) -> Scores {
@@ -271,6 +730,247 @@ mod tests {
         for (name, _) in MODES {
             assert_eq!(new(name, rules()).map(|m| m.name()), Some(name));
         }
-        assert!(new("capture-the-flag", rules()).is_none());
+        assert!(new("king-of-the-hill", rules()).is_none());
+    }
+
+    /// Two flag bases 20 m apart on the X axis, three points down the Z axis
+    /// and a spawn for each team by its flag.
+    const OBJECTIVE_MAP: &str = "\
+lansgibbing-map 1
+name objectives
+bounds -30 -30 30 30
+spawn -18 0 0 0 red
+spawn 18 0 0 0 blue
+flag -20 0 0 red
+flag 20 0 0 blue
+point 0 0 -15
+point 0 0 0
+point 0 0 15
+";
+
+    /// A world on OBJECTIVE_MAP with players 0 and 2 on red and 1 on blue.
+    fn world() -> (World, Scores) {
+        let mut w = World::new(Arc::new(Map::parse(OBJECTIVE_MAP).unwrap()), WeaponRules::default());
+        let mut scores = Scores::new();
+        for (id, team) in [(0, 0), (1, 1), (2, 0)] {
+            w.add_player_on(id, format!("p{id}"), Some(team));
+            scores.insert(id, ScoreRow { team: Some(team), ..Default::default() });
+        }
+        (w, scores)
+    }
+
+    fn started(name: &str, w: &World) -> Box<dyn GameMode> {
+        let mut m = new(name, rules()).unwrap();
+        m.start(&w.map);
+        m
+    }
+
+    #[test]
+    fn objective_modes_need_their_objectives() {
+        let bare = Map::parse("lansgibbing-map 1\nname bare\nbounds -5 -5 5 5\nspawn 0 0 0 0\n").unwrap();
+        let full = Map::parse(OBJECTIVE_MAP).unwrap();
+        for (name, _) in MODES {
+            assert!(check(name, &full).is_ok(), "{name}");
+        }
+        assert!(check("capture-the-flag", &bare).unwrap_err().contains("no flag for each team"));
+        assert!(check("conquest", &bare).unwrap_err().contains("no points"));
+        assert!(check("turkey-hunt", &bare).is_ok());
+    }
+
+    #[test]
+    fn flags_are_taken_carried_and_captured() {
+        let (mut w, mut s) = world();
+        let mut m = started("capture-the-flag", &w);
+        let mut teams = [0, 0];
+        // Red's player 0 walks onto blue's flag and takes it.
+        w.teleport(0, [19.0, 0.0, 0.5], true);
+        assert!(!m.tick(&w, &mut s, &mut teams));
+        assert_eq!(m.drain_events(), [ObjectiveEvent::FlagTaken { player: 0, flag: 1 }]);
+        // It goes where they go.
+        w.teleport(0, [0.0, 0.0, 0.0], true);
+        m.tick(&w, &mut s, &mut teams);
+        assert_eq!(m.objectives().flags[1], FlagState { carrier: Some(0), home: false, pos: [0.0; 3] });
+        // At their own base, with their own flag home, it's a capture.
+        w.teleport(0, [-20.0, 0.0, 1.0], true);
+        assert!(m.tick(&w, &mut s, &mut teams));
+        assert_eq!(m.drain_events(), [ObjectiveEvent::FlagCaptured { player: 0, flag: 1 }]);
+        assert_eq!(teams, [1, 0]);
+        assert_eq!(s[&0].score, CAPTURE_SCORE);
+        assert!(m.objectives().flags.iter().all(|f| f.home && f.carrier.is_none()));
+    }
+
+    #[test]
+    fn no_capture_while_your_own_flag_is_away() {
+        let (mut w, mut s) = world();
+        let mut m = started("capture-the-flag", &w);
+        let mut teams = [0, 0];
+        w.teleport(0, [20.0, 0.0, 0.0], true);
+        w.teleport(1, [-20.0, 0.0, 0.0], true);
+        m.tick(&w, &mut s, &mut teams);
+        assert_eq!(m.objectives().flags.iter().map(|f| f.carrier).collect::<Vec<_>>(), [Some(1), Some(0)]);
+        w.teleport(0, [-20.0, 0.0, 0.0], true);
+        w.teleport(1, [5.0, 0.0, 0.0], true);
+        assert!(!m.tick(&w, &mut s, &mut teams));
+        assert_eq!(teams, [0, 0]);
+    }
+
+    #[test]
+    fn a_dead_carrier_drops_the_flag_which_goes_home_by_touch_or_time() {
+        let (mut w, mut s) = world();
+        let mut m = started("capture-the-flag", &w);
+        let mut teams = [0, 0];
+        w.teleport(0, [20.0, 0.0, 0.0], true);
+        m.tick(&w, &mut s, &mut teams);
+        // Killed in the air, they drop it on the floor below.
+        w.teleport(0, [10.0, 3.0, 0.0], false);
+        m.tick(&w, &mut s, &mut teams);
+        assert_eq!(m.drain_events()[1..], [ObjectiveEvent::FlagDropped { player: 0, flag: 1 }]);
+        assert_eq!(m.objectives().flags[1], FlagState { carrier: None, home: false, pos: [10.0, 0.0, 0.0] });
+        // Blue's player 1 touches it, and it's home.
+        w.teleport(1, [10.5, 0.0, 0.0], true);
+        assert!(m.tick(&w, &mut s, &mut teams));
+        assert_eq!(m.drain_events(), [ObjectiveEvent::FlagReturned { player: Some(1), flag: 1 }]);
+        assert_eq!(s[&1].score, RETURN_SCORE);
+        assert!(m.objectives().flags[1].home);
+
+        // Red takes it again and gets into... well, dies again; this time
+        // nobody touches it.
+        w.teleport(1, [0.0, 0.0, 20.0], true);
+        w.teleport(0, [20.0, 0.0, 0.0], true);
+        m.tick(&w, &mut s, &mut teams);
+        w.teleport(0, [10.0, 0.0, 0.0], false);
+        m.tick(&w, &mut s, &mut teams);
+        m.drain_events();
+        for _ in 0..FLAG_RETURN_TICKS {
+            w.tick += 1;
+            m.tick(&w, &mut s, &mut teams);
+        }
+        assert_eq!(m.drain_events(), [ObjectiveEvent::FlagReturned { player: None, flag: 1 }]);
+        assert!(m.objectives().flags[1].home);
+    }
+
+    #[test]
+    fn a_carrier_who_gets_into_a_vehicle_drops_the_flag() {
+        let map = format!("{OBJECTIVE_MAP}vehicle 15 0 10 0\n");
+        let mut w = World::new(Arc::new(Map::parse(&map).unwrap()), WeaponRules::default());
+        w.add_player_on(0, "a".into(), Some(0));
+        let mut s = Scores::new();
+        let mut m = started("capture-the-flag", &w);
+        w.teleport(0, [20.0, 0.0, 0.0], true);
+        m.tick(&w, &mut s, &mut [0, 0]);
+        w.put_in_vehicle(0, 0);
+        m.tick(&w, &mut s, &mut [0, 0]);
+        assert_eq!(m.drain_events()[1..], [ObjectiveEvent::FlagDropped { player: 0, flag: 1 }]);
+    }
+
+    /// Ticks `m` `n` times on `w`.
+    fn run(m: &mut Box<dyn GameMode>, w: &World, s: &mut Scores, teams: &mut [i16], n: u32) {
+        for _ in 0..n {
+            m.tick(w, s, teams);
+        }
+    }
+
+    #[test]
+    fn points_are_taken_faster_by_more_players() {
+        let (mut w, mut s) = world();
+        let mut m = started("conquest", &w);
+        let mut teams = [0, 0];
+        w.teleport(0, [0.0, 0.0, -14.0], true);
+        run(&mut m, &w, &mut s, &mut teams, CAPTURE_TICKS - 1);
+        assert_eq!(m.objectives().points[0], PointState { owner: None, capturer: Some(0), progress: 254 });
+        run(&mut m, &w, &mut s, &mut teams, 1);
+        assert_eq!(m.drain_events(), [ObjectiveEvent::PointCaptured { team: 0, point: 0 }]);
+        assert_eq!(m.objectives().points[0], PointState { owner: Some(0), capturer: None, progress: 0 });
+        assert_eq!(s[&0].score, POINT_SCORE);
+        // Two red players take the middle one in half the time.
+        w.teleport(0, [1.0, 0.0, 0.0], true);
+        w.teleport(2, [-1.0, 0.0, 1.0], true);
+        run(&mut m, &w, &mut s, &mut teams, CAPTURE_TICKS / 2);
+        assert_eq!(m.objectives().points[1].owner, Some(0));
+    }
+
+    #[test]
+    fn contested_points_stand_still_and_captures_get_pushed_back() {
+        let (mut w, mut s) = world();
+        let mut m = started("conquest", &w);
+        let mut teams = [0, 0];
+        w.teleport(0, [0.0, 0.0, 0.0], true);
+        run(&mut m, &w, &mut s, &mut teams, CAPTURE_TICKS / 2);
+        // Blue arrives: nothing moves.
+        w.teleport(1, [2.0, 0.0, 0.0], true);
+        run(&mut m, &w, &mut s, &mut teams, 100);
+        assert_eq!(m.objectives().points[1], PointState { owner: None, capturer: Some(0), progress: 127 });
+        // Red dies: blue pushes red's capture back, then starts its own.
+        w.teleport(0, [0.0, 0.0, 0.0], false);
+        run(&mut m, &w, &mut s, &mut teams, CAPTURE_TICKS / 2 - 1);
+        assert_eq!(m.objectives().points[1].capturer, Some(0));
+        run(&mut m, &w, &mut s, &mut teams, 2);
+        assert_eq!(m.objectives().points[1], PointState { owner: None, capturer: Some(1), progress: 0 });
+        // Nobody there, it counts back down.
+        w.teleport(1, [20.0, 0.0, 20.0], true);
+        run(&mut m, &w, &mut s, &mut teams, 2);
+        assert_eq!(m.objectives().points[1], PointState { owner: None, capturer: None, progress: 0 });
+        assert!(m.drain_events().is_empty());
+    }
+
+    #[test]
+    fn held_points_score_every_ten_seconds() {
+        let (mut w, mut s) = world();
+        let mut m = started("conquest", &w);
+        let mut teams = [0, 0];
+        w.teleport(1, [0.0, 0.0, 15.0], true);
+        run(&mut m, &w, &mut s, &mut teams, CAPTURE_TICKS);
+        w.teleport(1, [0.0, 0.0, 0.0], true);
+        run(&mut m, &w, &mut s, &mut teams, CAPTURE_TICKS);
+        assert_eq!(teams, [0, 1], "the first point has been held for one capture's time");
+        run(&mut m, &w, &mut s, &mut teams, POINT_SCORE_TICKS);
+        assert_eq!(teams, [0, 3]);
+        // rules() wins at 3.
+        assert_eq!(m.round_end(&s, &teams, 10), Some(RoundEnd::Winner(Side::Team(1))));
+        assert_eq!(m.round_end(&s, &[0, 2], 10), None);
+    }
+
+    #[test]
+    fn the_turkey_passes_to_whoever_kills_it() {
+        let (w, mut s) = world();
+        let mut m = started("turkey-hunt", &w);
+        let mut teams = [];
+        run(&mut m, &w, &mut s, &mut teams, TICK_RATE as u32);
+        assert!(s.values().all(|r| r.score == 0), "nobody is the turkey yet");
+        m.on_kill(&mut s, &mut teams, 1, 2);
+        assert_eq!(m.objectives().turkey, Some(1));
+        // A kill by someone else isn't the turkey's.
+        m.on_kill(&mut s, &mut teams, 0, 2);
+        assert_eq!(m.objectives().turkey, Some(1));
+        run(&mut m, &w, &mut s, &mut teams, 3 * TICK_RATE as u32);
+        assert_eq!(s[&1].score, 3);
+        m.on_kill(&mut s, &mut teams, 0, 1);
+        assert_eq!(m.objectives().turkey, Some(0));
+        run(&mut m, &w, &mut s, &mut teams, TICK_RATE as u32 - 1);
+        // A turkey who kills themselves leaves nobody it.
+        m.on_kill(&mut s, &mut teams, 0, 0);
+        assert_eq!(m.objectives().turkey, None);
+        assert_eq!((s[&0].score, s[&1].score), (0, 3));
+        let turkeys: Vec<_> = m
+            .drain_events()
+            .into_iter()
+            .map(|e| match e {
+                ObjectiveEvent::Turkey { player } => player,
+                e => panic!("{e:?}"),
+            })
+            .collect();
+        assert_eq!(turkeys, [Some(1), Some(0), None]);
+    }
+
+    #[test]
+    fn a_turkey_who_leaves_leaves_nobody_it() {
+        let (mut w, mut s) = world();
+        let mut m = started("turkey-hunt", &w);
+        m.on_kill(&mut s, &mut [], 2, 0);
+        w.remove_player(2);
+        m.tick(&w, &mut s, &mut []);
+        assert_eq!(m.objectives().turkey, None);
+        m.start(&w.map);
+        assert_eq!(m.drain_events().last(), Some(&ObjectiveEvent::Turkey { player: None }));
     }
 }

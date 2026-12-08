@@ -728,6 +728,14 @@ fn admin_starts_a_new_round_on_another_map() {
     assert!(live.contains("<dt>Mode</dt><dd>team-deathmatch</dd>") && live.contains("red team</dt>"), "{live}");
     let page = http(web, "GET", "/round", false).1;
     assert!(page.contains(r#"name="mode" value="team-deathmatch" checked"#), "{page}");
+
+    // duel has no flags or points, so the objective modes can't start there.
+    let flash = post("map=duel&weapon=rifle&mode=capture-the-flag");
+    assert!(flash.contains("duel has no flag for each team"), "{flash}");
+    let flash = post("map=duel&weapon=rifle&mode=conquest");
+    assert!(flash.contains("duel has no points"), "{flash}");
+    let live = http(web, "GET", "/live", false).1;
+    assert!(live.contains("<dt>Mode</dt><dd>team-deathmatch</dd>"), "{live}");
 }
 
 #[test]

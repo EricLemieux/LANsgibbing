@@ -70,6 +70,18 @@ const ROCKET_LIFETIME_TICKS := 5 * TICK_RATE
 const SPLASH_RADIUS := 3.5
 ## Every bot's name ends with this, and no one else's may.
 const BOT_SUFFIX := "(bot)"
+## Capture the flag; see protocol.rs. A living player on foot touches a
+## flag within FLAG_RADIUS of it on X and Z, and a dropped one goes home
+## after FLAG_RETURN_TICKS.
+const FLAG_RADIUS := 1.5
+const FLAG_RETURN_TICKS := 30 * TICK_RATE
+## Conquest; see protocol.rs. A living player within POINT_RADIUS of a point
+## on X and Z, from 1 m below it to POINT_HEIGHT above, is on it. One player
+## takes it in CAPTURE_TICKS, and a held point scores every POINT_SCORE_TICKS.
+const POINT_RADIUS := 5.0
+const POINT_HEIGHT := 3.0
+const CAPTURE_TICKS := 10 * TICK_RATE
+const POINT_SCORE_TICKS := 10 * TICK_RATE
 
 const BTN_JUMP := 1 << 0
 const BTN_FIRE := 1 << 1
@@ -124,7 +136,19 @@ const ID_ROCKET_EXPLODED := 0x11
 ## Only bots get it; see protocol.rs.
 const ID_BOT_SKILL := 0x12
 const ID_BARREL_EXPLODED := 0x13
+const ID_OBJECTIVE := 0x14
 const ID_SNAPSHOT := 0x20
+
+## `Objective` events. `who` is a player, except for OBJ_POINT_CAPTURED,
+## where it's a team; `index` is a flag's or point's index in the map.
+const OBJ_FLAG_TAKEN := 0
+const OBJ_FLAG_DROPPED := 1
+## `who` is -1 when it lay there too long.
+const OBJ_FLAG_RETURNED := 2
+const OBJ_FLAG_CAPTURED := 3
+const OBJ_POINT_CAPTURED := 4
+## `who` is the new turkey, or -1 for nobody.
+const OBJ_TURKEY := 5
 
 ## Weapon IDs as on the wire. WEAPON_NONE is an empty slot or spawner.
 const WEAPON_NONE := 0
@@ -220,6 +244,8 @@ const REJECT_KICKED := 6
 const SNAPSHOT_HEADER_BYTES := 10
 const SNAPSHOT_ENTITY_BYTES := 34
 const SNAPSHOT_VEHICLE_BYTES := 44
+const SNAPSHOT_FLAG_BYTES := 14
+const SNAPSHOT_POINT_BYTES := 3
 
 
 static func reject_text(reason: int) -> String:
@@ -392,6 +418,17 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 			if n != 2:
 				return {}
 			msg.skill = b.get_u8()
+		ID_OBJECTIVE:
+			if n != 4:
+				return {}
+			msg.kind = b.get_u8()
+			var who := b.get_u8()
+			msg.who = -1 if who == NO_PLAYER else who
+			msg.index = b.get_u8()
+			if msg.kind > OBJ_TURKEY or (msg.who < 0 and msg.kind != OBJ_FLAG_RETURNED and msg.kind != OBJ_TURKEY):
+				return {}
+			if msg.kind == OBJ_POINT_CAPTURED and msg.who >= TEAMS.size():
+				return {}
 		ID_MAP_DATA:
 			var map_name = _get_str(b)
 			var mode = _get_str(b)
@@ -510,7 +547,8 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				entities.append(e)
 			msg.entities = entities
 			var vehicle_count := b.get_u8()
-			if n != players_end + 1 + vehicle_count * SNAPSHOT_VEHICLE_BYTES:
+			var vehicles_end := players_end + 1 + vehicle_count * SNAPSHOT_VEHICLE_BYTES
+			if n < vehicles_end + 2:
 				return {}
 			var vehicles := []
 			for i in vehicle_count:
@@ -530,6 +568,29 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				v.aim = Vector2(aim_yaw, b.get_float())
 				vehicles.append(v)
 			msg.vehicles = vehicles
+			var turkey := b.get_u8()
+			msg.turkey = -1 if turkey == NO_PLAYER else turkey
+			var flag_count := b.get_u8()
+			var flags_end := vehicles_end + 2 + flag_count * SNAPSHOT_FLAG_BYTES
+			if n < flags_end + 1:
+				return {}
+			msg.flags = []
+			for i in flag_count:
+				var carrier := b.get_u8()
+				var home := b.get_u8()
+				if home > 1:
+					return {}
+				msg.flags.append({"carrier": -1 if carrier == NO_PLAYER else carrier, "home": home == 1, "pos": _get_vec3(b)})
+			var point_count := b.get_u8()
+			if n != flags_end + 1 + point_count * SNAPSHOT_POINT_BYTES:
+				return {}
+			msg.points = []
+			for i in point_count:
+				var owner := _get_team(b)
+				var capturer := _get_team(b)
+				if owner >= TEAMS.size() or capturer >= TEAMS.size():
+					return {}
+				msg.points.append({"owner": owner, "capturer": capturer, "progress": b.get_u8() / 255.0})
 		_:
 			return {}
 	return msg

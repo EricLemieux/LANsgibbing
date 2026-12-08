@@ -50,6 +50,13 @@ Anyone in an enemy vehicle is a target, and the better bots step out of a fast
 vehicle's path. Bots that drive keep to open ground: cars run people over,
 tanks stop and fire, and planes cruise between waypoints and dive at targets.
 
+Bots play the objective modes. In capture the flag a third of them guard their
+base and the rest go for the other team's flag; a carrier heads home, and
+anyone whose flag is out goes to return it or chases the carrier. In conquest
+they head for the nearest point their team doesn't hold, every other bot
+picking the second nearest so they spread out, and stand on it. In turkey hunt
+they chase the turkey and shoot it before anyone else in sight.
+
 The server runs its bots on threads of their own: 7 bots cost about 4% of one
 core in a release build.
 

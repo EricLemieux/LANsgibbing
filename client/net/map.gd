@@ -95,6 +95,10 @@ var vehicles: Array[Dictionary] = []
 var health_packs := PackedVector3Array()
 ## Where each barrel stands, in map order: the middle of its bottom.
 var barrels := PackedVector3Array()
+## Capture the flag's bases, in map order: {pos: Vector3, team: int}.
+var flags: Array[Dictionary] = []
+## Conquest's points, in map order, on the ground.
+var points := PackedVector3Array()
 ## The `decor box` and `decor hull` statements, parsed as a map of their own
 ## (same name and bounds) so they're drawn but never collide; null if there
 ## are none.
@@ -153,6 +157,9 @@ static func parse(text: String):
 		if words[0] == "spawn" and words.size() == 6:
 			team_name = words[5]
 			words = words.slice(0, 5)
+		if words[0] == "flag" and words.size() == 5:
+			team_name = words[4]
+			words = words.slice(0, 4)
 		var vehicle_name := "car"
 		if words[0] == "vehicle" and words.size() == 6:
 			vehicle_name = words[5]
@@ -247,6 +254,17 @@ static func parse(text: String):
 					m.error = "line %d: barrel takes 3 numbers" % (i + 1)
 					return m
 				m.barrels.append(Vector3(nums[0], nums[1], nums[2]))
+			"flag":
+				var team := P.team_id(team_name)
+				if nums.size() != 3 or team < 0:
+					m.error = "line %d: flag takes 3 numbers and a team" % (i + 1)
+					return m
+				m.flags.append({"pos": Vector3(nums[0], nums[1], nums[2]), "team": team})
+			"point":
+				if nums.size() != 3:
+					m.error = "line %d: point takes 3 numbers" % (i + 1)
+					return m
+				m.points.append(Vector3(nums[0], nums[1], nums[2]))
 			"light":
 				if nums.size() != 4 or not (nums[3] > 0.0 and nums[3] <= MAX_LIGHT_RANGE):
 					m.error = "line %d: light takes 3 numbers and a range up to %s" % [i + 1, MAX_LIGHT_RANGE]

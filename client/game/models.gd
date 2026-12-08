@@ -31,6 +31,8 @@ const HEALTH_PACK_RED := Color(0.9, 0.05, 0.05)
 ## A health pack's plus is this deep. Its arms are as wide as the pack's box.
 const HEALTH_PACK_DEPTH := 0.12
 const BARREL_RED := Color(0.7, 0.08, 0.06)
+## How tall a capture-the-flag flag's pole is.
+const FLAG_HEIGHT := 2.2
 ## A player's legs: boxes this long, wide and deep, hanging from hips this
 ## far either side of the middle. They fill the bottom of the body hitbox,
 ## the part crouching takes off.
@@ -555,6 +557,58 @@ static func barrel() -> Node3D:
     body.position.y = P.BARREL_HEIGHT / 2
     var node := Node3D.new()
     node.add_child(body)
+    return node
+
+
+## A capture-the-flag flag in `colour`: a pole standing on the node's
+## origin with a cloth at the top, lit a little from inside so it reads at a
+## distance. tools/flag_base.gd shows the same in the editor; change both.
+static func flag(colour: Color) -> Node3D:
+    var node := Node3D.new()
+    var pole_mat := StandardMaterial3D.new()
+    pole_mat.albedo_color = Color(0.85, 0.85, 0.8)
+    var pole := CylinderMesh.new()
+    pole.top_radius = 0.04
+    pole.bottom_radius = 0.04
+    pole.height = FLAG_HEIGHT
+    var pole_node := MeshInstance3D.new()
+    pole_node.mesh = pole
+    pole_node.material_override = pole_mat
+    pole_node.position.y = FLAG_HEIGHT / 2
+    node.add_child(pole_node)
+    var cloth_mat := StandardMaterial3D.new()
+    cloth_mat.albedo_color = colour
+    cloth_mat.emission_enabled = true
+    cloth_mat.emission = colour
+    cloth_mat.emission_energy_multiplier = 0.5
+    cloth_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+    var cloth := box(Vector3(0.45, FLAG_HEIGHT - 0.35, 0.0), Vector3(0.8, 0.55, 0.03), cloth_mat)
+    cloth.name = "Cloth"
+    node.add_child(cloth)
+    return node
+
+
+## A disc lying on the ground under the node's origin, `radius` across, in
+## `colour` and see-through: a flag base's pad, or a conquest point's
+## circle. Its material is the node's "paint" meta, to recolour it.
+static func pad(radius: float, colour: Color) -> Node3D:
+    var mesh := CylinderMesh.new()
+    mesh.top_radius = radius
+    mesh.bottom_radius = radius
+    mesh.height = 0.05
+    mesh.radial_segments = 48
+    var mat := StandardMaterial3D.new()
+    mat.albedo_color = Color(colour, 0.35)
+    mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+    mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    var disc := MeshInstance3D.new()
+    disc.mesh = mesh
+    disc.material_override = mat
+    disc.position.y = 0.03
+    disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+    var node := Node3D.new()
+    node.add_child(disc)
+    node.set_meta("paint", mat)
     return node
 
 

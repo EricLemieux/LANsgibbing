@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::map::Map;
 use crate::mode::{self, GameMode, RoundEnd, ScoreRow, Scores, Side};
-use crate::protocol::{COUNTDOWN_TICKS, Input, Weapon};
+use crate::protocol::{COUNTDOWN_TICKS, Input, ObjectiveEvent, Objectives, Weapon};
 use crate::rating::INITIAL_RATING;
 use crate::sim::{GameEvent, SpawnWeapon, WeaponRules, World};
 
@@ -26,6 +26,8 @@ pub enum MatchEvent {
     Scores,
     /// `Game::phase` changed.
     Phase,
+    /// Something happened to one of the mode's objectives.
+    Objective(ObjectiveEvent),
     /// A round just ended. Rows are everyone present at the end, with their
     /// final scores, by player ID.
     RoundOver { winner: Option<Side>, rows: Vec<(u8, String, ScoreRow)> },
@@ -55,6 +57,8 @@ pub struct Game {
 
 impl Game {
     pub fn new(map: Arc<Map>, mode: Box<dyn GameMode>, intermission_ticks: u32) -> Self {
+        let mut mode = mode;
+        mode.start(&map);
         Self {
             world: World::new(map, mode.rules().weapons.clone()),
             scores: Scores::new(),
@@ -72,6 +76,11 @@ impl Game {
 
     pub fn mode_name(&self) -> &'static str {
         self.mode.name()
+    }
+
+    /// Where the mode's objectives are now.
+    pub fn objectives(&self) -> Objectives {
+        self.mode.objectives()
     }
 
     pub fn weapons(&self) -> &WeaponRules {
@@ -166,6 +175,10 @@ impl Game {
                 }
             }
             Phase::Playing => {
+                if self.mode.tick(&self.world, &mut self.scores, &mut self.team_scores) {
+                    self.events.push(MatchEvent::Scores);
+                }
+                self.forward_mode_events();
                 if let Some(end) = self.mode.round_end(&self.scores, &self.team_scores, elapsed) {
                     self.finish_round(end);
                 }
@@ -185,7 +198,8 @@ impl Game {
     /// first of them, and with a secondary only if it's one of them. `mode`,
     /// if it names one in `mode::MODES`, switches to that mode with the same
     /// time limit, its own `mode::score_limit` and its own `mode::loadout`
-    /// from this round on.
+    /// from this round on. Callers check the mode can be played on `map`
+    /// first (`mode::check`).
     pub fn new_round(&mut self, map: Arc<Map>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon>, mode: Option<&str>) {
         if let Some(mode) = mode.and_then(|name| mode::new(name, self.mode.rules().clone())) {
             let mut mode = mode;
@@ -219,6 +233,8 @@ impl Game {
         self.scores.values_mut().for_each(|row| *row = ScoreRow::default());
         self.team_scores = vec![0; self.mode.teams()];
         self.pick_teams();
+        self.mode.start(&self.world.map);
+        self.forward_mode_events();
         self.events.push(MatchEvent::Scores);
         self.world.respawn_all();
         self.world.reset_pickups();
@@ -298,6 +314,10 @@ impl Game {
         self.events.push(MatchEvent::Phase);
     }
 
+    fn forward_mode_events(&mut self) {
+        self.events.extend(self.mode.drain_events().into_iter().map(MatchEvent::Objective));
+    }
+
     /// Moves World events into ours, counting kills, and shots during a
     /// round, on the way.
     fn forward_world_events(&mut self) {
@@ -319,6 +339,9 @@ impl Game {
                 }
                 self.mode.on_kill(&mut self.scores, &mut self.team_scores, killer, victim);
                 self.events.push(MatchEvent::Scores);
+                self.events.push(MatchEvent::World(event));
+                self.forward_mode_events();
+                continue;
             }
             self.events.push(MatchEvent::World(event));
         }
@@ -329,7 +352,7 @@ impl Game {
 mod tests {
     use super::*;
     use crate::mode::{self, FreeForAll, Rules};
-    use crate::protocol::{Input, Weapon, BTN_FIRE, BTN_INTERACT, MAX_HEALTH, RESPAWN_TICKS};
+    use crate::protocol::{Input, Weapon, BTN_FIRE, BTN_INTERACT, MAX_HEALTH, RESPAWN_TICKS, TICK_RATE};
     use crate::sim::WeaponRules;
 
     /// Two spawns 10 m apart on the Z axis, facing each other, and a rifle
@@ -606,6 +629,35 @@ weapon 0 0 -3
         assert_eq!(g.score_limit(), 20);
         assert_eq!(teams(&g), [None, None]);
         assert!(g.team_scores().is_empty());
+    }
+
+    #[test]
+    fn the_mode_scores_objectives_each_tick_and_resets_them_each_round() {
+        let map = Arc::new(Map::parse(DUEL_MAP).unwrap());
+        let rules = Rules { score_limit: 0, time_limit_ticks: 10_000, weapons: WeaponRules::default() };
+        let mut g = Game::new(map, mode::new("turkey-hunt", rules).unwrap(), RESPAWN_TICKS * 2);
+        g.add_player(0, "a".into());
+        g.add_player(1, "b".into());
+        g.drain_events();
+        let mut seq = 0;
+        kill(&mut g, &mut seq);
+        let events = g.drain_events();
+        let killed = events.iter().position(|e| matches!(e, MatchEvent::World(GameEvent::Killed { .. })));
+        let crowned = events.iter().position(|e| *e == MatchEvent::Objective(ObjectiveEvent::Turkey { player: Some(0) }));
+        assert!(killed < crowned && crowned.is_some(), "{events:?}");
+        assert_eq!(g.objectives().turkey, Some(0));
+        assert_eq!(g.scores[&0].score, 0);
+        for _ in 0..TICK_RATE {
+            g.step();
+        }
+        assert_eq!(g.scores[&0].score, 1);
+        assert!(g.drain_events().contains(&MatchEvent::Scores));
+        g.end_round();
+        while matches!(g.phase(), Phase::Intermission { .. }) {
+            g.step();
+        }
+        assert_eq!(g.objectives().turkey, None);
+        assert!(g.drain_events().contains(&MatchEvent::Objective(ObjectiveEvent::Turkey { player: None })));
     }
 
     #[test]

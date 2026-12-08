@@ -8,6 +8,7 @@ same through cargo and passes any arguments on.
 ```
 just server                                  # 0.0.0.0:7777, maps/shipment.map, admin at http://127.0.0.1:7780/
 just server --map maps/vale.map --mode team-deathmatch
+just server --map maps/dust2.map --mode capture-the-flag
 just server --lobby 4 --bot-skill 6-10       # up to 4 players, bots of skill 6 to 10
 just server --weapons rifle,sniper           # spawn with a random one of those, plus a pistol
 just server --weapons sniper --spawn-weapon sniper
@@ -26,8 +27,8 @@ in the host's firewall if they can't.
 | `--bind ADDR` | `0.0.0.0:7777` | UDP address to listen on |
 | `--map PATH` | `maps/shipment.map` | Map to start on |
 | `--maps DIR` | `maps` | Folder of `.map` files the web admin can switch to |
-| `--mode NAME` | `free-for-all` | `free-for-all` or `team-deathmatch` |
-| `--score-limit N` | 20 FFA, 100 TDM | Kills to win a round (a team's in team modes); 0 for none |
+| `--mode NAME` | `free-for-all` | `free-for-all`, `team-deathmatch`, `capture-the-flag`, `conquest` or `turkey-hunt` |
+| `--score-limit N` | the mode's | Score to win a round (a team's in team modes); 0 for none |
 | `--time-limit SECS` | 600 | Round length |
 | `--intermission SECS` | 10 | Pause between rounds |
 | `--weapons LIST` | `pistol,rifle,sniper,rocket` | Weapons in the game |
@@ -54,6 +55,30 @@ and teammates can't hurt each other. Joiners go on the smaller team, and at
 the start of every round the server shuffles everyone into teams of even
 strength by rating. First team to 100 kills wins. Maps can give each team its
 own spawns.
+
+**Capture the flag.** Teams as in team deathmatch, and each has a flag at its
+base. Walk onto the other team's flag to pick it up, and bring it to your own
+base while your flag is home to capture it. A carrier who dies, leaves or gets
+into a vehicle drops the flag. Walk onto your own dropped flag to send it
+home; left alone, it goes home after 30 s. First team to 3 captures wins.
+Kills score for the killer but not the team. Needs a map with a flag for each
+team; the server won't start the mode on a map without them.
+
+**Conquest.** Teams as in team deathmatch, fighting over the map's points,
+named A, B, C and so on. Stand inside a point's circle (5 m round) with nobody
+from the other team in it to take it: 10 s alone, 5 s with two, a bit over 3 s
+with three or more. With both teams inside, it doesn't move. A taken point
+scores 1 for its team every 10 s it's held. First team to 100 wins. Needs a
+map with points.
+
+**Turkey hunt.** Everyone against everyone, spawning as in free-for-all. The
+first player to make a kill is the turkey, and whoever kills the turkey takes
+over. A turkey who dies any other way leaves nobody the turkey until the next
+kill. Every second as the turkey scores 1, and the first to 90 wins. Everyone
+sees a marker over the turkey, through walls.
+
+Every shipped map has flags and points. In other modes they aren't drawn and
+do nothing.
 
 ## Weapons
 

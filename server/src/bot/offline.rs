@@ -45,6 +45,7 @@ impl Offline {
             .into_iter()
             .filter_map(|e| match e {
                 MatchEvent::World(e) => event_msg(e),
+                MatchEvent::Objective(e) => Some(ServerMsg::Objective(e)),
                 MatchEvent::Scores => {
                     scores = true;
                     None
@@ -60,7 +61,8 @@ impl Offline {
         let events = msgs.len();
         msgs.push(pickups_msg(&game.world));
         let (entities, vehicles) = (game.world.snapshot(), game.world.vehicle_states());
-        msgs.push(ServerMsg::Snapshot { tick: game.world.tick, last_input_seq: 0, entities, vehicles });
+        let objectives = game.objectives();
+        msgs.push(ServerMsg::Snapshot { tick: game.world.tick, last_input_seq: 0, entities, vehicles, objectives });
         self.seq += 1;
         for (i, b) in self.brains.iter_mut().enumerate() {
             msgs.iter().for_each(|m| b.handle(m));

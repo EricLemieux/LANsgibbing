@@ -44,6 +44,8 @@ pub const MAX_SPAWNS: usize = 64;
 pub const MAX_WEAPON_SPAWNERS: usize = 64;
 pub const MAX_HEALTH_PACKS: usize = 64;
 pub const MAX_BARRELS: usize = 64;
+/// Conquest points.
+pub const MAX_POINTS: usize = 8;
 /// Few enough that every vehicle fits in a snapshot with every player.
 pub const MAX_VEHICLE_SPAWNERS: usize = 16;
 /// Lights only clients draw: how many, and how far one reaches at most.
@@ -140,6 +142,14 @@ pub struct VehicleSpawner {
     pub kind: VehicleKind,
 }
 
+/// A capture-the-flag base: where `team`'s flag stands when it's home, on
+/// the ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlagBase {
+    pub pos: Vec3,
+    pub team: u8,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Map {
     pub name: String,
@@ -158,6 +168,11 @@ pub struct Map {
     pub health_packs: Vec<Vec3>,
     /// Where each barrel stands: the middle of its bottom.
     pub barrels: Vec<Vec3>,
+    /// Capture the flag's bases, at most one per team. Other modes ignore
+    /// them.
+    pub flags: Vec<FlagBase>,
+    /// Conquest's points, on the ground. Other modes ignore them.
+    pub points: Vec<Vec3>,
     grid: Grid,
 }
 
@@ -233,6 +248,8 @@ impl Map {
         let mut vehicles = Vec::new();
         let mut health_packs = Vec::new();
         let mut barrels = Vec::new();
+        let mut flags: Vec<(usize, FlagBase)> = Vec::new();
+        let mut conquest = Vec::new();
         // Decoration is checked like any box or hull and counts toward their
         // limits, then dropped: only clients draw it, and nothing collides with it.
         let (mut decor_boxes, mut decor_hulls) = (0, 0);
@@ -375,6 +392,25 @@ impl Map {
                     }
                     barrels.push((n, [v[0], v[1], v[2]]));
                 }
+                "flag" => {
+                    let [ref coords @ .., name] = rest[..] else { return Err(err(n, "flag takes 3 numbers and a team".into())) };
+                    let v = nums(coords).and_then(|v| match v.len() {
+                        3 => Ok(v),
+                        _ => Err(err(n, "flag takes 3 numbers and a team".into())),
+                    })?;
+                    let team = team_from_name(name).ok_or_else(|| err(n, format!("unknown team {name:?}")))?;
+                    if flags.iter().any(|(_, f)| f.team == team) {
+                        return Err(err(n, format!("more than one {name} flag")));
+                    }
+                    flags.push((n, FlagBase { pos: [v[0], v[1], v[2]], team }));
+                }
+                "point" => {
+                    let v = expect(nums(&rest)?, 3)?;
+                    if conquest.len() == MAX_POINTS {
+                        return Err(err(n, format!("more than {MAX_POINTS} points")));
+                    }
+                    conquest.push((n, [v[0], v[1], v[2]]));
+                }
                 "sky" => {
                     let [word @ ("day" | "night")] = rest[..] else { return Err(err(n, "sky takes day or night".into())) };
                     if sky.replace(word).is_some() {
@@ -413,12 +449,16 @@ impl Map {
             vehicles: Vec::new(),
             health_packs: Vec::new(),
             barrels: Vec::new(),
+            flags: Vec::new(),
+            points: Vec::new(),
             grid,
         };
         // A player has to be able to stand at each of these.
         let points = spawns.iter().map(|(n, s)| (*n, s.pos, "spawn"));
         let points = points.chain(weapons.iter().map(|(n, w)| (*n, w.pos, "weapon spawner")));
-        for (n, pos, what) in points.chain(health_packs.iter().map(|&(n, pos)| (n, pos, "health pack"))) {
+        let points = points.chain(health_packs.iter().map(|&(n, pos)| (n, pos, "health pack")));
+        let points = points.chain(flags.iter().map(|(n, f)| (*n, f.pos, "flag")));
+        for (n, pos, what) in points.chain(conquest.iter().map(|&(n, pos)| (n, pos, "point"))) {
             if pos[1] < 0.0 || map.clamp_to_bounds(pos) != pos {
                 return Err(err(n, format!("{what} is outside the bounds")));
             }
@@ -448,6 +488,8 @@ impl Map {
             vehicles: vehicles.into_iter().map(|(_, v)| v).collect(),
             health_packs: health_packs.into_iter().map(|(_, h)| h).collect(),
             barrels: barrels.into_iter().map(|(_, b)| b).collect(),
+            flags: flags.into_iter().map(|(_, f)| f).collect(),
+            points: conquest.into_iter().map(|(_, p)| p).collect(),
             ..map
         })
     }
@@ -1357,6 +1399,10 @@ weapon 5 0 5
 vehicle -8 0 8 0.5   # a car, the default
 health -5 0 -5
 barrel 3 0 -4
+flag -15 0 -15 red
+flag 15 0 -15 blue
+point 0 2 0   # on the cube
+point 10 0 10
 ";
 
     #[test]
@@ -1382,6 +1428,8 @@ barrel 3 0 -4
         assert_eq!(m.vehicles, vec![VehicleSpawner { pos: [-8.0, 0.0, 8.0], yaw: 0.5, kind: VehicleKind::Car }]);
         assert_eq!(m.health_packs, vec![[-5.0, 0.0, -5.0]]);
         assert_eq!(m.barrels, vec![[3.0, 0.0, -4.0]]);
+        assert_eq!(m.flags, vec![FlagBase { pos: [-15.0, 0.0, -15.0], team: 0 }, FlagBase { pos: [15.0, 0.0, -15.0], team: 1 }]);
+        assert_eq!(m.points, vec![[0.0, 2.0, 0.0], [10.0, 0.0, 10.0]]);
     }
 
     #[test]
@@ -1411,6 +1459,12 @@ barrel 3 0 -4
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nhealth 5 -1 5\n", "health pack is outside"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nbox 0 0 0 2 2 2\nhealth 1 1 1\n", "health pack overlaps"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nbarrel 1 0\n", "barrel takes 3 numbers"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nflag 1 0 1\n", "flag takes 3 numbers and a team"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nflag 1 0 1 green\n", "unknown team \"green\""),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nflag 1 0 1 red\nflag 2 0 2 red\n", "more than one red flag"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nflag 11 0 1 blue\n", "flag is outside"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\npoint 1 0\n", "point takes 3 numbers"),
+            ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nbox 0 0 0 2 2 2\npoint 1 1 1\n", "point overlaps"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nbarrel 11 0 5\n", "barrel is outside"),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 2 0 2 0 boat\n", "unknown vehicle \"boat\""),
             ("lansgibbing-map 1\nname x\nbounds 0 0 10 10\nspawn 5 0 5 0\nvehicle 2 0 2\n", "takes 4 numbers"),

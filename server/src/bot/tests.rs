@@ -5,8 +5,8 @@ use std::sync::Arc;
 use super::{Nav, Offline};
 use crate::game::Game;
 use crate::map::{Map, Vec3};
-use crate::mode::{FreeForAll, Rules};
-use crate::protocol::{KillCause, ServerMsg, VehicleState, Weapon, MAX_HEALTH, TICK_RATE};
+use crate::mode::{self, FreeForAll, GameMode, Rules};
+use crate::protocol::{KillCause, ObjectiveEvent, ServerMsg, VehicleState, Weapon, MAX_HEALTH, TICK_RATE};
 use crate::sim::WeaponRules;
 
 fn load(name: &str) -> Arc<Map> {
@@ -34,10 +34,15 @@ fn play(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32) -> Played {
 
 /// As `play`, with `setup` run on the game once the bots are in.
 fn play_after(map: Arc<Map>, rules: WeaponRules, skills: &[u8], secs: u32, setup: impl FnOnce(&mut Game)) -> Played {
-    let nav = Arc::new(Nav::build(&map));
     let mode = FreeForAll(Rules { score_limit: 0, time_limit_ticks: u32::MAX / 2, weapons: rules });
+    play_mode(map, Box::new(mode), skills, secs, setup)
+}
+
+/// As `play_after`, in another mode.
+fn play_mode(map: Arc<Map>, mode: Box<dyn GameMode>, skills: &[u8], secs: u32, setup: impl FnOnce(&mut Game)) -> Played {
+    let nav = Arc::new(Nav::build(&map));
     let bots: Vec<_> = skills.iter().enumerate().map(|(i, &skill)| (format!("b{i} (bot)"), skill)).collect();
-    let mut offline = Offline::new(Game::new(map, Box::new(mode), 300), nav, &bots, 1000);
+    let mut offline = Offline::new(Game::new(map, mode, 300), nav, &bots, 1000);
     setup(&mut offline.game);
     let n = skills.len();
     let (mut events, mut trail, mut stances) = (Vec::new(), vec![Vec::new(); n], vec![[0; 2]; n]);
@@ -249,6 +254,48 @@ fn bots_fly_planes() {
     let up = heights.iter().filter(|&&h| h > 20.0).count();
     assert!(up > 40 * TICK_RATE as usize, "{up} ticks above 20 m");
     assert!(!p.events.iter().any(|m| matches!(m, ServerMsg::VehicleDestroyed { .. })), "crashed");
+}
+
+/// A 60 m square with a flag at each end and three points down the
+/// middle, each team spawning by its flag.
+fn objective_field() -> Arc<Map> {
+    let text = "lansgibbing-map 1\nname objectives\nbounds -30 -30 30 30\nspawn 0 0 25 3.14159 red\n\
+                spawn 0 0 -25 0 blue\nflag 0 0 27 red\nflag 0 0 -27 blue\npoint -15 0 0\npoint 0 0 0\npoint 15 0 0\n";
+    Arc::new(Map::parse(text).unwrap())
+}
+
+fn untimed(name: &str) -> Box<dyn GameMode> {
+    mode::new(name, Rules { score_limit: 0, time_limit_ticks: u32::MAX / 2, weapons: WeaponRules::default() }).unwrap()
+}
+
+#[test]
+fn bots_capture_the_flag() {
+    // Skill 1 walks but never shoots. Bot 0, red, guards its base; bot 1,
+    // blue, takes red's flag home.
+    let p = play_mode(objective_field(), untimed("capture-the-flag"), &[1, 1], 60, |_| {});
+    let caps = p.events.iter().filter(|m| matches!(m, ServerMsg::Objective(ObjectiveEvent::FlagCaptured { player: 1, .. })));
+    assert!(caps.count() >= 1);
+    assert!(p.game.team_scores()[1] >= 1);
+    let guard = p.trail[0].last().unwrap();
+    assert!(super::nav::flat_dist(*guard, [0.0, 0.0, 27.0]) < 3.0, "bot 0 left its base for {guard:?}");
+}
+
+#[test]
+fn bots_take_and_hold_points() {
+    let p = play_mode(objective_field(), untimed("conquest"), &[1, 1, 1, 1], 60, |_| {});
+    let taken = p.events.iter().filter(|m| matches!(m, ServerMsg::Objective(ObjectiveEvent::PointCaptured { .. })));
+    assert!(taken.count() >= 3);
+    let scores = p.game.team_scores();
+    assert!(scores[0] + scores[1] >= 3, "{scores:?}");
+}
+
+#[test]
+fn bots_hunt_the_turkey() {
+    // Once someone's the turkey, everyone goes after them.
+    let p = play_mode(load("arena"), untimed("turkey-hunt"), &[6, 6, 6, 6], 90, |_| {});
+    let turkeys = p.events.iter().filter(|m| matches!(m, ServerMsg::Objective(ObjectiveEvent::Turkey { player: Some(_) })));
+    assert!(turkeys.count() >= 3);
+    assert!(p.game.scores.values().map(|r| r.score).sum::<i16>() >= 30);
 }
 
 /// Not a check: a table of two-minute duels between skill levels, for

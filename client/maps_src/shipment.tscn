@@ -4,6 +4,8 @@
 [ext_resource type="Script" path="res://tools/barrel.gd" id="2_erffo"]
 [ext_resource type="Script" path="res://tools/health_pack.gd" id="3_6oyit"]
 [ext_resource type="PackedScene" path="res://maps_src/blueprints/crane.tscn" id="4_6oyit"]
+[ext_resource type="Script" path="res://tools/flag_base.gd" id="5_10h0y"]
+[ext_resource type="Script" path="res://tools/control_point.gd" id="6_bhund"]
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_erffo"]
 albedo_color = Color(0.62, 0.61, 0.58, 1)
@@ -11628,3 +11630,25 @@ omni_range = 22.0
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14.6, 8.45, -7.5)
 light_color = Color(1, 0.86, 0.62, 1)
 omni_range = 22.0
+
+[node name="Objectives" type="Node3D" parent="." unique_id=671108638]
+
+[node name="RedFlag" type="Marker3D" parent="Objectives" unique_id=472823728]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14.5, 0, 14.5)
+script = ExtResource("5_10h0y")
+
+[node name="BlueFlag" type="Marker3D" parent="Objectives" unique_id=1057681007]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14.5, 0, -14.5)
+script = ExtResource("5_10h0y")
+team = 1
+
+[node name="PointA" type="Marker3D" parent="Objectives" unique_id=524911370]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8.5, 0, -8.5)
+script = ExtResource("6_bhund")
+
+[node name="PointB" type="Marker3D" parent="Objectives" unique_id=1227013983]
+script = ExtResource("6_bhund")
+
+[node name="PointC" type="Marker3D" parent="Objectives" unique_id=529107101]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.5, 0, 8.5)
+script = ExtResource("6_bhund")

@@ -16,12 +16,15 @@ usage: lansgibbing-server [options]
   --map PATH           map file (default maps/shipment.map)
   --maps DIR           folder of .map files the web admin can switch to
                        (default maps)
-  --mode NAME          game mode: free-for-all (random spawn weapons) or
-                       team-deathmatch (red against blue) (default
-                       free-for-all)
-  --score-limit N      kills to win a round, a team's in team modes, 0 for
-                       none (default 20 in free-for-all, 100 in
-                       team-deathmatch)
+  --mode NAME          game mode: free-for-all (random spawn weapons),
+                       team-deathmatch (red against blue),
+                       capture-the-flag (needs a map with a flag for each
+                       team), conquest (needs a map with points) or
+                       turkey-hunt (default free-for-all)
+  --score-limit N      score to win a round, a team's in team modes, 0 for
+                       none: kills (default 20 in free-for-all, 100 in
+                       team-deathmatch), captures (3), conquest points
+                       (100) or seconds as the turkey (90)
   --time-limit SECS    round length (default 600)
   --intermission SECS  pause between rounds (default 10)
   --weapons LIST       weapons in the game, comma-separated (default
@@ -29,8 +32,8 @@ usage: lansgibbing-server [options]
                        from these; spawners for other weapons stay empty
   --spawn-weapon NAME  what players spawn holding: one of --weapons, none, or
                        random for a random one of --weapons each spawn
-                       (default the mode's: random in
-                       free-for-all, rifle in team-deathmatch). Each mode
+                       (default the mode's: random in free-for-all and
+                       turkey-hunt, rifle in the team modes). Each mode
                        also gives a pistol as a secondary weapon
   --db PATH            SQLite file for players, ratings and results
                        (default data/lansgibbing.db; created if missing)
@@ -110,7 +113,7 @@ fn main() {
     let boxes = map.boxes.len() + map.obbs.len();
     eprintln!(
         "map {:?}: {boxes} boxes ({} rotated), {} hulls ({} collision axes), {} spawns, {} weapon spawners, \
-         {} health packs, {} barrels",
+         {} health packs, {} barrels, {} flags, {} points",
         map.name,
         map.obbs.len(),
         map.hulls.len(),
@@ -118,7 +121,9 @@ fn main() {
         map.spawns.len(),
         map.weapons.len(),
         map.health_packs.len(),
-        map.barrels.len()
+        map.barrels.len(),
+        map.flags.len(),
+        map.points.len()
     );
     let [default_spawn, secondary] = mode::loadout(&mode_name);
     let spawn_weapon = spawn_weapon.unwrap_or(match default_spawn {
@@ -153,6 +158,7 @@ fn main() {
     let score_limit = score_limit.unwrap_or_else(|| mode::score_limit(&mode_name));
     let rules = Rules { score_limit, time_limit_ticks: time_limit * TICK_RATE as u32, weapons };
     let mode = mode::new(&mode_name, rules).unwrap_or_else(|| fail(&format!("unknown mode {mode_name}")));
+    mode::check(&mode_name, &map).unwrap_or_else(|e| fail(&e));
     eprintln!("mode: {}", mode.name());
     let game = Game::new(Arc::new(map), mode, intermission * TICK_RATE as u32);
     let persist = db_path.clone().map(|path| {

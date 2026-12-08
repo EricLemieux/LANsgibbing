@@ -5,7 +5,11 @@
 //! health pack. Someone in a vehicle is a target like anyone else, aimed at
 //! through the vehicle's boxes, and a vehicle bearing down is something to
 //! step out of the way of. Now and then it gets into an empty vehicle and
-//! drives it (see `drive`). How well it does all that is its skill, from 0
+//! drives it (see `drive`). In a mode with objectives it plays them: it
+//! goes for the other team's flag, takes it home, returns its own or chases
+//! whoever has it (a third of bots guard their base instead), heads for
+//! conquest points its team doesn't hold, and hunts the turkey, shooting
+//! the turkey before anyone else in sight. How well it does all that is its skill, from 0
 //! (stands still) through 1 (walks about) to 10 (about as good as a person).
 //!
 //! Aim works like a hand on a mouse. The bot turns toward where it means to
@@ -21,7 +25,7 @@ use std::sync::Arc;
 use super::nav::{flat_dist, Nav};
 use crate::map::{add, dot, len, scale, sub, Map, Vec3};
 use crate::protocol::{
-    EntityState, Input, LocalBox, ServerMsg, VehicleKind, VehicleState, Weapon, BODY_HALF_WIDTH, BTN_CROUCH, BTN_FIRE,
+    EntityState, Input, LocalBox, Objectives, ServerMsg, VehicleKind, VehicleState, Weapon, BODY_HALF_WIDTH, BTN_CROUCH, BTN_FIRE,
     BTN_INTERACT, BTN_JUMP, BTN_SPRINT, BTN_SWAP, BTN_ZOOM, CROUCH_DROP, EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL,
     MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT, ROADKILL_SPEED, ROCKET_SPEED,
     SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH,
@@ -49,6 +53,10 @@ const STUCK_TICKS: u32 = SECOND;
 const WANDER_TICKS: u32 = 20 * SECOND;
 const PICKUP_TICKS: u32 = 15 * SECOND;
 const HUNT_TICKS: u32 = 10 * SECOND;
+const OBJECTIVE_TICKS: u32 = 20 * SECOND;
+/// An objective that's moved this far from where the bot was heading (a
+/// carried flag, the turkey) gets a new route (m).
+const OBJECTIVE_MOVED: f32 = 4.0;
 /// Weapons and health packs further than this aren't worth the walk (m).
 const PICKUP_RANGE: f32 = 30.0;
 /// A bot with this much health or less goes for a health pack.
@@ -194,6 +202,8 @@ enum Why {
     Hunt,
     /// This empty vehicle, to drive it.
     Board(u8),
+    /// Wherever the mode's objectives want it (see `objective`).
+    Objective,
 }
 
 /// How the bot moves on one input: `walk` is a world X/Z direction up to 1
@@ -255,6 +265,8 @@ pub struct Brain {
     pickups: Vec<Option<Weapon>>,
     /// Whether each health pack is there.
     health_packs: Vec<bool>,
+    /// The mode's flags, points and turkey, from the newest snapshot.
+    objectives: Objectives,
     /// Where it means to look (yaw, pitch), and the wobble on top.
     aim: [f32; 2],
     wobble: [f32; 2],
@@ -301,6 +313,7 @@ impl Brain {
             vehicles: Vec::new(),
             pickups: Vec::new(),
             health_packs: Vec::new(),
+            objectives: Objectives::default(),
             aim: [0.0; 2],
             wobble: [0.0; 2],
             shake: 1.0,
@@ -351,7 +364,10 @@ impl Brain {
     /// Takes in a message from the server.
     pub fn handle(&mut self, msg: &ServerMsg) {
         match msg {
-            ServerMsg::Snapshot { tick, entities, vehicles, .. } => self.on_snapshot(*tick, entities, vehicles),
+            ServerMsg::Snapshot { tick, entities, vehicles, objectives, .. } if *tick > self.tick => {
+                self.objectives = objectives.clone();
+                self.on_snapshot(*tick, entities, vehicles);
+            }
             ServerMsg::Spawned { player_id, yaw, .. } if *player_id == self.id => {
                 self.aim = [*yaw, 0.0];
                 self.forget_fight();
@@ -599,6 +615,7 @@ impl Brain {
             return self.target;
         }
         let reaction = self.skill.reaction;
+        let turkey = self.objectives.turkey;
         let ready = self
             .players
             .iter()
@@ -608,7 +625,8 @@ impl Brain {
                 let s = s.as_ref()?;
                 (tick.wrapping_sub(s.in_view_since?) >= reaction).then(|| (len(sub(s.now.pos, me.pos)), id as u8))
             })
-            .min_by(|a, b| a.0.total_cmp(&b.0));
+            // The turkey first, then the nearest.
+            .min_by(|a, b| (Some(a.1) != turkey).cmp(&(Some(b.1) != turkey)).then(a.0.total_cmp(&b.0)));
         if let Some((_, id)) = ready
             && self.target != Some(id)
         {
@@ -763,6 +781,17 @@ impl Brain {
                 self.goal = None;
             }
             Why::Hunt => (self.goal, self.alert) = (None, None),
+            // Right onto it, and stay there: a conquest point holds while
+            // it's stood on, and a flag base is guarded by standing at it.
+            Why::Objective => {
+                if let Some(spot) = self.objective(me) {
+                    let (dx, dz) = (spot[0] - me.pos[0], spot[2] - me.pos[2]);
+                    let d = dx.hypot(dz);
+                    if d > 0.5 {
+                        return Legs::walk([dx / d, dz / d]);
+                    }
+                }
+            }
             // Right up to it, so interact reaches it.
             Why::Board(v) if let Some(car) = self.vehicle(v) => {
                 let (dx, dz) = (car.now.pos[0] - me.pos[0], car.now.pos[2] - me.pos[2]);
@@ -883,6 +912,18 @@ impl Brain {
             self.goal = Some(Goal { node, until: tick + PICKUP_TICKS, why: Why::Heal(i) });
             return;
         }
+        if let Some(spot) = self.objective(me) {
+            let heading = self.goal.filter(|g| g.why == Why::Objective).map(|g| nav.pos(g.node));
+            if heading.is_some_and(|at| flat_dist(at, spot) <= OBJECTIVE_MOVED) {
+                return;
+            }
+            if let Some(node) = nav.nearest(spot).filter(|&n| nav.nodes[n as usize].reachable) {
+                self.goal = Some(Goal { node, until: tick + OBJECTIVE_TICKS, why: Why::Objective });
+                return;
+            }
+        } else if self.goal.is_some_and(|g| g.why == Why::Objective) {
+            self.goal = None;
+        }
         if self.goal.is_some_and(|g| g.why != Why::Wander) {
             return;
         }
@@ -904,6 +945,50 @@ impl Brain {
                 _ => self.wander(me, nav).map(|node| Goal { node, until: tick + WANDER_TICKS, why: Why::Wander }),
             };
         }
+    }
+
+    /// Where the mode's objectives want the bot, if anywhere. Hunting the
+    /// turkey, it's wherever the turkey is (everyone can see the turkey's
+    /// marker through walls). In capture the flag, carrying the flag, it's
+    /// home; with our flag dropped, wherever it lies; with our flag taken,
+    /// wherever the carrier is; otherwise a third of bots (by ID) guard our
+    /// base and the rest go for the other flag, or after whoever of ours
+    /// has it. In conquest, it's the nearest point we don't hold, or are
+    /// losing, or the next nearest for every other bot so they spread out.
+    fn objective(&self, me: &EntityState) -> Option<Vec3> {
+        let map = self.map.as_deref()?;
+        let o = &self.objectives;
+        if let Some(t) = o.turkey {
+            let s = self.players[t as usize].as_ref().filter(|s| s.now.alive && t != self.id)?;
+            return Some(s.now.pos);
+        }
+        let team = self.teams[self.id as usize]?;
+        if o.flags.len() == map.flags.len() && !o.flags.is_empty() {
+            let ours = map.flags.iter().position(|f| f.team == team)?;
+            let theirs = map.flags.iter().position(|f| f.team != team)?;
+            let (own, other) = (o.flags[ours], o.flags[theirs]);
+            return Some(if other.carrier == Some(self.id) {
+                map.flags[ours].pos
+            } else if !own.home {
+                own.pos
+            } else if self.id.is_multiple_of(3) {
+                map.flags[ours].pos
+            } else {
+                other.pos
+            });
+        }
+        if o.points.len() == map.points.len() {
+            let mut open: Vec<_> = map
+                .points
+                .iter()
+                .zip(&o.points)
+                .filter(|(_, p)| p.owner != Some(team) || p.capturer.is_some())
+                .map(|(&pos, _)| (flat_dist(pos, me.pos), pos))
+                .collect();
+            open.sort_by(|a, b| a.0.total_cmp(&b.0));
+            return open.get(self.id as usize % 2).or(open.first()).map(|&(_, pos)| pos);
+        }
+        None
     }
 
     /// The nearest empty vehicle it would drive, and the node under it.
@@ -1353,7 +1438,8 @@ mod tests {
                 colour: VEHICLE_COLOUR,
                 aim: [0.0; 2],
             };
-            b.handle(&ServerMsg::Snapshot { tick, last_input_seq: 0, entities: vec![me], vehicles: vec![car] });
+            let objectives = Default::default();
+            b.handle(&ServerMsg::Snapshot { tick, last_input_seq: 0, entities: vec![me], vehicles: vec![car], objectives });
         }
         (b, me, map)
     }

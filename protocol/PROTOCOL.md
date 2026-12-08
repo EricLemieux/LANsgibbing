@@ -80,6 +80,12 @@ packet it can't decode.
 | `HELLO_TIMEOUT_MS` | 5000 | Server drops connections that don't say `Hello` in time |
 | `BOT_SUFFIX` | `(bot)` | Every bot's name ends with this, and nobody else's may (see Bots) |
 | `MAX_BOT_SKILL` | 10 | Bot skill runs from 0 to this |
+| `FLAG_RADIUS` | 1.5 | m on X and Z within which a player touches a capture-the-flag flag (see Objectives) |
+| `FLAG_RETURN_TICKS` | 1920 | Server ticks a dropped flag lies before going home by itself (30 s) |
+| `POINT_RADIUS` | 5.0 | m on X and Z within which a player is on a conquest point |
+| `POINT_HEIGHT` | 3.0 | m above a point a player can be and still be on it |
+| `CAPTURE_TICKS` | 640 | Server ticks one player takes to capture a point (10 s) |
+| `POINT_SCORE_TICKS` | 640 | Server ticks between a held point's scores (10 s) |
 
 ## Weapons
 
@@ -203,6 +209,10 @@ health X Y Z                        health pack, up to 64; X Y Z is the
                                     middle of the bottom of its box
 barrel X Y Z                        explosive barrel, up to 64; X Y Z is
                                     the middle of its bottom
+flag X Y Z TEAM                     capture-the-flag base, at most one per
+                                    team; X Y Z is the floor under the flag
+point X Y Z                         conquest point, up to 8; X Y Z is the
+                                    floor in its middle
 sky day|night                       at most once; day if left out
 light X Y Z RANGE [colour RRGGBB]   a lamp, up to 128; RANGE is in metres,
                                     above 0 and at most 50
@@ -246,8 +256,11 @@ dark sky, a dim moon and a little blue ambient light, so its lights carry it.
 A light shines its colour, warm white if it has none, out to RANGE with no
 shadows, and clients draw a small glowing bulb where it is.
 
+`flag` and `point` are objectives (see Objectives). Every mode but the one
+that uses them ignores them, and clients draw them only in that mode.
+
 The server rejects maps over 256 KiB, boxes with min not below max, spawns,
-weapon spawners or health packs outside the bounds or where a player
+weapon spawners, health packs, flags or points outside the bounds or where a player
 standing there would overlap a box, barrels outside the bounds or below the
 floor, and vehicle spawners below the floor or where the
 corners or centre of one of the vehicle's boxes, at rest there, would be
@@ -268,7 +281,10 @@ spawners, for the weapon picked in their inspector or a random one, and
 `VehicleSpawner` nodes (`client/tools/vehicle_spawner.gd`) become vehicle
 spawners facing along their Y rotation, `HealthPack` nodes
 (`client/tools/health_pack.gd`) become health packs, and `Barrel` nodes
-(`client/tools/barrel.gd`) become barrels. `OmniLight3D` nodes become lights
+(`client/tools/barrel.gd`) become barrels, `FlagBase` nodes
+(`client/tools/flag_base.gd`) become flags for the team picked in their
+inspector, and `ControlPoint` nodes (`client/tools/control_point.gd`) become
+points. `OmniLight3D` nodes become lights
 with their range and colour, and a `sky` metadata entry of `night` on the
 scene root writes `sky night`. Rotated nodes become rotated boxes,
 except that a box turned only by quarter turns is written axis-aligned. A
@@ -725,8 +741,9 @@ GameMode`), set with `--mode` (default `free-for-all`). The mode scores kills,
 decides when a round ends, and says whether players play in teams. Every
 mode has the same limits and weapons: which weapons are in the game and
 which ones players spawn with, a primary in the first slot (in hand) and a
-secondary in the second. Each mode has its own pair: `free-for-all` a random
-primary and a pistol, `team-deathmatch` a rifle and a pistol. A weapon not in
+secondary in the second. Each mode has its own pair: `free-for-all` and
+`turkey-hunt` a random primary and a pistol, the team modes a rifle and a
+pistol. A weapon not in
 the game is left out. The server sets them with `--weapons` (default
 `pistol,rifle,sniper,rocket`) and `--spawn-weapon`, which replaces the primary
 (`none`, or `random` for a random one of them at each spawn).
@@ -740,6 +757,20 @@ the game is left out. The server sets them with `--weapons` (default
 - `team-deathmatch`: two teams. Each kill scores 1 for the killer and 1 for
   their team. The round ends when a team reaches the score limit (default 100),
   or at the time limit with the leading team winning, or a draw on a tie.
+- `capture-the-flag`: two teams, each with a flag at its base. A kill scores
+  1 for the killer and nothing for the team; captures score for the team (see
+  Objectives). The round ends like `team-deathmatch`'s, at a score limit of
+  3 by default.
+- `conquest`: two teams and the map's points. A kill scores 1 for the killer
+  and nothing for the team; held points score for the team (see Objectives).
+  The round ends like `team-deathmatch`'s, at a score limit of 100 by default.
+- `turkey-hunt`: everyone for themselves, and one player is the turkey. Kills
+  score nothing; each second as the turkey scores 1 (see Objectives). The
+  round ends like `free-for-all`'s, at a score limit of 90 by default.
+
+`capture-the-flag` needs a map with a flag for each team, and `conquest` one
+with at least one point. The server won't start with `--mode` on a map
+without them, and the web admin won't start a round on one.
 
 Teams, by ID:
 
@@ -794,6 +825,47 @@ skill range (see Bots). New limits apply to the round or intermission under
 way, and the server sends everyone a fresh `MatchState` with them. A round
 already past a new limit ends on the next tick, scored. A new skill range
 sends every bot a new `BotSkill` at once.
+
+## Objectives
+
+The objective modes keep their objectives' state, and send it in every
+`Snapshot` (see Server → client). Their news goes to everyone in `Objective`.
+Objectives move and score only while a round is being played (not in the
+countdown or intermission), checked once a tick after everyone has moved and
+kills are counted, players in ID order. Every round starts with them reset:
+flags home, points held by nobody, nobody the turkey.
+
+Capture the flag. A living player on foot touches a flag when their position
+is within `FLAG_RADIUS` of the flag's on X and Z, and from 1 m below it to 2 m
+above. Touching the other team's flag, at its base or lying dropped, picks it
+up (`Objective` flag taken); the flag is then wherever its carrier is.
+Touching their own base, with the other team's flag and their own flag home,
+captures: 1 for their team, 5 for them, and the flag goes home (flag
+captured). Touching their own flag where it lies returns it home: 2 for them
+(flag returned). A carrier who dies, leaves or gets into a vehicle drops the
+flag (flag dropped) on the first thing below where they were, inside the
+bounds. A flag lying `FLAG_RETURN_TICKS` goes home by itself (flag returned,
+nobody).
+
+Conquest. A living player, on foot or in a vehicle, is on a point when their
+position is within `POINT_RADIUS` of it on X and Z, and from 1 m below it to
+`POINT_HEIGHT` above. Each point has an owner (nobody at first), and may have
+a capturer and a progress, from 0 to `CAPTURE_TICKS`. Each tick, with players
+of one team only on it: a team that doesn't own it and isn't pushing back the
+other team's capture becomes the capturer and adds one per player on it, at
+most 3, and at `CAPTURE_TICKS` it owns the point (point captured), the
+progress goes back to 0, and each of its players there scores 3. Otherwise
+(the owner, or a team the other is capturing from) the progress goes down by
+one per player, at most 3; at 0 the capturer is the team there if it doesn't
+own the point, or else nobody. With nobody on it, the progress goes down by 1;
+at 0 there's no capturer. With both teams on it, nothing changes. An owned
+point scores 1 for its owner every `POINT_SCORE_TICKS` from when it was taken.
+
+Turkey hunt. Nobody is the turkey until a player kills someone else; then the
+killer is (`Objective` turkey). Whoever kills the turkey becomes the turkey. A
+turkey who kills themselves or dies with nobody to blame, or leaves, leaves
+nobody the turkey. Each `TICK_RATE` ticks the same player has been the turkey
+scores them 1.
 
 ## Bots
 
@@ -891,7 +963,8 @@ after a frame hitch, stays well inside the allowance.
 | 0x11 | `RocketExploded` | 1 | `u16 rocket`, `f32×3 pos`, `u8 hit` (1 if the blast reached a player other than the shooter) |
 | 0x12 | `BotSkill` | 1 | `u8 skill` (only to bots; see Bots) |
 | 0x13 | `BarrelExploded` | 1 | `u8 barrel`, `f32×3 pos` (its middle, where the blast is) |
-| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 spray`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`, `f32×2 aim`) |
+| 0x14 | `Objective` | 1 | `u8 kind` (0 flag taken, 1 flag dropped, 2 flag returned, 3 flag captured, 4 point captured, 5 turkey), `u8 who` (a player, or for kind 4 a team; 0xff = nobody), `u8 index` (the flag or point, 0xff for kind 5) |
+| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 spray`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`, `f32×2 aim`), then `u8 turkey` (0xff = nobody), `u8 flag_count` × (`u8 carrier` (0xff = none), `u8 home` (1 at its base), `f32×3 pos`), `u8 point_count` × (`u8 owner`, `u8 capturer` (team IDs, 0xff = none), `u8 progress` (0 to 255 of `CAPTURE_TICKS`, rounded down)) |
 
 Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand,
 bit 2 sprinting, bit 3 crouched (both as the last simulated input left them),
@@ -920,6 +993,19 @@ rocket ends with exactly one `RocketExploded`, except those in flight when
 the map changes. Rocket IDs count up from 0 and wrap at 65536. `tick` is
 the server tick the rocket was at `origin`, so clients can place it on any
 later tick (see Rockets) without it being in snapshots.
+
+A snapshot's objectives are the mode's (see Objectives): `turkey` in
+`turkey-hunt`, every map flag in map order in `capture-the-flag`, and every
+map point in map order in `conquest`. Other modes send 0xff and no flags or
+points. A flag's `pos` is where it is: its base, where it lies, or its
+carrier's position. Flag and point indices count `flag` and `point` lines
+in map order.
+
+`Objective` goes to everyone when something happens to an objective (see
+Objectives), on that tick: flag taken by `who`, dropped by `who` (its
+carrier), returned by `who` or (0xff) by itself, captured by `who`; point
+`index` captured by team `who`; `who` is the new turkey, or nobody. One
+that comes from a kill comes after that `Killed`.
 
 `BarrelExploded` goes to everyone when a barrel blows up, before any
 `Killed` its blast causes. `barrel` is its index among the map's barrels.

@@ -15,7 +15,8 @@ parts.
 
 On the left, a palette adds pieces on whatever surface is in the middle of the
 view: blocks, ramps, wedges, pillars and rocks, spawns, health packs, barrels,
-a spawner for each weapon (or a random one) and vehicle spawners. Spawns,
+a flag base for each team and conquest points, a spawner for each weapon (or a
+random one) and vehicle spawners. Spawns,
 vehicles and ramps face away from the camera.
 
 In the middle, a 3D view. Click selects, Shift+click adds to the selection,
@@ -33,7 +34,9 @@ everything under it, something players see but nothing collides with.
 
 Spawns show as a player-sized box with an arrow the way players face, weapon
 spawners as their pad, health packs as the red plus players see, barrels as
-their red cylinder, and vehicle spawners as the vehicle's outline. The dark
+their red cylinder, flag bases as the flag in their team's colour, conquest
+points as the circle players capture from, and vehicle spawners as the
+vehicle's outline. The dark
 floor is the play area the map gets, which is the X and Z extent of all the
 blocks.
 
@@ -67,6 +70,8 @@ blocks that belong to that map.
 | `WeaponSpawner` | `weapon X Y Z [NAME]` | No name gives a random weapon each time it fills |
 | `HealthPack` | `health X Y Z` | X Y Z is the floor under the plus |
 | `Barrel` | `barrel X Y Z` | X Y Z is the floor under the barrel |
+| `FlagBase` | `flag X Y Z TEAM` | Capture the flag's base for `red` or `blue`, at most one each. X Y Z is the floor under the flag |
+| `ControlPoint` | `point X Y Z` | A conquest point, up to 8, named A, B, C in scene order. X Y Z is the floor in its middle |
 | `VehicleSpawner` | `vehicle X Y Z YAW [KIND]` | KIND is `car` (the default), `tank` or `plane`. Turn it about Y to aim it |
 | `OmniLight3D` | `light` | Only changes how the client draws the map |
 | `sky` metadata on the root | `sky night` | Same |
@@ -74,6 +79,10 @@ blocks that belong to that map.
 Every one of those can also be added with Add Node in the Scene dock. Random
 weapon spawners pick from the server's `--weapons`, and spawners for weapons
 not in play stay empty.
+
+Flags and points only matter in their own mode, and the client draws them only
+then. Capture the flag won't start on a map without a flag for each team, nor
+conquest on one without points. Walk shows them all.
 
 A map's cost on the server goes with how many boxes crowd one spot, not how
 many it has in total.

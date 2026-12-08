@@ -13,7 +13,7 @@ use crate::admin::{self, Action, Command};
 use crate::bot::{self, NavCache};
 use crate::game::{Game, MatchEvent, Phase};
 use crate::map::{fnv1a, Map};
-use crate::mode::{ScoreRow, Side};
+use crate::mode::{self, ScoreRow, Side};
 use crate::persist::{unix_now, Job, Persist, Reply, RoundPlayer, RoundRecord};
 use crate::protocol::{
     is_bot_name, valid_name, ClientMsg, RejectReason, DEFAULT_COLOURS, ScoreEntry, ServerMsg, Weapon, CHANNEL_COUNT,
@@ -421,6 +421,7 @@ impl Server {
                     continue;
                 }
                 MatchEvent::World(event) => event_msg(event).expect("only Pickups has no message"),
+                MatchEvent::Objective(event) => ServerMsg::Objective(event),
                 MatchEvent::Phase => {
                     if self.game.phase() == Phase::Playing {
                         self.round_started_at = unix_now();
@@ -461,6 +462,7 @@ impl Server {
 
         let entities = self.game.world.snapshot();
         let vehicles = self.game.world.vehicle_states();
+        let objectives = self.game.objectives();
         let tick = self.game.world.tick;
         for peer in self.joined_peers().collect::<Vec<_>>() {
             let player = match self.conns.get(&peer) {
@@ -468,8 +470,13 @@ impl Server {
                 _ => None,
             };
             let last_input_seq = player.map_or(0, |p| p.last_input_seq);
-            let snapshot =
-                ServerMsg::Snapshot { tick, last_input_seq, entities: entities.clone(), vehicles: vehicles.clone() };
+            let snapshot = ServerMsg::Snapshot {
+                tick,
+                last_input_seq,
+                entities: entities.clone(),
+                vehicles: vehicles.clone(),
+                objectives: objectives.clone(),
+            };
             self.send(peer, &snapshot);
         }
         if tick.is_multiple_of(ADMIN_STATUS_TICKS) {
@@ -589,7 +596,7 @@ impl Server {
                         Err("The round is already over.".to_string())
                     }
                 }
-                Action::NewRound { map, mode, weapons, spawn } => Ok(self.new_round(map, mode, weapons, spawn)),
+                Action::NewRound { map, mode, weapons, spawn } => self.new_round(map, mode, weapons, spawn),
                 Action::Settings(settings) => Ok(self.apply_settings(settings)),
             };
             eprintln!("admin: {}", result.as_ref().unwrap_or_else(|e| e));
@@ -605,8 +612,16 @@ impl Server {
 
     /// Starts a round on `map` now and sends everyone its `MapData`, ahead of
     /// this tick's spawns and pickups. In another mode, everyone's rating is
-    /// that mode's, so it's looked up again. Returns the admin's message.
-    fn new_round(&mut self, map: Arc<Map>, mode: Option<&str>, weapons: Vec<Weapon>, spawn: Option<SpawnWeapon>) -> String {
+    /// that mode's, so it's looked up again. Returns the admin's message, or
+    /// why the mode can't be played on `map`.
+    fn new_round(
+        &mut self,
+        map: Arc<Map>,
+        mode: Option<&str>,
+        weapons: Vec<Weapon>,
+        spawn: Option<SpawnWeapon>,
+    ) -> Result<String, String> {
+        mode::check(mode.unwrap_or(self.game.mode_name()), &map)?;
         let names: Vec<_> = weapons.iter().map(|w| w.name()).collect();
         let mut message = format!("New round on {} with {}.", map.name, names.join(", "));
         let switching = mode.is_some_and(|m| m != self.game.mode_name());
@@ -636,7 +651,7 @@ impl Server {
         for peer in self.joined_peers().collect::<Vec<_>>() {
             self.send(peer, &msg);
         }
-        message
+        Ok(message)
     }
 
     /// Applies the admin's settings. Bots get a new skill if the range

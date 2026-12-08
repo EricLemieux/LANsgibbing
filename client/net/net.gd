@@ -32,6 +32,17 @@ signal rocket_exploded(rocket: int, pos: Vector3, hit: bool)
 ## The map's barrel `barrel` blew up, its blast at `pos`, the barrel's middle.
 ## It's gone until `pickups` says it's back.
 signal barrel_exploded(barrel: int, pos: Vector3)
+## Where the mode's objectives are, with every snapshot, just after
+## `snapshot_received`. `turkey` is turkey hunt's turkey (-1 for nobody or
+## another mode). `flags` are capture the flag's, in map order: [{carrier
+## (-1 for none), home, pos}]. `points` are conquest's, in map order: [{owner,
+## capturer (team IDs, -1 for none), progress (0 to 1)}]. Both are empty in
+## other modes.
+signal objectives(turkey: int, flags: Array, points: Array)
+## Something happened to an objective: `kind` is one of P.OBJ_*, `who` the
+## player (a team for P.OBJ_POINT_CAPTURED, -1 for nobody) and `index` the
+## flag or point.
+signal objective_event(kind: int, who: int, index: int)
 ## `map` is a net/map.gd instance, already parsed and hash-checked. Comes
 ## again when an admin starts a round on another map.
 signal map_loaded(map, mode: String)
@@ -205,6 +216,8 @@ func _on_packet(data: PackedByteArray) -> void:
 			rocket_exploded.emit(msg.rocket, msg.pos, msg.hit)
 		P.ID_BARREL_EXPLODED:
 			barrel_exploded.emit(msg.barrel, msg.pos)
+		P.ID_OBJECTIVE:
+			objective_event.emit(msg.kind, msg.who, msg.index)
 		P.ID_MAP_DATA:
 			_on_map_data(msg)
 		P.ID_SPAWNED:
@@ -223,6 +236,11 @@ func _on_packet(data: PackedByteArray) -> void:
 		P.ID_SNAPSHOT:
 			if map != null:
 				snapshot_received.emit(msg.tick, msg.last_input_seq, msg.entities, msg.vehicles)
+				if msg.flags.size() != map.flags.size() and not msg.flags.is_empty() \
+						or msg.points.size() != map.points.size() and not msg.points.is_empty():
+					push_warning("dropping objectives for %d flags and %d points" % [msg.flags.size(), msg.points.size()])
+					return
+				objectives.emit(msg.turkey, msg.flags, msg.points)
 
 
 func _on_map_data(msg: Dictionary) -> void:
