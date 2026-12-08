@@ -696,15 +696,21 @@ impl World {
                 car.view = input.view_time();
             }
             let [stray_yaw, stray_pitch] = action.stray;
-            let pitch = (p.pitch + action.spray + stray_pitch).min(std::f32::consts::FRAC_PI_2);
-            let dir = aim_dir(p.yaw + stray_yaw, pitch);
+            let aim = |[yaw, pitch]: [f32; 2]| {
+                let pitch = (p.pitch + action.spray + stray_pitch + pitch).min(std::f32::consts::FRAC_PI_2);
+                aim_dir(p.yaw + stray_yaw + yaw, pitch)
+            };
             let (shooter, origin) = (id as u8, p.eye());
             match action.fired {
                 Some(weapon) if weapon.stats().rocket => {
-                    launches.push(Launch { shooter, origin, dir, speed: ROCKET_SPEED, vehicle: None });
+                    launches.push(Launch { shooter, origin, dir: aim([0.0; 2]), speed: ROCKET_SPEED, vehicle: None });
                 }
                 Some(weapon) => {
-                    shots.push(Shot { shooter, weapon, origin, dir, view: input.view_time(), vehicle: None });
+                    let stats = weapon.stats();
+                    for i in 0..stats.pellets {
+                        let dir = aim(pellet_offset(i, stats.pellets, stats.pellet_spread));
+                        shots.push(Shot { shooter, weapon, origin, dir, view: input.view_time(), vehicle: None });
+                    }
                 }
                 None => {}
             }
@@ -1740,6 +1746,20 @@ pub fn hip_spread(seq: u32, spread: f32) -> [f32; 2] {
     [r * angle.cos(), r * angle.sin()]
 }
 
+/// Where pellet `i` of a shot with `pellets` pellets goes, as radians of yaw
+/// and pitch off the aim: the first down the middle, the rest in a ring round
+/// it, every other one `spread` out and the ones between half that. The
+/// pattern is the same every shot, so the client draws its own pellets where
+/// they go.
+pub fn pellet_offset(i: u8, pellets: u8, spread: f32) -> [f32; 2] {
+    if i == 0 {
+        return [0.0; 2];
+    }
+    let angle = (i - 1) as f32 / (pellets - 1) as f32 * std::f32::consts::TAU;
+    let r = if i % 2 == 1 { spread } else { spread / 2.0 };
+    [r * angle.cos(), r * angle.sin()]
+}
+
 /// Whether an input with `buttons` held, moving `move_y` forward, has a
 /// player on foot sprinting, given whether it left them crouched. Only
 /// running forward standing up, not zoomed, is sprinting.
@@ -2480,6 +2500,32 @@ spawn 0 0 -12 3.1416
             let want = aim_dir(yaw, pitch);
             assert!(len(sub(dir, want)) < 1e-4, "{dir:?} {want:?}");
             assert!(zoomed || len(sub(dir, aim_dir(0.0, 0.0))) > 1e-3);
+        }
+    }
+
+    #[test]
+    fn shotgun_fires_every_pellet_and_kills_up_close_only() {
+        for (dist, kills) in [(3.0, true), (25.0, false)] {
+            let mut w = duel(dist);
+            arm(&mut w, 0, Weapon::Shotgun);
+            fire(&mut w, 1);
+            let events = w.drain_events();
+            let pellets = events.iter().filter(|e| matches!(e, GameEvent::Shot { weapon: Weapon::Shotgun, .. })).count();
+            assert_eq!(pellets, Weapon::Shotgun.stats().pellets as usize);
+            let hits = events.iter().filter(|e| matches!(e, GameEvent::Shot { hit: Some(1), .. })).count();
+            assert_eq!(w.player(1).unwrap().alive, !kills, "{dist} m: {hits} hits");
+            assert_eq!(w.player(0).unwrap().clip[0], Weapon::Shotgun.stats().clip - 1);
+        }
+    }
+
+    #[test]
+    fn pellets_ring_the_aim() {
+        let stats = Weapon::Shotgun.stats();
+        let offsets: Vec<_> = (0..stats.pellets).map(|i| pellet_offset(i, stats.pellets, stats.pellet_spread)).collect();
+        assert_eq!(offsets[0], [0.0; 2]);
+        for (i, [y, p]) in offsets.iter().enumerate().skip(1) {
+            let want = if i % 2 == 1 { stats.pellet_spread } else { stats.pellet_spread / 2.0 };
+            assert!(((y * y + p * p).sqrt() - want).abs() < 1e-6, "{i}");
         }
     }
 

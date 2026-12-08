@@ -28,7 +28,7 @@ usage: lansgibbing-server [options]
   --time-limit SECS    round length (default 600)
   --intermission SECS  pause between rounds (default 10)
   --weapons LIST       weapons in the game, comma-separated (default
-                       pistol,rifle,sniper,rocket,grenade). Random weapon
+                       pistol,rifle,sniper,rocket,grenade,shotgun). Random weapon
                        spawners pick from these; spawners for other weapons
                        stay empty. With grenade, players spawn with one
   --spawn-weapon NAME  what players spawn holding: one of --weapons other than

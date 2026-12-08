@@ -20,8 +20,9 @@ never waits on it. The database holds:
   player present at its end, with their team, score, shots, hits, headshots
   and rating before and after.
 
-Shots, hits and headshots count hitscan weapons only (pistol, rifle, sniper
-and vehicle guns). A rocket or grenade isn't a shot, even when it kills.
+Shots, hits and headshots count hitscan weapons only (pistol, rifle, sniper,
+shotgun and vehicle guns). Each shotgun pellet counts as a shot of its own.
+A rocket or grenade isn't a shot, even when it kills.
 
 A round's results and rating changes are written in one transaction, so a
 crash loses at most the round in progress. Players who leave before a round

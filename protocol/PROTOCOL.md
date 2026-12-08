@@ -100,6 +100,7 @@ packet it can't decode.
 | 3 | `sniper` | 100 | 200 | once per press | 128 (2 s) | 300 m | 5 | 20 | 192 (3 s) |
 | 4 | `rocket` | 500 | 500 | while held | 96 (1.5 s) | unlimited | 1 | 4 | 96 (1.5 s) |
 | 5 | `grenade` | 200 | 200 | thrown | 0 | - | 0 | 3 | 0 |
+| 6 | `shotgun` | 12 | 24 | once per press | 56 (0.875 s) | 40 m | 6 | 24 | 160 (2.5 s) |
 
 Body and Head are damage per hit. The grenade is different from the rest:
 it never goes in a slot, its damage is its blast's at the heart, and its
@@ -108,6 +109,16 @@ than hitscan shots (see Rockets); its damage is what a direct hit does,
 enough to destroy a car. ID 0 on the wire means no weapon. A
 weapon's `fire_interval` is how many simulated inputs it waits after firing
 before it can fire again; 0 means the next press can fire.
+
+Each round the shotgun fires is 9 pellets at once, each a hitscan shot of
+its own with the damage above, its own `ShotFired` and its own hit. Pellet
+0 goes where the round aims. Pellet `i` from 1 to 8 goes off that aim by
+`r × cos angle` radians of yaw and `r × sin angle` of pitch (before the
+cap), where `angle = (i - 1) / 8 × 2π` and `r` is 0.06 for odd `i` and 0.03
+for even `i`: a ring of four at 0.06 with four more between them at half
+that. The pattern is the same zoomed or not and on every shot. Every other
+weapon fires one pellet, pellet 0. All 9 pellets landing do 108, so up
+close one round kills.
 
 Each slot has rounds in its clip, up to `clip`, and spare rounds, up to
 `spare`. A shot takes one round from the clip, and a weapon with an empty
@@ -130,7 +141,7 @@ Vehicle guns don't spray.
 
 Fired from the hip (not zoomed), a shot also strays up to the weapon's
 `hip_spread` radians from where it aims: pistol 0.025, rifle 0.035, sniper
-0.1, rocket launcher 0.03. Zoomed, it doesn't stray. The stray comes from
+0.1, rocket launcher 0.03, shotgun 0.02 (the whole pattern moves together). Zoomed, it doesn't stray. The stray comes from
 the input's `seq`, so the client can draw its own shot where the server
 fires it: `h = lowbias32(seq)` (`h ^= h >> 16; h *= 0x7feb352d; h ^= h >> 15;
 h *= 0x846ca68b; h ^= h >> 16`, all u32 wrapping), `angle = (h & 0xffff) /
@@ -496,7 +507,7 @@ if (automatic ? fire held : fire pressed) and cooldown[in hand] == 0
     if clip == 0:
         if reloadable: reload = weapon reload
     else:
-        fire weapon at pitch + min(spray, SPRAY_SHOTS) * weapon spray
+        fire weapon's pellets at pitch + min(spray, SPRAY_SHOTS) * weapon spray
             (capped at straight up), plus the hip spread if not zoomed,
             clip -= 1, cooldown[in hand] = fire_interval
         spray += 1
@@ -824,7 +835,7 @@ secondary in the second. Each mode has its own pair: `free-for-all` and
 `turkey-hunt` a random primary and a pistol, the team modes a rifle and a
 pistol. A weapon not in
 the game is left out. The server sets them with `--weapons` (default
-`pistol,rifle,sniper,rocket,grenade`) and `--spawn-weapon`, which replaces the primary
+`pistol,rifle,sniper,rocket,grenade,shotgun`) and `--spawn-weapon`, which replaces the primary
 (`none`, or `random` for a random one of them at each spawn). Neither the
 primary nor the secondary can be the grenade, and random ones never are;
 with grenades in the game, everyone also spawns with `SPAWN_GRENADES`.

@@ -148,6 +148,7 @@ pub enum Weapon {
     Rocket = 4,
     /// Thrown with its own button rather than held in a slot.
     Grenade = 5,
+    Shotgun = 6,
 }
 
 pub struct WeaponStats {
@@ -180,20 +181,27 @@ pub struct WeaponStats {
     /// Simulated inputs a reload takes, after which the clip is filled from
     /// the spare rounds.
     pub reload: u8,
+    /// Hitscan shots each round fires at once, spread round the aim (see
+    /// sim::pellet_offset). Each does `damage` or `headshot_damage`.
+    pub pellets: u8,
+    /// Radians the outer pellets go from the middle one, zoomed or not.
+    pub pellet_spread: f32,
 }
 
-const WEAPON_STATS: [WeaponStats; 5] = [
-    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 17, rocket: false, spray: 0.0, range: 100.0, hip_spread: 0.025, clip: 12, spare: 48, reload: 96 },
-    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 7, rocket: false, spray: 0.004, range: 150.0, hip_spread: 0.035, clip: 30, spare: 120, reload: 128 },
-    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 128, rocket: false, spray: 0.0, range: 300.0, hip_spread: 0.1, clip: 5, spare: 20, reload: 192 },
-    WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 96, rocket: true, spray: 0.0, range: 100.0, hip_spread: 0.03, clip: 1, spare: 4, reload: 96 },
-    WeaponStats { name: "grenade", damage: 200, headshot_damage: 200, automatic: false, fire_interval: 0, rocket: false, spray: 0.0, range: 0.0, hip_spread: 0.0, clip: 0, spare: 3, reload: 0 },
+const WEAPON_STATS: [WeaponStats; 6] = [
+    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 17, rocket: false, spray: 0.0, range: 100.0, hip_spread: 0.025, clip: 12, spare: 48, reload: 96, pellets: 1, pellet_spread: 0.0 },
+    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 7, rocket: false, spray: 0.004, range: 150.0, hip_spread: 0.035, clip: 30, spare: 120, reload: 128, pellets: 1, pellet_spread: 0.0 },
+    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 128, rocket: false, spray: 0.0, range: 300.0, hip_spread: 0.1, clip: 5, spare: 20, reload: 192, pellets: 1, pellet_spread: 0.0 },
+    WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 96, rocket: true, spray: 0.0, range: 100.0, hip_spread: 0.03, clip: 1, spare: 4, reload: 96, pellets: 1, pellet_spread: 0.0 },
+    WeaponStats { name: "grenade", damage: 200, headshot_damage: 200, automatic: false, fire_interval: 0, rocket: false, spray: 0.0, range: 0.0, hip_spread: 0.0, clip: 0, spare: 3, reload: 0, pellets: 1, pellet_spread: 0.0 },
+    WeaponStats { name: "shotgun", damage: 12, headshot_damage: 24, automatic: false, fire_interval: 56, rocket: false, spray: 0.0, range: 40.0, hip_spread: 0.02, clip: 6, spare: 24, reload: 160, pellets: 9, pellet_spread: 0.06 },
 ];
 
 impl Weapon {
-    pub const ALL: [Weapon; 5] = [Weapon::Pistol, Weapon::Rifle, Weapon::Sniper, Weapon::Rocket, Weapon::Grenade];
+    pub const ALL: [Weapon; 6] =
+        [Weapon::Pistol, Weapon::Rifle, Weapon::Sniper, Weapon::Rocket, Weapon::Grenade, Weapon::Shotgun];
     /// The weapons that go in a slot: all but the grenade.
-    pub const GUNS: [Weapon; 4] = [Weapon::Pistol, Weapon::Rifle, Weapon::Sniper, Weapon::Rocket];
+    pub const GUNS: [Weapon; 5] = [Weapon::Pistol, Weapon::Rifle, Weapon::Sniper, Weapon::Rocket, Weapon::Shotgun];
 
     pub fn stats(self) -> &'static WeaponStats {
         &WEAPON_STATS[self as usize - 1]

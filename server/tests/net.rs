@@ -633,7 +633,7 @@ fn admin_starts_a_new_round_on_another_map() {
     // The live page shows the round's weapons and spawn rule.
     let live = http(web, "GET", "/live", false).1;
     assert!(live.contains("<dt>Primary weapon</dt><dd>pistol</dd>"), "{live}");
-    assert_eq!(live.matches("In play</span>").count(), 5, "{live}");
+    assert_eq!(live.matches("In play</span>").count(), Weapon::ALL.len(), "{live}");
 
     // The form lists the maps folder with every weapon checked. The server's
     // map isn't a file there, so nothing is picked yet.
@@ -642,7 +642,7 @@ fn admin_starts_a_new_round_on_another_map() {
         assert!(page.contains(&format!(r#"<option value="{map}">"#)), "{page}");
     }
     assert!(page.contains(r#"<option value="">Pick a map</option>"#), "{page}");
-    assert_eq!(page.matches(r#"name="weapon" value"#).count(), 5, "{page}");
+    assert_eq!(page.matches(r#"name="weapon" value"#).count(), Weapon::ALL.len(), "{page}");
     assert_eq!(page.matches(r#"name="weapon" value="pistol" checked"#).count(), 1, "{page}");
     assert!(page.contains(r#"name="spawn" value="pistol" data-weapon checked"#), "{page}");
 

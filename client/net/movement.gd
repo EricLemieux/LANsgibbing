@@ -230,6 +230,18 @@ static func hip_spread(seq: int, spread: float) -> Vector2:
 	return Vector2(r * cos(angle), r * sin(angle))
 
 
+## Where pellet `i` of a shot with `pellets` pellets goes, as radians of yaw
+## (x) and pitch (y) off the aim: the first down the middle, the rest in a
+## ring, every other one `spread` out and the ones between half that; see
+## sim.rs pellet_offset.
+static func pellet_offset(i: int, pellets: int, spread: float) -> Vector2:
+	if i == 0:
+		return Vector2.ZERO
+	var angle := float(i - 1) / (pellets - 1) * TAU
+	var r := spread if i % 2 == 1 else spread / 2.0
+	return Vector2(r * cos(angle), r * sin(angle))
+
+
 ## Unit view vector. yaw 0 / pitch 0 looks down -Z; positive pitch looks up.
 static func aim_dir(yaw: float, pitch: float) -> Vector3:
 	return Vector3(-sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))

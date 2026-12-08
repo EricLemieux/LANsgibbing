@@ -11,8 +11,8 @@ the server keeps your rating under it.
 ## What's in it
 
 - Free-for-all, team deathmatch, capture the flag, conquest and turkey hunt.
-- Pistol, rifle, sniper and rocket launcher, picked up from pads around the
-  map, and grenades.
+- Pistol, rifle, shotgun, sniper and rocket launcher, picked up from pads
+  around the map, and grenades.
 - Cars, tanks and planes. Get in, run people over, shell them, strafe them.
 - Explosive barrels and health packs.
 - AI bots that fill the lobby until enough people turn up, from target

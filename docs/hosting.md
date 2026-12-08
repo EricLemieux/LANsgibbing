@@ -31,7 +31,7 @@ in the host's firewall if they can't.
 | `--score-limit N` | the mode's | Score to win a round (a team's in team modes); 0 for none |
 | `--time-limit SECS` | 600 | Round length |
 | `--intermission SECS` | 10 | Pause between rounds |
-| `--weapons LIST` | `pistol,rifle,sniper,rocket,grenade` | Weapons in the game |
+| `--weapons LIST` | `pistol,rifle,sniper,rocket,grenade,shotgun` | Weapons in the game |
 | `--spawn-weapon NAME` | the mode's | One of `--weapons` other than `grenade`, `none`, or `random` |
 | `--db PATH` | `data/lansgibbing.db` | SQLite file for players, ratings and results |
 | `--no-db` | | Save nothing, rate nobody |

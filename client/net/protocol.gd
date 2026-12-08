@@ -171,6 +171,7 @@ const WEAPON_SNIPER := 3
 const WEAPON_ROCKET := 4
 ## Thrown with its own button, never held in a slot.
 const WEAPON_GRENADE := 5
+const WEAPON_SHOTGUN := 6
 ## Stats by weapon ID; see protocol.rs. `automatic` weapons fire whenever
 ## they can while fire is held; the others need a new press per shot.
 ## `fire_interval` is the simulated inputs after a shot before the next.
@@ -180,13 +181,16 @@ const WEAPON_GRENADE := 5
 ## a shot fired from the hip (not zoomed) can stray (see Movement.hip_spread).
 ## `clip` is the rounds a full clip holds, `spare` the most spare rounds a
 ## player carries (for the grenade, the most grenades), and `reload` the
-## simulated inputs a reload takes.
+## simulated inputs a reload takes. Each round fires `pellets` hitscan shots,
+## spread up to `pellet_spread` radians round the aim (see
+## Movement.pellet_offset).
 const WEAPONS := {
-	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 17, "rocket": false, "spray": 0.0, "range": 100.0, "hip_spread": 0.025, "clip": 12, "spare": 48, "reload": 96},
-	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 7, "rocket": false, "spray": 0.004, "range": 150.0, "hip_spread": 0.035, "clip": 30, "spare": 120, "reload": 128},
-	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 128, "rocket": false, "spray": 0.0, "range": 300.0, "hip_spread": 0.1, "clip": 5, "spare": 20, "reload": 192},
-	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 96, "rocket": true, "spray": 0.0, "range": 100.0, "hip_spread": 0.03, "clip": 1, "spare": 4, "reload": 96},
-	WEAPON_GRENADE: {"name": "grenade", "damage": 200, "headshot_damage": 200, "automatic": false, "fire_interval": 0, "rocket": false, "spray": 0.0, "range": 0.0, "hip_spread": 0.0, "clip": 0, "spare": 3, "reload": 0},
+	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 17, "rocket": false, "spray": 0.0, "range": 100.0, "hip_spread": 0.025, "clip": 12, "spare": 48, "reload": 96, "pellets": 1, "pellet_spread": 0.0},
+	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 7, "rocket": false, "spray": 0.004, "range": 150.0, "hip_spread": 0.035, "clip": 30, "spare": 120, "reload": 128, "pellets": 1, "pellet_spread": 0.0},
+	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 128, "rocket": false, "spray": 0.0, "range": 300.0, "hip_spread": 0.1, "clip": 5, "spare": 20, "reload": 192, "pellets": 1, "pellet_spread": 0.0},
+	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 96, "rocket": true, "spray": 0.0, "range": 100.0, "hip_spread": 0.03, "clip": 1, "spare": 4, "reload": 96, "pellets": 1, "pellet_spread": 0.0},
+	WEAPON_GRENADE: {"name": "grenade", "damage": 200, "headshot_damage": 200, "automatic": false, "fire_interval": 0, "rocket": false, "spray": 0.0, "range": 0.0, "hip_spread": 0.0, "clip": 0, "spare": 3, "reload": 0, "pellets": 1, "pellet_spread": 0.0},
+	WEAPON_SHOTGUN: {"name": "shotgun", "damage": 12, "headshot_damage": 24, "automatic": false, "fire_interval": 56, "rocket": false, "spray": 0.0, "range": 40.0, "hip_spread": 0.02, "clip": 6, "spare": 24, "reload": 160, "pellets": 9, "pellet_spread": 0.06},
 }
 
 ## Vehicle kinds as on the wire, and their stats; see protocol.rs. `boxes`

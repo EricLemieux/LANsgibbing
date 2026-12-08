@@ -415,12 +415,18 @@ fn weapons_table(st: &Status) -> String {
             h,
             r#"<tr{row}><th scope="row">{}</th><td>{state}</td><td>{spawn}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{rate}</td><td>{trigger}</td><td>{shot}</td><td class=n>{climb}</td></tr>"#,
             ws.name,
-            ws.damage,
-            ws.headshot_damage,
+            per_pellet(ws.damage, ws.pellets),
+            per_pellet(ws.headshot_damage, ws.pellets),
         );
     }
     h.push_str("</tbody></table></div>");
     h
+}
+
+/// A weapon's damage for the weapons table: per pellet times the pellets
+/// when it fires more than one.
+fn per_pellet(damage: u16, pellets: u8) -> String {
+    if pellets > 1 { format!("{damage} × {pellets}") } else { damage.to_string() }
 }
 
 async fn round(State(s): State<Shared>) -> Html<String> {

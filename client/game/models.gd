@@ -15,6 +15,7 @@ const WEAPON_LOOKS := {
     P.WEAPON_SNIPER: {"tracer": Color(0.55, 0.9, 1.0), "tracer_speed": 350.0, "tracer_length": 4.0, "recoil": 1.0,
         "zoom_fov": 40.0, "scope_fov": 10.0},
     P.WEAPON_ROCKET: {"recoil": 0.9, "zoom_fov": 50.0},
+    P.WEAPON_SHOTGUN: {"tracer": Color(1.0, 0.75, 0.5), "tracer_speed": 160.0, "tracer_length": 0.8, "recoil": 0.9, "zoom_fov": 60.0},
 }
 ## Each weapon's model is models/NAME.glb (NAME from P.WEAPONS), exported from
 ## models_src/NAME.blend by `just export-models`. It has the grip at its

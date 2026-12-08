@@ -662,13 +662,17 @@ func _local_tracer(weapon: int, seq: int) -> void:
     # The newest predicted position is where the server will fire from.
     var eye := _prediction.state.pos + Vector3.UP * Movement.eye_height(_prediction.state.crouched)
     # Up a burst's spray, and off by the hip spread, as the server fires it.
-    var stray := Vector2.ZERO if _prediction.state.zoomed else Movement.hip_spread(seq, P.WEAPONS[weapon].hip_spread)
-    var dir := Movement.aim_dir(_yaw + stray.x, minf(_pitch + Movement.spray_pitch(_prediction.state) + stray.y, PI / 2))
-    var dist: float = Net.map.raycast(eye, dir, P.WEAPONS[weapon].range)
+    var stats: Dictionary = P.WEAPONS[weapon]
+    var stray := Vector2.ZERO if _prediction.state.zoomed else Movement.hip_spread(seq, stats.hip_spread)
     var aim := Basis.from_euler(Vector3(_pitch, _yaw, 0.0))
     var look: Dictionary = Models.WEAPON_LOOKS[weapon]
-    # From the end of the gun in hand, so it isn't a dot.
-    _effects.tracer(eye + aim * _camera.muzzle(weapon), eye + dir * dist, look.tracer.lightened(0.3), look.tracer_speed, look.tracer_length)
+    # A tracer for each pellet, spread round the aim as the server fires them.
+    for i in stats.pellets:
+        var off := stray + Movement.pellet_offset(i, stats.pellets, stats.pellet_spread)
+        var dir := Movement.aim_dir(_yaw + off.x, minf(_pitch + Movement.spray_pitch(_prediction.state) + off.y, PI / 2))
+        var dist: float = Net.map.raycast(eye, dir, stats.range)
+        # From the end of the gun in hand, so it isn't a dot.
+        _effects.tracer(eye + aim * _camera.muzzle(weapon), eye + dir * dist, look.tracer.lightened(0.3), look.tracer_speed, look.tracer_length)
 
 
 ## What an interact press would do, the way the server decides
