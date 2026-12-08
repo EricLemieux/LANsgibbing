@@ -8,7 +8,8 @@ extends VBoxContainer
 ## (drawn, but nothing collides with them), and blocks' colours, picked freely or from the map's
 ## palette (kept on the scene root, see PALETTE). Changing a palette colour
 ## changes the blocks that have it too. Saving a map scene writes maps/NAME.map with
-## tools/map_export.gd. For anything else, the 3D tab edits the same scene
+## tools/map_export.gd. Walk plays the map as it stands, alone and with no
+## server (game/walk.gd). For anything else, the 3D tab edits the same scene
 ## and selection.
 ##
 ## Blueprints are scenes in BLUEPRINTS that any map can use: a building, a
@@ -28,6 +29,11 @@ const HealthPack := preload("res://tools/health_pack.gd")
 const Barrel := preload("res://tools/barrel.gd")
 const Models := preload("res://game/models.gd")
 const MAPS_SRC := "res://maps_src/"
+## The Walk button exports the open scene to WALK_MAP and plays WALK_SCENE
+## on it, starting where WALK_START says. See game/walk.gd.
+const WALK_SCENE := "res://game/walk.tscn"
+const WALK_MAP := "user://walk.map"
+const WALK_START := "user://walk.cfg"
 ## Inside MAPS_SRC, so the Map tab edits blueprints too and exports leave
 ## them out, like map scenes.
 const BLUEPRINTS := "res://maps_src/blueprints/"
@@ -222,6 +228,10 @@ func _make_toolbar() -> Control:
 	export.pressed.connect(func() -> void:
 		_report(_export_users(_root.scene_file_path) if _is_blueprint(_root) else _export(_root)))
 	bar.add_child(export)
+	var walk := _icon_button("Play", "Walk this map alone, with no server, from the surface in the middle of the view. Unsaved changes count.")
+	walk.text = "Walk"
+	walk.pressed.connect(_walk)
+	bar.add_child(walk)
 	var to_3d := _icon_button("Node3D", "Edit this scene in the 3D tab, with the same selection")
 	to_3d.text = "3D tab"
 	to_3d.pressed.connect(func() -> void: EditorInterface.set_main_screen_editor("3D"))
@@ -1291,6 +1301,21 @@ func _export(root: Node, path := "") -> Dictionary:
 	var result := MapExport.write(root, repo.path_join("maps/%s.map" % map_name), path)
 	result.message = result.message.replace(repo + "/", "")
 	return result
+
+
+## Exports the map as it stands, saved or not, to WALK_MAP and plays
+## WALK_SCENE on it, starting on the surface in the middle of the view and
+## facing the way the view does.
+func _walk() -> void:
+	var result := MapExport.write(_root, ProjectSettings.globalize_path(WALK_MAP), _root.scene_file_path)
+	if not result.ok:
+		_report(result, "Can't walk the map")
+		return
+	var start := ConfigFile.new()
+	start.set_value("walk", "pos", _view.drop_point())
+	start.set_value("walk", "yaw", _view.facing())
+	start.save(WALK_START)
+	EditorInterface.play_custom_scene(WALK_SCENE)
 
 
 ## Re-exports every map scene that has the blueprint at `path` in it, from

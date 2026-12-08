@@ -62,6 +62,9 @@ var hello_version := P.PROTOCOL_VERSION
 var map = null
 ## Why the last connection ended, if the client ended it.
 var error := ""
+## Walking a map alone (see walk()): joined, but with no server, so inputs
+## go nowhere.
+var offline := false
 
 var _conn: ENetConnection
 var _peer: ENetPacketPeer
@@ -103,6 +106,18 @@ func close() -> void:
 	_reset()
 
 
+## Joins `m` (a parsed net/map.gd) with no server, as player 0, for
+## game/walk.gd, which plays the server's part from there.
+func walk(m) -> void:
+	close()
+	offline = true
+	player_id = 0
+	state = State.JOINED
+	map = m
+	welcomed.emit(player_id)
+	map_loaded.emit(m, "walk")
+
+
 ## Leaves the server and reports it like any other disconnect.
 func leave() -> void:
 	close()
@@ -117,8 +132,15 @@ func send_input(move: Vector2, yaw: float, pitch: float, buttons: int = 0, view_
 	if state != State.JOINED or spectating:
 		return 0
 	_input_seq += 1
+	if offline:
+		return _input_seq
 	_peer.send(P.CH_UNRELIABLE, P.encode_input(_input_seq, move, yaw, pitch, buttons, view_tick), 0)
 	_conn.flush()
+	return _input_seq
+
+
+## The sequence number of the newest input sent, 0 before the first.
+func last_input_seq() -> int:
 	return _input_seq
 
 
@@ -228,6 +250,7 @@ func _reset() -> void:
 	state = State.DISCONNECTED
 	player_id = -1
 	spectating = false
+	offline = false
 	_input_seq = 0
 	map = null
 

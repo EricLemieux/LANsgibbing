@@ -28,6 +28,10 @@ bot-ladder rounds="1000" *args:
 client addr="127.0.0.1:7777" name=env_var("USER"):
     godot --path client -- --connect {{addr}} --name {{name}}
 
+# Walk maps/NAME.map alone with no server, to get a feel for its size (the Map tab's Walk button does the same for the open scene)
+walk name:
+    godot --path client --scene res://game/walk.tscn -- --map {{justfile_directory()}}/maps/{{name}}.map
+
 # Open a client window that watches a server instead of playing, e.g. next to `just dev 0`
 spectate addr="127.0.0.1:7777" name="spectator":
     godot --path client -- --connect {{addr}} --name {{name}} --spectate
