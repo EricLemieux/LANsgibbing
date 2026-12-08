@@ -23,6 +23,7 @@ you are. Names ending in `(bot)` are for bots.
 | Crouch | Hold Ctrl | Click right stick to crouch or stand |
 | Pick up, get in or out | E | X |
 | Swap weapons | Q or mouse wheel | Y |
+| Reload | R | B |
 | Scores | Tab | Back |
 | Menu | Escape | Start |
 
@@ -34,12 +35,12 @@ The Escape menu rebinds every action and holds the rest of the settings.
 
 ## Weapons
 
-| Weapon | Body | Head | Fires |
-|---|---|---|---|
-| pistol | 50 | 100 | once per click, at most 3.75 times a second |
-| rifle | 20 | 40 | 5 times a second while held |
-| sniper | 100 | 200 | once per click, then waits 2 s |
-| rocket | 500 | 500 | once a second while held |
+| Weapon | Body | Head | Fires | Clip | Spare | Reload |
+|---|---|---|---|---|---|---|
+| pistol | 50 | 100 | once per click, at most 3.75 times a second | 12 | 48 | 1.5 s |
+| rifle | 20 | 40 | 5 times a second while held | 30 | 120 | 2 s |
+| sniper | 100 | 200 | once per click, then waits 2 s | 5 | 20 | 3 s |
+| rocket | 500 | 500 | once a second while held | 1 | 4 | 1.5 s |
 
 Players are a box body with a ball head, and those are the hitboxes. The eyes
 only show which way someone faces; shots pass through them.
@@ -50,7 +51,16 @@ something else. Weapons lie on pads around the map and come back 10 s after
 someone takes one. Walk up to one and press E. It fills your empty slot, or
 replaces the weapon in your hand, which is lost. You can't pick up a weapon
 you already have. Each weapon keeps its own wait, so swapping away from the
-sniper and back doesn't reload it any faster.
+sniper and back doesn't make it fire any sooner.
+
+Every shot takes a round from the clip. When the last one goes, the weapon
+reloads from its spare rounds by itself; press R to top up a clip before
+then. You can't fire while reloading, and swapping weapons stops the reload,
+so it starts over when you swap back. The HUD shows each weapon's clip and
+spare rounds. A weapon you pick up comes full. To get more spare rounds,
+walk over a pad holding a weapon you already have: it fills your spare
+rounds for that weapon, and the pad empties like any other pickup. A pad
+stays put if your spare rounds for its weapon are already full.
 
 Rockets fly at 25 m/s and blow up on whatever they hit. A direct hit does 500,
 enough to destroy a car and everyone in it. The blast hurts everyone within

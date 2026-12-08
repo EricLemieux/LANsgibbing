@@ -92,6 +92,8 @@ const BTN_SPRINT := 1 << 4
 const BTN_CROUCH := 1 << 5
 ## Aiming down the sights: slower, no sprinting, no hip spread.
 const BTN_ZOOM := 1 << 6
+## Reloads the weapon in hand, if its clip isn't full and it has spare rounds.
+const BTN_RELOAD := 1 << 7
 const FLAG_ALIVE := 1 << 0
 ## The player has their second weapon slot in hand.
 const FLAG_SECOND_SLOT := 1 << 1
@@ -163,11 +165,13 @@ const WEAPON_ROCKET := 4
 ## radians each shot of a burst climbs above the last (see SPRAY_SHOTS).
 ## `range` is the metres a hitscan shot reaches. `hip_spread` is the radians
 ## a shot fired from the hip (not zoomed) can stray (see Movement.hip_spread).
+## `clip` is the rounds a full clip holds, `spare` the most spare rounds a
+## player carries, and `reload` the simulated inputs a reload takes.
 const WEAPONS := {
-	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 17, "rocket": false, "spray": 0.0, "range": 100.0, "hip_spread": 0.025},
-	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 7, "rocket": false, "spray": 0.004, "range": 150.0, "hip_spread": 0.035},
-	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 128, "rocket": false, "spray": 0.0, "range": 300.0, "hip_spread": 0.1},
-	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 96, "rocket": true, "spray": 0.0, "range": 100.0, "hip_spread": 0.03},
+	WEAPON_PISTOL: {"name": "pistol", "damage": 50, "headshot_damage": 100, "automatic": false, "fire_interval": 17, "rocket": false, "spray": 0.0, "range": 100.0, "hip_spread": 0.025, "clip": 12, "spare": 48, "reload": 96},
+	WEAPON_RIFLE: {"name": "rifle", "damage": 20, "headshot_damage": 40, "automatic": true, "fire_interval": 7, "rocket": false, "spray": 0.004, "range": 150.0, "hip_spread": 0.035, "clip": 30, "spare": 120, "reload": 128},
+	WEAPON_SNIPER: {"name": "sniper", "damage": 100, "headshot_damage": 200, "automatic": false, "fire_interval": 128, "rocket": false, "spray": 0.0, "range": 300.0, "hip_spread": 0.1, "clip": 5, "spare": 20, "reload": 192},
+	WEAPON_ROCKET: {"name": "rocket", "damage": 500, "headshot_damage": 500, "automatic": true, "fire_interval": 96, "rocket": true, "spray": 0.0, "range": 100.0, "hip_spread": 0.03, "clip": 1, "spare": 4, "reload": 96},
 }
 
 ## Vehicle kinds as on the wire, and their stats; see protocol.rs. `boxes`
@@ -242,7 +246,7 @@ const REJECT_NAME_TAKEN := 5
 const REJECT_KICKED := 6
 
 const SNAPSHOT_HEADER_BYTES := 10
-const SNAPSHOT_ENTITY_BYTES := 34
+const SNAPSHOT_ENTITY_BYTES := 39
 const SNAPSHOT_VEHICLE_BYTES := 44
 const SNAPSHOT_FLAG_BYTES := 14
 const SNAPSHOT_POINT_BYTES := 3
@@ -536,6 +540,9 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				e.weapons = [b.get_u8(), b.get_u8()]
 				e.cooldowns = [b.get_u8(), b.get_u8()]
 				e.spray = b.get_u8()
+				e.clip = [b.get_u8(), b.get_u8()]
+				e.spare = [b.get_u8(), b.get_u8()]
+				e.reload = b.get_u8()
 				for w in e.weapons:
 					if w != WEAPON_NONE and not WEAPONS.has(w):
 						return {}

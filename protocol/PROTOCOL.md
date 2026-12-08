@@ -89,18 +89,29 @@ packet it can't decode.
 
 ## Weapons
 
-| ID | Name | Body | Head | Fires | `fire_interval` | Range |
-|---|---|---|---|---|---|---|
-| 1 | `pistol` | 50 | 100 | once per press | 17 (3.76 shots/s) | 100 m |
-| 2 | `rifle` | 20 | 40 | while held | 7 (9.14 shots/s) | 150 m |
-| 3 | `sniper` | 100 | 200 | once per press | 128 (2 s) | 300 m |
-| 4 | `rocket` | 500 | 500 | while held | 96 (1.5 s) | unlimited |
+| ID | Name | Body | Head | Fires | `fire_interval` | Range | `clip` | `spare` | `reload` |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | `pistol` | 50 | 100 | once per press | 17 (3.76 shots/s) | 100 m | 12 | 48 | 96 (1.5 s) |
+| 2 | `rifle` | 20 | 40 | while held | 7 (9.14 shots/s) | 150 m | 30 | 120 | 128 (2 s) |
+| 3 | `sniper` | 100 | 200 | once per press | 128 (2 s) | 300 m | 5 | 20 | 192 (3 s) |
+| 4 | `rocket` | 500 | 500 | while held | 96 (1.5 s) | unlimited | 1 | 4 | 96 (1.5 s) |
 
 Body and Head are damage per hit. Range is how far a hitscan shot reaches. The rocket launcher fires rockets rather
 than hitscan shots (see Rockets); its damage is what a direct hit does,
 enough to destroy a car. ID 0 on the wire means no weapon. A
 weapon's `fire_interval` is how many simulated inputs it waits after firing
 before it can fire again; 0 means the next press can fire.
+
+Each slot has rounds in its clip, up to `clip`, and spare rounds, up to
+`spare`. A shot takes one round from the clip, and a weapon with an empty
+clip doesn't fire. A reload takes `reload` simulated inputs and then moves
+as many spare rounds into the clip as fit. It starts when reload is
+pressed, when the shot that empties the clip is fired, or when the trigger
+is pulled on an empty clip (whenever the weapon could otherwise fire), in
+each case only if the clip isn't full and there are spare rounds. Only the
+weapon in hand reloads, and it can't fire until the reload is done.
+Swapping, dying, getting into a vehicle and respawning stop a reload, and
+the rounds stay where they were. Vehicle guns have no ammo.
 
 The rifle's shots climb as fire is held: each shot of a burst goes 0.004
 radians (0.23 degrees) higher than the last, for up to `SPRAY_SHOTS` shots,
@@ -129,8 +140,14 @@ wait. Swap moves to the other slot if it holds a weapon.
 Interact (see Vehicles) picks up the nearest weapon lying within
 `PICKUP_RADIUS` that the player isn't already holding, unless a vehicle is
 nearer. The weapon goes into an empty slot if there is one, or replaces
-the weapon in hand, and it's in hand afterwards with no cooldown. A
-replaced weapon is gone. Dead players can't pick up.
+the weapon in hand, and it's in hand afterwards with no cooldown, a full
+clip, full spare rounds and no reload. A replaced weapon is gone. Dead
+players can't pick up. Players spawn with full clips and spare rounds.
+
+A living player on foot within `PICKUP_RADIUS` of a spawner holding a
+weapon they already have, with fewer than its `spare` spare rounds for it,
+takes it as ammo without pressing anything: their spare rounds for it go
+back to `spare`, and the spawner empties as if it had been picked up.
 
 Weapons lie at weapon spawners (see Maps). A spawner that's been emptied
 fills again `WEAPON_RESPAWN_TICKS` later. A spawner that names a weapon
@@ -395,8 +412,8 @@ has X right and Y forward, normalized if its length is over 1.
 yaw, pitch = input (pitch clamped to ±MAX_PITCH)
 cooldown[slot] = max(cooldown[slot] - 1, 0), for both slots
 pressed = buttons held now that weren't on the previous simulated input
-if dead: crouched = sprinting = zoomed = false, spray = 0; stop
-if in a vehicle: crouched = sprinting = zoomed = false, spray = 0
+if dead: crouched = sprinting = zoomed = false, spray = reload = 0; stop
+if in a vehicle: crouched = sprinting = zoomed = false, spray = reload = 0
     interact = interact pressed; stop (see Vehicles)
 resting = (vel_y == 0)
 if crouch held and not crouched:
@@ -420,14 +437,25 @@ sweep(Y, vel_y * dt); if a box stopped it: vel_y = 0
 if pos.y <= 0: pos.y = 0, vel_y = 0
 else if resting, not jumped, and no box stopped it:
     if snap_down lands: pos = there, vel_y = 0
-if swap pressed and the other slot has a weapon: switch to it, spray = 0
+if swap pressed and the other slot has a weapon:
+    switch to it, spray = 0, reload = 0
 if fire not held or sprinting: spray = 0
-weapon = the one in hand; if there's none or sprinting: stop
-if (automatic ? fire held : fire pressed) and cooldown[in hand] == 0:
-    fire weapon at pitch + min(spray, SPRAY_SHOTS) * weapon spray
-        (capped at straight up), plus the hip spread if not zoomed,
-        cooldown[in hand] = fire_interval
-    spray += 1
+weapon = the one in hand; if there's none: stop
+if reload > 0:
+    reload -= 1
+    if reload == 0: move min(clip size - clip, spare) rounds from spare to clip
+reloadable = reload == 0 and clip < clip size and spare > 0
+if reload pressed and reloadable: reload = weapon reload
+if (automatic ? fire held : fire pressed) and cooldown[in hand] == 0
+        and reload == 0 and not sprinting:
+    if clip == 0:
+        if reloadable: reload = weapon reload
+    else:
+        fire weapon at pitch + min(spray, SPRAY_SHOTS) * weapon spray
+            (capped at straight up), plus the hip spread if not zoomed,
+            clip -= 1, cooldown[in hand] = fire_interval
+        spray += 1
+        if clip == 0 and spare > 0: reload = weapon reload
 interact = interact pressed (the server resolves it last; see Server tick)
 ```
 
@@ -490,7 +518,9 @@ getting out of a vehicle, so `resting` needs no extra state.
    lowest player ID first, so if two touch one pack the lower ID gets it.
    Every player is checked, whether or not they had an input to simulate,
    and this comes after damage, so a shot that hurts someone standing on a
-   pack is healed on the same tick. Then players who pressed interact and
+   pack is healed on the same tick. Then players on foot take the weapons
+   they already hold as ammo (see Weapons), lowest player ID first and in the
+   same way. Then players who pressed interact and
    are still alive interact (see Vehicles), lowest player ID first, so if
    two reach for one weapon the lower ID gets it, and if two get into an
    empty vehicle the lower ID drives.
@@ -929,7 +959,7 @@ going up by 1 each time. The server queues them per player and simulates one
 per server tick, so every input is simulated once. It keeps at most 8 queued
 and drops the oldest past that. Inputs with `seq` at or below the last one
 queued are dropped. `buttons`: bit 0 jump, bit 1 fire, bit 2 interact,
-bit 3 swap, bit 4 sprint, bit 5 crouch, bit 6 zoom, all meaning "held this tick". While a player drives,
+bit 3 swap, bit 4 sprint, bit 5 crouch, bit 6 zoom, bit 7 reload, all meaning "held this tick". While a player drives,
 `move_x` and `move_y` steer and accelerate, `yaw` and `pitch` aim, and fire
 fires the vehicle's gun (see Vehicles). A press is a bit that's set and wasn't
 on the previous input the server simulated, so a tap shorter than a tick
@@ -964,7 +994,7 @@ after a frame hitch, stays well inside the allowance.
 | 0x12 | `BotSkill` | 1 | `u8 skill` (only to bots; see Bots) |
 | 0x13 | `BarrelExploded` | 1 | `u8 barrel`, `f32×3 pos` (its middle, where the blast is) |
 | 0x14 | `Objective` | 1 | `u8 kind` (0 flag taken, 1 flag dropped, 2 flag returned, 3 flag captured, 4 point captured, 5 turkey), `u8 who` (a player, or for kind 4 a team; 0xff = nobody), `u8 index` (the flag or point, 0xff for kind 5) |
-| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 spray`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`, `f32×2 aim`), then `u8 turkey` (0xff = nobody), `u8 flag_count` × (`u8 carrier` (0xff = none), `u8 home` (1 at its base), `f32×3 pos`), `u8 point_count` × (`u8 owner`, `u8 capturer` (team IDs, 0xff = none), `u8 progress` (0 to 255 of `CAPTURE_TICKS`, rounded down)) |
+| 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 spray`, `u8×2 clip`, `u8×2 spare`, `u8 reload`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`, `f32×2 aim`), then `u8 turkey` (0xff = nobody), `u8 flag_count` × (`u8 carrier` (0xff = none), `u8 home` (1 at its base), `f32×3 pos`), `u8 point_count` × (`u8 owner`, `u8 capturer` (team IDs, 0xff = none), `u8 progress` (0 to 255 of `CAPTURE_TICKS`, rounded down)) |
 
 Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand,
 bit 2 sprinting, bit 3 crouched (both as the last simulated input left them),
@@ -972,7 +1002,9 @@ bit 4 frozen by the round's countdown, bit 5 zoomed (as the last simulated
 input left them).
 `weapons` are the two slots' weapon IDs (0 = empty) and `cooldowns` each
 slot's inputs left before it can fire. `spray` is the shots fired since fire
-was last let go (see Weapons). A player's `vehicle` is the one
+was last let go (see Weapons). `clip` and `spare` are each slot's rounds
+in the clip and spare rounds, and `reload` the inputs left until the weapon
+in hand finishes reloading (0 when it isn't). A player's `vehicle` is the one
 they're in and `seat` their place in it (0 drives).
 
 A snapshot lists every vehicle that isn't destroyed. A vehicle's `id` is its
@@ -1063,11 +1095,12 @@ has simulated, or 0 if none yet.
 
 The client applies each input to its own player as it sends it, and keeps
 the inputs the server hasn't acked yet. On each snapshot it resets to the
-server's `pos`, `vel_y`, weapons, slot in hand, cooldowns and spray, drops inputs
+server's `pos`, `vel_y`, weapons, slot in hand, cooldowns, spray, clips,
+spare rounds and reload, drops inputs
 up to `last_input_seq`, and replays the rest. It tells presses from holds
 in the replay using the buttons of input `last_input_seq`, which is the
-input the server last simulated. Swaps and shots are predicted this way;
-pickups aren't, since they depend on other players, so a picked-up weapon
+input the server last simulated. Swaps, shots and reloads are predicted
+this way; pickups (ammo included) aren't, since they depend on other players, so a picked-up weapon
 shows up with the snapshot that acks the press. Health isn't predicted at
 all: it comes from snapshots, health packs included. Getting into or out of a
 vehicle isn't predicted either, and a player inside one isn't predicted at

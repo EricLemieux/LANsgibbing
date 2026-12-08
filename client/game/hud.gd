@@ -291,12 +291,17 @@ func set_health(health: int, alive: bool) -> void:
 
 
 ## Both weapon slots of our predicted `state`, the one in hand marked, with
-## the wait before a semi-automatic weapon can fire again.
+## rounds in the clip and spare, and the wait before a semi-automatic weapon
+## can fire again or the one in hand finishes reloading.
 func set_weapons(state) -> void:
 	for i in 2:
 		var w: int = state.weapons[i]
 		var line: String = "-" if w == P.WEAPON_NONE else P.WEAPONS[w].name
-		if w != P.WEAPON_NONE and state.cooldowns[i] > 0 and not P.WEAPONS[w].automatic:
+		if w != P.WEAPON_NONE:
+			line += "  %d / %d" % [state.clip[i], state.spare[i]]
+		if w != P.WEAPON_NONE and i == state.active_slot and state.reload > 0:
+			line += "  reloading %.1f s" % (float(state.reload) / P.TICK_RATE)
+		elif w != P.WEAPON_NONE and state.cooldowns[i] > 0 and not P.WEAPONS[w].automatic:
 			line += "  %.1f s" % (float(state.cooldowns[i]) / P.TICK_RATE)
 		_weapon_rows[i].text = ("> " if i == state.active_slot else "  ") + line
 	if state.active_slot != _active_slot:
@@ -594,7 +599,7 @@ func _build() -> void:
 		slot.theme_type_variation = "HudLabel"
 		slot.uppercase = true
 		slot.add_theme_font_size_override("font_size", 22)
-		slot.custom_minimum_size.x = 200
+		slot.custom_minimum_size.x = 320
 		weapons.add_child(slot)
 		_weapon_rows.append(slot)
 	_weapon_box = _chip(weapons)

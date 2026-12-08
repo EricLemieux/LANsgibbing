@@ -20,6 +20,11 @@ class State:
 	var cooldowns: Array[int] = [0, 0]
 	## Shots fired since fire was last let go, for the weapon's spray.
 	var spray := 0
+	## Per slot, rounds in the clip and spare rounds, and the inputs until
+	## the weapon in hand finishes reloading (0 when it isn't).
+	var clip: Array[int] = [0, 0]
+	var spare: Array[int] = [0, 0]
+	var reload := 0
 	## Buttons held on the previous input, to tell presses from holds.
 	var prev_buttons := 0
 	## As the last input left them (see stance()).
@@ -40,6 +45,9 @@ class State:
 		s.active_slot = active_slot
 		s.cooldowns = cooldowns.duplicate()
 		s.spray = spray
+		s.clip = clip.duplicate()
+		s.spare = spare.duplicate()
+		s.reload = reload
 		s.prev_buttons = prev_buttons
 		s.sprinting = sprinting
 		s.crouched = crouched
@@ -68,6 +76,7 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 		s.crouched = false
 		s.zoomed = false
 		s.spray = 0
+		s.reload = 0
 		return P.WEAPON_NONE
 	# Standing on something, or just bumped a ceiling, after the last input.
 	var resting := s.vel_y == 0.0
@@ -115,19 +124,39 @@ static func step(s: State, move: Vector2, yaw: float, buttons: int, map) -> int:
 	if pressed & P.BTN_SWAP and s.weapons[other] != P.WEAPON_NONE:
 		s.active_slot = other
 		s.spray = 0
+		s.reload = 0
 	if buttons & P.BTN_FIRE == 0 or s.sprinting:
 		s.spray = 0
 	var weapon := s.weapon()
-	# Sprinting, the gun is put away.
-	if weapon == P.WEAPON_NONE or s.sprinting:
+	if weapon == P.WEAPON_NONE:
 		return P.WEAPON_NONE
+	var slot := s.active_slot
 	var stats: Dictionary = P.WEAPONS[weapon]
+	if s.reload > 0:
+		s.reload -= 1
+		if s.reload == 0:
+			var rounds := mini(stats.clip - s.clip[slot], s.spare[slot])
+			s.clip[slot] += rounds
+			s.spare[slot] -= rounds
+	var reloadable: bool = s.reload == 0 and s.clip[slot] < stats.clip and s.spare[slot] > 0
+	if pressed & P.BTN_RELOAD and reloadable:
+		s.reload = stats.reload
 	var trigger := buttons if stats.automatic else pressed
-	if trigger & P.BTN_FIRE and s.cooldowns[s.active_slot] == 0:
-		s.cooldowns[s.active_slot] = stats.fire_interval
-		s.spray += 1
-		return weapon
-	return P.WEAPON_NONE
+	# Sprinting, the gun is put away.
+	if not trigger & P.BTN_FIRE or s.cooldowns[slot] != 0 or s.reload != 0 or s.sprinting:
+		return P.WEAPON_NONE
+	if s.clip[slot] == 0:
+		# An empty clip reloads instead.
+		if reloadable:
+			s.reload = stats.reload
+		return P.WEAPON_NONE
+	s.clip[slot] -= 1
+	s.cooldowns[slot] = stats.fire_interval
+	s.spray += 1
+	# The last round reloads by itself.
+	if s.clip[slot] == 0 and s.spare[slot] > 0:
+		s.reload = stats.reload
+	return weapon
 
 
 ## Whether an input with `buttons` held, moving `move_y` forward, has a

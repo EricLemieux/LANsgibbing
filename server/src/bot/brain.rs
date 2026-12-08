@@ -1,7 +1,8 @@
 //! A bot's mind. It learns about the game only from the server's messages,
 //! as a client does, and sees only what's in front of it with nothing in
 //! the way. Once a tick it decides an input: where to walk, where to look,
-//! and when to shoot, swap weapons or pick one up. Hurt, it goes for a
+//! and when to shoot, reload, swap weapons or pick one up. Low on spare
+//! rounds, it walks over a spawner of that weapon for more. Hurt, it goes for a
 //! health pack. Someone in a vehicle is a target like anyone else, aimed at
 //! through the vehicle's boxes, and a vehicle bearing down is something to
 //! step out of the way of. Now and then it gets into an empty vehicle and
@@ -26,7 +27,7 @@ use super::nav::{flat_dist, Nav};
 use crate::map::{add, dot, len, scale, sub, Map, Vec3};
 use crate::protocol::{
     EntityState, Input, LocalBox, Objectives, ServerMsg, VehicleKind, VehicleState, Weapon, BODY_HALF_WIDTH, BTN_CROUCH, BTN_FIRE,
-    BTN_INTERACT, BTN_JUMP, BTN_SPRINT, BTN_SWAP, BTN_ZOOM, CROUCH_DROP, EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL,
+    BTN_INTERACT, BTN_JUMP, BTN_RELOAD, BTN_SPRINT, BTN_SWAP, BTN_ZOOM, CROUCH_DROP, EYE_HEIGHT, HEAD_RADIUS, MAX_BOT_SKILL,
     MAX_HEALTH, MAX_PITCH, MAX_PLAYERS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HEIGHT, ROADKILL_SPEED, ROCKET_SPEED,
     SPLASH_RADIUS, TICK_RATE, VEHICLE_REACH,
 };
@@ -1116,11 +1117,12 @@ impl Brain {
     }
 
     /// How much better off picking up spawner `i`'s weapon would leave us:
-    /// it fills an empty slot or replaces the worse weapon.
+    /// it fills an empty slot or replaces the worse weapon. One we hold is
+    /// ammo, worth fetching once we're down to half its spare rounds.
     fn pickup_gain(&self, me: &EntityState, i: usize) -> f32 {
         let Some(&Some(w)) = self.pickups.get(i) else { return 0.0 };
-        if me.weapons.contains(&Some(w)) {
-            return 0.0;
+        if let Some(slot) = me.weapons.iter().position(|&h| h == Some(w)) {
+            return if me.spare[slot] <= w.stats().spare / 2 { 0.5 } else { 0.0 };
         }
         let worst = me.weapons.iter().map(|h| h.map_or(0.0, |h| self.value(h, None, false))).fold(f32::MAX, f32::min);
         self.value(w, None, false) - worst
@@ -1159,9 +1161,11 @@ impl Brain {
     fn handle_weapons(&mut self, me: &EntityState, map: &Map, fight: Option<(f32, bool)>) -> u8 {
         let slot = me.active_slot as usize;
         let (held, other) = (me.weapons[slot], me.weapons[1 - slot]);
+        // Walking over a weapon we hold takes it as ammo, no interact needed.
         if let Some(Goal { why: Why::Pickup(i), .. }) = self.goal
             && fight.is_none()
             && let Some(spawner) = map.weapons.get(i)
+            && !me.weapons.contains(self.pickups.get(i).unwrap_or(&None))
         {
             let d = len(sub(spawner.pos, me.pos));
             if d <= PICKUP_RADIUS - 0.2 && !self.vehicle_nearer(me, d) {
@@ -1174,13 +1178,29 @@ impl Brain {
                 return self.press(BTN_INTERACT);
             }
         }
-        let Some(o) = other else { return 0 };
+        // Out of a fight, top up the clip.
+        let reload = match held {
+            Some(h) if fight.is_none() && me.reload == 0 && me.clip[slot] < h.stats().clip && me.spare[slot] > 0 => {
+                self.press(BTN_RELOAD)
+            }
+            _ => 0,
+        };
+        let Some(o) = other else { return reload };
         if !self.skill.arms || self.tick.wrapping_sub(self.last_swap) < 2 * SECOND / 3 {
-            return 0;
+            return reload;
         }
         let (dist, armoured) = (fight.map(|(d, _)| d), fight.is_some_and(|(_, a)| a));
         let mut here = held.map_or(0.0, |h| self.value(h, dist, armoured));
         let mut there = self.value(o, dist, armoured);
+        // A weapon out of rounds is no use, and in a fight neither is one
+        // that has to reload first.
+        for (value, s) in [(&mut here, slot), (&mut there, 1 - slot)] {
+            if me.clip[s] == 0 && me.spare[s] == 0 {
+                *value = 0.0;
+            } else if fight.is_some() && (me.clip[s] == 0 || s == slot && me.reload > 0) {
+                *value = value.min(0.3);
+            }
+        }
         // A good shot swaps off a sniper that's waiting to fire, and not
         // back to one.
         if self.skill.level >= 7 && fight.is_some() {
@@ -1195,7 +1215,7 @@ impl Brain {
             self.last_swap = self.tick;
             return BTN_SWAP;
         }
-        0
+        reload
     }
 
     /// True if a vehicle is closer than a weapon `d` away, so interact
@@ -1416,6 +1436,9 @@ mod tests {
             active_slot: 0,
             cooldowns: [0; 2],
             spray: 0,
+            clip: [12, 0],
+            spare: [48, 0],
+            reload: 0,
             vehicle: None,
             seat: 0,
         }

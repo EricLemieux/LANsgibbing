@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::map::{add, dot, len, player_height, ray_aabb, scale, sub, Aabb, Map, Spawn, Vec3};
 use crate::protocol::{
     EntityState, Input, KillCause, VehicleState, Weapon, BARREL_HEALTH, BARREL_HEIGHT, BARREL_RADIUS,
-    BARREL_RESPAWN_TICKS, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_CROUCH, BTN_ZOOM, ZOOM_SPEED,
+    BARREL_RESPAWN_TICKS, BODY_HALF_DEPTH, BODY_HALF_WIDTH, BODY_HEIGHT, BTN_CROUCH, BTN_RELOAD, BTN_ZOOM, ZOOM_SPEED,
     BTN_FIRE, BTN_INTERACT, BTN_JUMP, BTN_SPRINT, BTN_SWAP, CROUCH_DROP, CROUCH_SPEED, DEFAULT_COLOURS, EYE_HEIGHT,
     GRAVITY, HEAD_RADIUS, HEALTH_PACK_HALF_WIDTH, HEALTH_PACK_HEIGHT, HEALTH_RESPAWN_TICKS, JUMP_SPEED, MAX_HEALTH, SPRAY_SHOTS,
     MAX_PITCH, MAX_PLAYERS, MAX_REWIND_TICKS, MOVE_SPEED, PICKUP_RADIUS, PLAYER_HALF_WIDTH, PLAYER_HEIGHT,
@@ -84,6 +84,11 @@ pub struct Player {
     cooldowns: [u8; 2],
     /// Shots fired since fire was last let go, for the weapon's spray.
     spray: u8,
+    /// Per slot, rounds in the clip and spare rounds.
+    pub clip: [u8; 2],
+    pub spare: [u8; 2],
+    /// Inputs until the weapon in hand finishes reloading, or 0.
+    reload: u8,
     /// Buttons held on the last simulated input, to tell presses from holds.
     prev_buttons: u8,
     /// As the last simulated input left them (see `stance`).
@@ -105,7 +110,7 @@ pub struct Player {
 
 impl Player {
     fn new(name: String, spawn: Spawn, weapons: [Option<Weapon>; 2]) -> Self {
-        Self {
+        let mut p = Self {
             name,
             pos: spawn.pos,
             vel_y: 0.0,
@@ -118,6 +123,9 @@ impl Player {
             active_slot: 0,
             cooldowns: [0; 2],
             spray: 0,
+            clip: [0; 2],
+            spare: [0; 2],
+            reload: 0,
             prev_buttons: 0,
             sprinting: false,
             crouched: false,
@@ -128,7 +136,24 @@ impl Player {
             vehicle: None,
             colour: VEHICLE_COLOUR,
             team: None,
-        }
+        };
+        p.arm_all(weapons);
+        p
+    }
+
+    /// Puts `weapon` in a slot with a full clip, full spare rounds and no
+    /// cooldown.
+    fn arm(&mut self, slot: usize, weapon: Option<Weapon>) {
+        self.weapons[slot] = weapon;
+        self.clip[slot] = weapon.map_or(0, |w| w.stats().clip);
+        self.spare[slot] = weapon.map_or(0, |w| w.stats().spare);
+        self.cooldowns[slot] = 0;
+    }
+
+    /// Both slots armed as at a spawn, the first in hand.
+    fn arm_all(&mut self, weapons: [Option<Weapon>; 2]) {
+        (0..2).for_each(|slot| self.arm(slot, weapons[slot]));
+        (self.active_slot, self.spray, self.reload) = (0, 0, 0);
     }
 
     /// The colour they're drawn in: their team's in a team mode, or else
@@ -683,6 +708,7 @@ impl World {
         // Lowest player ID first, if two reach for one health pack, weapon or
         // seat.
         self.take_health_packs();
+        self.take_ammo();
         for id in interacting {
             self.interact(id);
         }
@@ -1128,6 +1154,9 @@ impl World {
                 active_slot: p.active_slot as u8,
                 cooldowns: p.cooldowns,
                 spray: p.spray,
+                clip: p.clip,
+                spare: p.spare,
+                reload: p.reload,
                 vehicle: p.vehicle.map(|v| v as u8),
                 seat: p.vehicle.map_or(0, |v| self.vehicles[v].occupants.iter().position(|&o| o == id).unwrap() as u8),
             })
@@ -1198,10 +1227,7 @@ impl World {
         p.vel_y = 0.0;
         p.health = MAX_HEALTH;
         p.alive = true;
-        p.weapons = weapons;
-        p.active_slot = 0;
-        p.cooldowns = [0; 2];
-        p.spray = 0;
+        p.arm_all(weapons);
         self.events.push(GameEvent::Spawned { player: id, pos: spawn.pos, yaw: spawn.yaw });
     }
 
@@ -1405,11 +1431,30 @@ impl World {
         self.pickups[i].refill_tick = Some(self.tick + WEAPON_RESPAWN_TICKS);
         let p = self.players[id as usize].as_mut().unwrap();
         let slot = p.weapons.iter().position(Option::is_none).unwrap_or(p.active_slot);
-        p.weapons[slot] = weapon;
-        p.cooldowns[slot] = 0;
-        p.active_slot = slot;
-        p.spray = 0;
+        p.arm(slot, weapon);
+        (p.active_slot, p.spray, p.reload) = (slot, 0, 0);
         self.events.push(GameEvent::Pickups);
+    }
+
+    /// Every player on foot within PICKUP_RADIUS of a weapon they're already
+    /// holding, short of spare rounds for it, takes it as ammo: their spare
+    /// rounds for it are full again and the spawner empties.
+    fn take_ammo(&mut self) {
+        for p in self.players.iter_mut().flatten() {
+            if !p.alive || p.vehicle.is_some() {
+                continue;
+            }
+            for (i, pickup) in self.pickups.iter_mut().enumerate() {
+                let Some(w) = pickup.weapon else { continue };
+                let Some(slot) = p.weapons.iter().position(|&h| h == Some(w)) else { continue };
+                if p.spare[slot] >= w.stats().spare || len(sub(self.map.weapons[i].pos, p.pos)) > PICKUP_RADIUS {
+                    continue;
+                }
+                p.spare[slot] = w.stats().spare;
+                *pickup = Pickup { weapon: None, refill_tick: Some(self.tick + WEAPON_RESPAWN_TICKS) };
+                self.events.push(GameEvent::Pickups);
+            }
+        }
     }
 
     /// The spawn farthest from every living enemy (everyone else, outside
@@ -1465,7 +1510,7 @@ fn step_player(p: &mut Player, input: &Input, map: &Map, frozen: bool) -> Action
     let pressed = input.buttons & !p.prev_buttons;
     p.prev_buttons = input.buttons;
     if !p.alive || p.vehicle.is_some() {
-        (p.sprinting, p.crouched, p.zoomed, p.spray) = (false, false, false, 0);
+        (p.sprinting, p.crouched, p.zoomed, p.spray, p.reload) = (false, false, false, 0, 0);
     }
     if !p.alive {
         return Action::default();
@@ -1484,23 +1529,48 @@ fn step_player(p: &mut Player, input: &Input, map: &Map, frozen: bool) -> Action
     let other = 1 - p.active_slot;
     if pressed & BTN_SWAP != 0 && p.weapons[other].is_some() {
         p.active_slot = other;
-        p.spray = 0;
+        (p.spray, p.reload) = (0, 0);
     }
     if input.buttons & BTN_FIRE == 0 || p.sprinting {
         p.spray = 0;
     }
+    let slot = p.active_slot;
     let (mut fired, mut spray, mut stray) = (None, 0.0, [0.0; 2]);
-    // Sprinting, the gun is put away.
-    if let Some(weapon) = p.weapons[p.active_slot].filter(|_| !p.sprinting) {
+    if let Some(weapon) = p.weapons[slot] {
         let stats = weapon.stats();
+        if p.reload > 0 {
+            p.reload -= 1;
+            if p.reload == 0 {
+                let rounds = (stats.clip - p.clip[slot]).min(p.spare[slot]);
+                p.clip[slot] += rounds;
+                p.spare[slot] -= rounds;
+            }
+        }
+        let reloadable = p.reload == 0 && p.clip[slot] < stats.clip && p.spare[slot] > 0;
+        if pressed & BTN_RELOAD != 0 && reloadable {
+            p.reload = stats.reload;
+        }
         let trigger = if stats.automatic { input.buttons } else { pressed };
-        if trigger & BTN_FIRE != 0 && p.cooldowns[p.active_slot] == 0 {
-            p.cooldowns[p.active_slot] = stats.fire_interval;
-            fired = Some(weapon);
-            spray = p.spray.min(SPRAY_SHOTS) as f32 * stats.spray;
-            p.spray = p.spray.saturating_add(1);
-            if !p.zoomed {
-                stray = hip_spread(input.seq, stats.hip_spread);
+        // Sprinting, the gun is put away.
+        if trigger & BTN_FIRE != 0 && p.cooldowns[slot] == 0 && p.reload == 0 && !p.sprinting {
+            if p.clip[slot] == 0 {
+                // An empty clip reloads instead.
+                if reloadable {
+                    p.reload = stats.reload;
+                }
+            } else {
+                p.clip[slot] -= 1;
+                p.cooldowns[slot] = stats.fire_interval;
+                fired = Some(weapon);
+                spray = p.spray.min(SPRAY_SHOTS) as f32 * stats.spray;
+                p.spray = p.spray.saturating_add(1);
+                if !p.zoomed {
+                    stray = hip_spread(input.seq, stats.hip_spread);
+                }
+                // The last round reloads by itself.
+                if p.clip[slot] == 0 && p.spare[slot] > 0 {
+                    p.reload = stats.reload;
+                }
             }
         }
     }
@@ -1861,8 +1931,16 @@ spawn 0 0 -12 3.1416
     /// Puts `weapon` in a player's first slot, in hand.
     fn arm(w: &mut World, id: u8, weapon: Weapon) {
         let p = w.players[id as usize].as_mut().unwrap();
-        p.weapons[0] = Some(weapon);
+        p.arm(0, Some(weapon));
         p.active_slot = 0;
+    }
+
+    /// Lets a player fire again at once: no cooldowns, no reload, full clips.
+    fn ready(w: &mut World, id: u8) {
+        let p = w.players[id as usize].as_mut().unwrap();
+        p.cooldowns = [0; 2];
+        p.reload = 0;
+        p.clip = p.weapons.map(|w| w.map_or(0, |w| w.stats().clip));
     }
 
     /// Player 0 presses fire `count` times, one input held and one released
@@ -2098,7 +2176,7 @@ spawn 0 0 -12 3.1416
     fn swapping_keeps_each_weapon_waiting() {
         let mut w = duel(10.0);
         place(&mut w, 1, [5.0, 0.0, -10.0]);
-        w.players[0].as_mut().unwrap().weapons = [Some(Weapon::Sniper), Some(Weapon::Pistol)];
+        w.players[0].as_mut().unwrap().arm_all([Some(Weapon::Sniper), Some(Weapon::Pistol)]);
         let mut seq = 0;
         assert_eq!(click(&mut w, &mut seq, 1), vec![1]);
         // Swap to the pistol and fire it straight away.
@@ -2145,6 +2223,55 @@ spawn 0 0 -12 3.1416
         let mut w = map_world("lansgibbing-map 1\nname t\nbounds -20 -20 20 20\nspawn 10 0 0 0 red\n");
         w.add_player_on(0, "b".into(), Some(1));
         assert_eq!(w.player(0).unwrap().pos, [10.0, 0.0, 0.0]);
+    }
+
+    fn shots(w: &mut World) -> usize {
+        w.drain_events().iter().filter(|e| matches!(e, GameEvent::Shot { shooter: 0, .. })).count()
+    }
+
+    #[test]
+    fn the_last_round_reloads_from_the_spare_ones() {
+        let mut w = duel(10.0);
+        arm(&mut w, 0, Weapon::Rifle);
+        w.players[0].as_mut().unwrap().clip[0] = 1;
+        fire(&mut w, 1);
+        assert_eq!(shots(&mut w), 1);
+        assert_eq!(w.player(0).unwrap().reload, Weapon::Rifle.stats().reload);
+        // Fire held all through the reload fires nothing.
+        for seq in 2..=Weapon::Rifle.stats().reload as u32 {
+            fire(&mut w, seq);
+        }
+        assert_eq!(shots(&mut w), 0);
+        fire(&mut w, Weapon::Rifle.stats().reload as u32 + 1);
+        assert_eq!(shots(&mut w), 1);
+        let p = w.player(0).unwrap();
+        assert_eq!((p.clip[0], p.spare[0], p.reload), (29, 90, 0));
+    }
+
+    #[test]
+    fn reloading_needs_room_spare_rounds_and_the_weapon_in_hand() {
+        let mut w = duel(10.0);
+        // A full clip doesn't reload.
+        press(&mut w, 1, BTN_RELOAD);
+        assert_eq!(w.player(0).unwrap().reload, 0);
+        w.players[0].as_mut().unwrap().clip[0] = 5;
+        press(&mut w, 2, 0);
+        press(&mut w, 3, BTN_RELOAD);
+        assert_eq!(w.player(0).unwrap().reload, Weapon::Pistol.stats().reload);
+        // Swapping away stops it.
+        w.players[0].as_mut().unwrap().arm(1, Some(Weapon::Rifle));
+        press(&mut w, 4, BTN_SWAP);
+        let p = w.player(0).unwrap();
+        assert_eq!((p.reload, p.clip[0]), (0, 5));
+        // With no spare rounds, an empty clip neither fires nor reloads.
+        press(&mut w, 5, 0);
+        press(&mut w, 6, BTN_SWAP);
+        let p = w.players[0].as_mut().unwrap();
+        (p.clip[0], p.spare[0]) = (0, 0);
+        fire(&mut w, 7);
+        press(&mut w, 8, BTN_RELOAD);
+        assert_eq!(shots(&mut w), 0);
+        assert_eq!(w.player(0).unwrap().reload, 0);
     }
 
     #[test]
@@ -2460,7 +2587,7 @@ spawn 0 0 0 0
         // Let go of fire, so the next input is a new press, and skip the wait.
         press(&mut w, 2, 0);
         w.drain_events();
-        w.players[0].as_mut().unwrap().cooldowns = [0; 2];
+        ready(&mut w, 0);
         // Looking down 45 degrees from 1.6 m hits the floor 1.6 m ahead.
         w.push_input(0, Input { seq: 10, pitch: -std::f32::consts::FRAC_PI_4, buttons: FIRE_ADS, ..Default::default() });
         w.step();
@@ -2782,6 +2909,30 @@ weapon 10 0 10
     }
 
     #[test]
+    fn walking_over_a_weapon_you_hold_refills_its_spare_rounds() {
+        let mut w = armory(WeaponRules::default());
+        // Full of spare rounds, the pistol beside us stays put.
+        press(&mut w, 1, 0);
+        assert_eq!(w.pickups()[2], Some(Weapon::Pistol));
+        let p = w.players[0].as_mut().unwrap();
+        (p.clip[0], p.spare[0]) = (4, 3);
+        press(&mut w, 2, 0);
+        let p = w.player(0).unwrap();
+        assert_eq!((p.clip[0], p.spare[0]), (4, Weapon::Pistol.stats().spare));
+        // It's taken, and the rifle we don't hold isn't.
+        assert_eq!(w.pickups()[..3], [Some(Weapon::Rifle), Some(Weapon::Sniper), None]);
+        assert_eq!(w.drain_events(), vec![GameEvent::Pickups]);
+    }
+
+    #[test]
+    fn picked_up_weapons_come_loaded() {
+        let mut w = armory(WeaponRules::default());
+        press(&mut w, 1, BTN_INTERACT);
+        let p = w.player(0).unwrap();
+        assert_eq!((p.clip[1], p.spare[1]), (Weapon::Rifle.stats().clip, Weapon::Rifle.stats().spare));
+    }
+
+    #[test]
     fn spawners_refill_after_a_wait() {
         let mut w = armory(WeaponRules::default());
         press(&mut w, 1, BTN_INTERACT);
@@ -3031,7 +3182,7 @@ spawn 0 0 0 0
         // Dead at tick 1, alive (and in the same place) from tick 2.
         assert_eq!(fire_seen(&mut w, 1, 1, 0), None);
         press(&mut w, 2, 0);
-        w.players[0].as_mut().unwrap().cooldowns = [0; 2];
+        ready(&mut w, 0);
         let seen = w.tick - 1;
         assert_eq!(fire_seen(&mut w, 3, seen, 0), Some(1));
     }
@@ -3524,7 +3675,7 @@ vehicle 30 0 0 0 plane
         let aim = Input { seq: 2, yaw, pitch, buttons: 0, ..Default::default() };
         w.push_input(1, aim);
         w.step();
-        w.players[1].as_mut().unwrap().cooldowns = [0; 2];
+        ready(&mut w, 1);
         let aim = Input { seq: 3, yaw, pitch, buttons: FIRE_ADS, ..Default::default() };
         w.push_input(1, aim);
         w.step();
@@ -3626,7 +3777,7 @@ vehicle 30 0 0 0 plane
         assert!(!hit);
         assert_eq!(w.player(0).unwrap().health, 100 - 79);
         // The next one kills them, and the kill is theirs.
-        w.players[0].as_mut().unwrap().cooldowns = [0; 2];
+        ready(&mut w, 0);
         fire(&mut w, 2);
         let (_, _, events) = fly(&mut w, ticks(0.25));
         assert!(events.contains(&GameEvent::Killed { killer: 0, victim: 0, cause: KillCause::Rocket }), "{events:?}");
@@ -3655,7 +3806,7 @@ vehicle 30 0 0 0 plane
         let (pos, hit, _) = fly(&mut w, ticks(1.0));
         assert!((pos[0] + 20.0 - BLAST_STANDOFF).abs() < 1e-3 && !hit, "{pos:?}");
         // Almost straight up, it blows up in the sky.
-        w.players[0].as_mut().unwrap().cooldowns = [0; 2];
+        ready(&mut w, 0);
         w.push_input(0, aim(2, MAX_PITCH));
         w.step();
         let fired = w.tick;
@@ -3794,7 +3945,7 @@ vehicle 30 0 0 0 plane
         assert_eq!((w.barrels(), w.player(0).unwrap().health), (vec![false], MAX_HEALTH));
         let gone = w.tick;
         // Shots go through where it was.
-        w.players[0].as_mut().unwrap().cooldowns = [0; 2];
+        ready(&mut w, 0);
         w.push_input(0, at_barrel(ticks(1.0), FIRE_ADS));
         w.step();
         let shot = w.drain_events().into_iter().find_map(|e| if let GameEvent::Shot { end, .. } = e { Some(end) } else { None });

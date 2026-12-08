@@ -111,6 +111,8 @@ pub const BTN_SPRINT: u8 = 1 << 4;
 pub const BTN_CROUCH: u8 = 1 << 5;
 /// Aiming down the sights: slower, no sprinting, no hip spread.
 pub const BTN_ZOOM: u8 = 1 << 6;
+/// Reloads the weapon in hand, if its clip isn't full and it has spare rounds.
+pub const BTN_RELOAD: u8 = 1 << 7;
 
 pub const FLAG_ALIVE: u8 = 1 << 0;
 /// The player has their second weapon slot in hand.
@@ -157,13 +159,20 @@ pub struct WeaponStats {
     /// Radians a shot fired from the hip (not zoomed) can stray from the aim
     /// (see sim::hip_spread).
     pub hip_spread: f32,
+    /// Rounds a full clip holds; each shot takes one.
+    pub clip: u8,
+    /// The most spare rounds a player carries for it, outside the clip.
+    pub spare: u8,
+    /// Simulated inputs a reload takes, after which the clip is filled from
+    /// the spare rounds.
+    pub reload: u8,
 }
 
 const WEAPON_STATS: [WeaponStats; 4] = [
-    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 17, rocket: false, spray: 0.0, range: 100.0, hip_spread: 0.025 },
-    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 7, rocket: false, spray: 0.004, range: 150.0, hip_spread: 0.035 },
-    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 128, rocket: false, spray: 0.0, range: 300.0, hip_spread: 0.1 },
-    WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 96, rocket: true, spray: 0.0, range: 100.0, hip_spread: 0.03 },
+    WeaponStats { name: "pistol", damage: 50, headshot_damage: 100, automatic: false, fire_interval: 17, rocket: false, spray: 0.0, range: 100.0, hip_spread: 0.025, clip: 12, spare: 48, reload: 96 },
+    WeaponStats { name: "rifle", damage: 20, headshot_damage: 40, automatic: true, fire_interval: 7, rocket: false, spray: 0.004, range: 150.0, hip_spread: 0.035, clip: 30, spare: 120, reload: 128 },
+    WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 128, rocket: false, spray: 0.0, range: 300.0, hip_spread: 0.1, clip: 5, spare: 20, reload: 192 },
+    WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 96, rocket: true, spray: 0.0, range: 100.0, hip_spread: 0.03, clip: 1, spare: 4, reload: 96 },
 ];
 
 impl Weapon {
@@ -496,6 +505,12 @@ pub struct EntityState {
     pub cooldowns: [u8; 2],
     /// Shots fired since fire was last let go (see WeaponStats::spray).
     pub spray: u8,
+    /// Per slot, rounds in the clip and spare rounds.
+    pub clip: [u8; 2],
+    pub spare: [u8; 2],
+    /// Simulated inputs until the weapon in hand finishes reloading; 0 when
+    /// it isn't.
+    pub reload: u8,
     /// The vehicle they're in, and their seat in it: 0 drives.
     pub vehicle: Option<u8>,
     pub seat: u8,
@@ -961,6 +976,9 @@ impl ServerMsg {
                         active_slot: (flags & FLAG_SECOND_SLOT != 0) as u8,
                         cooldowns: [r.u8()?, r.u8()?],
                         spray: r.u8()?,
+                        clip: [r.u8()?, r.u8()?],
+                        spare: [r.u8()?, r.u8()?],
+                        reload: r.u8()?,
                         vehicle: r.vehicle()?,
                         seat: r.u8()?,
                     });
@@ -1150,6 +1168,8 @@ impl ServerMsg {
                     e.weapons.iter().for_each(|&v| w.weapon(v));
                     e.cooldowns.iter().for_each(|&c| w.u8(c));
                     w.u8(e.spray);
+                    e.clip.iter().chain(&e.spare).for_each(|&c| w.u8(c));
+                    w.u8(e.reload);
                     w.u8(e.vehicle.unwrap_or(NO_VEHICLE));
                     w.u8(e.seat);
                 }
@@ -1342,6 +1362,9 @@ mod tests {
                         active_slot: 1,
                         cooldowns: [0, 42],
                         spray: 3,
+                        clip: [7, 1],
+                        spare: [48, 0],
+                        reload: 9,
                         vehicle: None,
                         seat: 0,
                     },
@@ -1361,6 +1384,9 @@ mod tests {
                         active_slot: 0,
                         cooldowns: [0; 2],
                         spray: 0,
+                        clip: [0; 2],
+                        spare: [0; 2],
+                        reload: 0,
                         vehicle: Some(1),
                         seat: 2,
                     },
