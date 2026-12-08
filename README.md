@@ -20,7 +20,7 @@ just dev 4 --map maps/dust2.map  # 4 clients; extra args go to the server
 just bots --count 3 192.168.1.20:7777   # 3 bots that join a server from here
 just bot-ladder                  # rate each bot skill by Elo over 1000 bot-only rounds
 just test                        # Rust tests, then Godot bots against live servers
-just demo                        # record the scripted demo video to dist/demo.mp4
+just demo                        # record a trailer of bots playing to dist/demo.mp4
 ```
 
 `just server --help` lists the server options: map, score and time limits,
@@ -28,14 +28,13 @@ intermission length, weapons, the database path, the admin address, the
 folder of maps the admin can switch to, and how many bots to play with and
 how good they are.
 
-`just demo` runs `client/demo/demo.gd` on `maps/demo.map` in an off-screen
-X server and records about 20 seconds of it with ffmpeg. One player gets into
-a car and lands it on another off a ramp. That player comes back with a rocket
-launcher and blows up the next car, then turns round and takes a sniper round
-to the head from the player holding the camera. It needs `xvfb-run`, `ffmpeg`
+`just demo` records a trailer of under 30 seconds: AI bots playing rounds on
+vale, shipment, dust2 and medina, filmed in an off-screen X server by
+`client/demo/demo.gd`, which spectates each round. For every shot it lists it
+waits for the moment (a bot firing the right gun, a tank firing, a plane in
+the air), films it, and keeps it only if the moment came off, so each run cuts
+a different trailer. A run takes a few minutes. It needs `xvfb-run`, `ffmpeg`
 and a GPU with Vulkan; without one Godot renders in software at about 24 fps.
-The script walks its players to fixed marks, so moving anything on that map
-means moving the marks too.
 
 ## Making maps
 

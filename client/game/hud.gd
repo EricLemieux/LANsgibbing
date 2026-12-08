@@ -101,6 +101,7 @@ var _scope: ColorRect
 var _death_label: Label
 var _kill_feed: VBoxContainer
 var _match_label: Label
+var _match_box: PanelContainer
 var _watching_box: PanelContainer
 var _watching_label: Label
 var _banner: Label
@@ -245,6 +246,11 @@ func set_stats(text: String) -> void:
 
 func show_crosshair(on: bool) -> void:
 	_crosshair.visible = on
+
+
+## Shows or hides the round clock and score line. The demo hides it.
+func show_match(on: bool) -> void:
+	_match_box.visible = on
 
 
 ## Darkens the screen around a sniper's scope, `amount` of the way in (see
@@ -507,9 +513,9 @@ func _build() -> void:
 	_match_label.theme_type_variation = "HudLabel"
 	_match_label.uppercase = true
 	_match_label.add_theme_font_size_override("font_size", 22)
-	var match_box := _chip(_match_label)
-	_corner(match_box, Control.PRESET_CENTER_TOP)
-	_overlay.add_child(match_box)
+	_match_box = _chip(_match_label)
+	_corner(_match_box, Control.PRESET_CENTER_TOP)
+	_overlay.add_child(_match_box)
 
 	_watching_label = Label.new()
 	_watching_label.theme_type_variation = "HudLabel"

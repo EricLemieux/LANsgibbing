@@ -80,33 +80,48 @@ e2e:
     scripts/e2e.sh
 
 # Needs xvfb-run and ffmpeg. Vulkan renders on the GPU even under Xvfb; on
-# OpenGL there Godot falls back to llvmpipe and manages about 24 fps.
-# Record the scripted demo (client/demo/demo.gd on maps/demo.map) off screen to OUT
+# OpenGL there Godot falls back to llvmpipe and manages about 24 fps. Each map
+# is a round of AI bots that client/demo/demo.gd spectates, filming the shots
+# it lists for that map; its cuts.txt says which parts of the recording to keep.
+# Record the trailer (bots on vale, shipment, dust2 and medina) off screen to OUT
 demo out="dist/demo.mp4":
     #!/usr/bin/env bash
     set -euo pipefail
     cargo build -q --manifest-path server/Cargo.toml
     out=$(realpath -m '{{out}}')
     work=$(mktemp -d)
-    server/target/debug/lansgibbing-server --bind 127.0.0.1:7788 --map maps/demo.map \
-        --score-limit 0 --time-limit 3600 --lobby 0 --bot-skill 4-7 --no-db --no-admin 2>/dev/null & server=$!
-    trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
-    scripts/wait-udp.sh 7788 $server
-    xvfb-run -a -s "-screen 0 1280x720x24" godot --path client --rendering-driver vulkan --resolution 1280x720 \
-        --position 0,0 --scene res://demo/demo.tscn -- --connect 127.0.0.1:7788 --name p0 \
-        --bots "$PWD/server/target/debug/lansgibbing-bot" --record "$work"
-    # Cut most of the black each clip starts with, and join them.
-    clips=("$work"/clip*.mkv)
-    inputs=() filter="" joined=""
-    for i in "${!clips[@]}"; do
-        inputs+=(-i "${clips[$i]}")
-        filter+="[$i:v]trim=start=0.8,setpts=PTS-STARTPTS[c$i];"
-        joined+="[c$i]"
+    server=
+    trap '[[ -n $server ]] && kill $server 2>/dev/null; rm -rf "$work"' EXIT
+    # Map, bots, then any more server options.
+    maps=("vale 16" "shipment 8 --spawn-weapon pistol" "dust2 12" "medina 16")
+    calc() { awk "BEGIN { printf \"%.3f\", $* }"; }
+    inputs=() n=0 total=0
+    for i in "${!maps[@]}"; do
+        read -r map players opts <<<"${maps[$i]}"
+        dir="$work/$i"
+        mkdir "$dir"
+        server/target/debug/lansgibbing-server --bind 127.0.0.1:7788 --map "maps/$map.map" --lobby "$players" \
+            --bot-skill 5-9 --score-limit 0 --time-limit 3600 --no-db --no-admin $opts 2>/dev/null & server=$!
+        scripts/wait-udp.sh 7788 $server
+        xvfb-run -a -s "-screen 0 1920x1080x24" godot --path client --rendering-driver vulkan --resolution 1920x1080 \
+            --position 0,0 --scene res://demo/demo.tscn -- --connect 127.0.0.1:7788 --spectate --name camera \
+            --players "$players" --record "$dir"
+        kill $server; wait $server 2>/dev/null || true; server=
+        # The recording starts at this Unix time; each cut is in Unix times.
+        start=$(rg -o -m1 'start: ([0-9.]+)' -r '$1' "$dir/ffmpeg.log")
+        while read -r _ from to; do
+            inputs+=(-ss "$(calc "$from - $start")" -to "$(calc "$to - $start")" -i "$dir/take.mkv")
+            total=$(calc "$total + $to - $from")
+            n=$((n + 1))
+        done < <(sort -n "$dir/cuts.txt")
     done
+    joined=""
+    for ((i = 0; i < n; i++)); do joined+="[$i:v]"; done
     mkdir -p "$(dirname "$out")"
-    ffmpeg -loglevel error -y "${inputs[@]}" -filter_complex "${filter}${joined}concat=n=${#clips[@]}:v=1[v]" \
+    ffmpeg -loglevel error -y "${inputs[@]}" -filter_complex \
+        "${joined}concat=n=$n:v=1,fade=t=in:d=0.3,fade=t=out:st=$(calc "$total - 1"):d=1[v]" \
         -map "[v]" -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -movflags +faststart "$out"
-    echo "$out"
+    printf '%s (%.1f s)\n' "$out" "$total"
 
 # PLAYERS AI bots play one round on maps/MAP.map while a spectator's camera
 # circles the map (client/demo/record_map.gd). Extra args go to the server,

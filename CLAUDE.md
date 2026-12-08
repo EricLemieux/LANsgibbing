@@ -18,7 +18,7 @@ just test                   # cargo test, then `just e2e`
 just e2e                    # Godot bots and a headless client smoke test against throwaway servers on ports 7790-7799 (admin on 8796)
 just export-map NAME        # client/maps_src/NAME.tscn -> maps/NAME.map
 just export-models [NAME...] # client/models_src/NAME.blend -> client/models/NAME.glb (Blender; all when none given)
-just demo [OUT]             # off-screen recording of client/demo/demo.gd on maps/demo.map (default dist/demo.mp4)
+just demo [OUT]             # off-screen trailer: client/demo/demo.gd spectates bots on vale, shipment, dust2 and medina (default dist/demo.mp4)
 just record-map MAP [PLAYERS] [OUT] [server args]  # off-screen recording of a round of bots on maps/MAP.map from a circling spectator camera
 just release 1.2.3          # dist/1.2.3/: Linux tar.gz + Windows zip (client, server, lansgibbing-bot, maps)
 just export-templates       # once: verified Godot export templates for `just release`
@@ -79,7 +79,7 @@ The project tracks the latest stable Rust, locally (rustup `stable`) and in `rel
 - In GDScript, don't use `:=` on the result of an untyped function (e.g. `_get_str`); Godot can't infer the type.
 - Integration tests (`server/tests/net.rs`) start real servers on `127.0.0.1:0` and drive them with rusty_enet clients and a raw HTTP helper.
 - The default server run creates `data/lansgibbing.db` (gitignored); use `--no-db` for throwaway runs.
-- The server binary defaults to `--lobby 8`, so anything that runs it with Godot test bots as players (every e2e server, `just demo`) passes `--lobby 0`, or AI bots join and shoot them. `Server::bind` starts with no bots, so integration tests opt in with `set_bots`.
+- The server binary defaults to `--lobby 8`, so anything that runs it with Godot test bots as players (every e2e server) passes `--lobby 0`, or AI bots join and shoot them. `Server::bind` starts with no bots, so integration tests opt in with `set_bots`.
 - Names ending in `(bot)` (ASCII case-insensitive) are for AI bots only; the server rejects a person's Hello with one, and a bot's without.
 - Every Godot editor session on `client/`, headless or not, rewrites `project.godot`: it adds Godot's boilerplate header and drops the hand-written `; Must match TICK_RATE` comment. `--script` runs (bots, `just export-map`) don't. Check `git diff client/project.godot` before committing, and to try editor plugins, run the editor on a copy of `client/`.
 - Nothing runs the Map tab automatically. In Godot 4.7, `EditorUndoRedoManager.version_changed` didn't fire on commits and `history_changed` didn't fire on Ctrl+Z, so the plugin listens to the scene history's own `UndoRedo.version_changed`, which fires on both. Its grid and floor are `RenderingServer` instances on render layer bit 22, which the 3D tab's cameras don't draw.
@@ -87,4 +87,4 @@ The project tracks the latest stable Rust, locally (rustup `stable`) and in `rel
 - `server/tests/maps/` holds `arena`, `duel` and `ramps`: small maps that unit, integration and e2e tests are tuned to. They aren't shipped and have no scenes, so edit them by hand.
 - `client/demo/record_map.gd` (`just record-map`) also extends `game/main.gd`, spectating, and uses `_camera`, `_hud` and `_names`.
 - `client/game/walk.gd` also extends `game/main.gd` and uses `_prediction`, `_has_snapshot`, `_yaw`, `_pitch` and overrides `_interact_prompt`.
-- `client/demo/demo.gd` extends `game/main.gd` and uses its `_camera`, `_hud` (`kill_feed_only`), `_menu` (`address()`), `_prediction`, `_interp`, `_names`, `_latest_entities` and `_has_snapshot` directly, so renaming those can break `just demo`, which no test runs.
+- `client/demo/demo.gd` extends `game/main.gd`, spectating, and uses its `_camera`, `_hud` (`kill_feed_only`, `show_match`), `_escape_menu`, `_spectator`, `_interp`, `_names` and `_latest_entities` directly, so renaming those can break `just demo`, which no test runs. Its `SHOTS` lists each map's shots by map name; a renamed map needs its entry renamed.
