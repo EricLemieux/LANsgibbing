@@ -1,0 +1,123 @@
+# Playing
+
+## Joining
+
+Start the client, enter the server's address (`192.168.1.20:7777`), a name and
+a colour, and connect. Spectate joins without a player, to watch. The client
+remembers all three. The server also saves each name's colour, so on a new
+machine you get your colour back without picking it again.
+
+Nobody else can be in the game under your name (ignoring ASCII case) while
+you are. Names ending in `(bot)` are for bots.
+
+## Controls
+
+| Action | Keyboard and mouse | Gamepad |
+|---|---|---|
+| Move | WASD | Left stick |
+| Look | Mouse | Right stick |
+| Jump | Space | A |
+| Fire | Left click | Right trigger |
+| Zoom (aim down the sights) | Hold right click | Left trigger |
+| Sprint | Hold Shift | Click left stick, until you stop going forward |
+| Crouch | Hold Ctrl | Click right stick to crouch or stand |
+| Pick up, get in or out | E | X |
+| Swap weapons | Q or mouse wheel | Y |
+| Scores | Tab | Back |
+| Menu | Escape | Start |
+
+Zooming slows you down, stops a sprint and tightens your aim. Shots from the
+hip stray a little. Crouching in the air pulls your feet up, which gets you
+onto ledges a plain jump can't. You can't stand up under something low.
+
+The Escape menu rebinds every action and holds the rest of the settings.
+
+## Weapons
+
+| Weapon | Body | Head | Fires |
+|---|---|---|---|
+| pistol | 50 | 100 | once per click, at most 3.75 times a second |
+| rifle | 20 | 40 | 5 times a second while held |
+| sniper | 100 | 200 | once per click, then waits 2 s |
+| rocket | 500 | 500 | once a second while held |
+
+Players are a box body with a ball head, and those are the hitboxes. The eyes
+only show which way someone faces; shots pass through them.
+
+You hold two weapons. In free-for-all you spawn with a random one and a
+pistol, in team deathmatch with a rifle and a pistol, unless the host picked
+something else. Weapons lie on pads around the map and come back 10 s after
+someone takes one. Walk up to one and press E. It fills your empty slot, or
+replaces the weapon in your hand, which is lost. You can't pick up a weapon
+you already have. Each weapon keeps its own wait, so swapping away from the
+sniper and back doesn't reload it any faster.
+
+Rockets fly at 25 m/s and blow up on whatever they hit. A direct hit does 500,
+enough to destroy a car and everyone in it. The blast hurts everyone within
+3.5 m, you included, from 500 at its heart down to nothing at the edge, unless
+a wall is in the way. That kills anyone within 2.8 m, so a near miss is
+enough. People inside a car are safe from the blast itself; the car takes the
+damage.
+
+## Health packs
+
+A red plus is a health pack. Walk into one while you're hurt and you're back
+to 100 health, with a green flash. At full health you walk straight through
+and leave it for someone else. A pack comes back 20 s after it's taken.
+
+## Barrels
+
+A red cylinder, a metre tall, is an explosive barrel. Shoot it for 50 damage
+(one pistol shot, three from the rifle) and it blows up like a rocket: anyone
+within about 2.8 m dies, and its blast sets off other barrels nearby, a tick
+later each, so a row of them goes off in turn. The kills are yours, or a
+suicide if you were too close. You and vehicles walk through barrels, but
+shots and rockets stop at them. A barrel comes back 30 s after it blows up.
+
+Every weapon, pack and barrel is back at the start of a round.
+
+## Vehicles
+
+There are cars, tanks and planes. Vale has six cars, two tanks and two planes.
+Medina gives each team two cars and a tank. Walk up to a vehicle and press E
+to get in. If a weapon is nearer, E takes the weapon instead. The first one in
+drives and anyone else rides along, with no limit. E gets you out beside it.
+When the driver gets out, the next one in takes the wheel.
+
+**Car.** W drives, S brakes and then reverses, A and D steer, and the mouse
+turns the camera around the car. On a gamepad the right trigger drives, the
+left trigger reverses and the left stick steers.
+
+**Tank.** Drives the same way but slower, and A and D turn it on the spot. Its
+turret follows the mouse, and clicking fires a rocket where the crosshair is,
+one every 3 seconds. It has 1500 health, so it takes three direct rocket hits.
+
+**Plane.** Needs a run-up. Hold W down the runway and pull the mouse up once
+it's moving fast. In the air it turns toward wherever you look and banks into
+the turn. A and D roll it, S slows it down (and brakes on the ground), and
+with neither held it cruises. Clicking fires a gun on each wing, as fast as a
+rifle. The guns point where the nose does, which the `( )` marker shows while
+the nose catches up with the crosshair. It has only 300 health. Fly near the
+edge of the map and it turns back on its own. Jump out in the air and you
+fall, but there's no fall damage. An empty plane glides down and lands itself.
+
+On a gamepad, a tank's or plane's gun fires from the right bumper, since the
+right trigger drives.
+
+Vehicles are grey until someone drives them, then take the driver's colour.
+They fly off ramps and land on their wheels or roll onto their roof, where
+they stay. Nobody inside can be shot or fire their own weapons; shots hit the
+vehicle instead. Hitting a wall faster than 10 m/s (36 km/h) damages it. When
+a vehicle runs out of health it explodes, killing everyone inside, and comes
+back at its spawner 15 s later. A vehicle going 6 m/s (about 22 km/h) or
+faster kills anyone on foot it hits, which the kill feed shows as roadkill.
+Slower ones pass through people.
+
+## Spectating
+
+Spectate from the connect screen (or `--spectate` on the command line) to
+watch without playing. The same controls fly a free camera through walls:
+move goes along the view, jump rises, crouch sinks and sprint goes faster.
+Fire follows the next player and zoom the one before, going round every
+player and back to the free camera. Interact flies free at once, and swap
+switches between a player's own view and over their shoulder.

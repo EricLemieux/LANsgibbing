@@ -60,7 +60,7 @@ for platform in linux windows; do
         exit 1
     fi
     cp "$bin/lansgibbing-server$exe" "$bin/lansgibbing-bot$exe" "$work/$name/"
-    cp -r maps README.md "$work/$name/"
+    cp -r maps docs README.md "$work/$name/"
     if [[ $platform == linux ]]; then
         tar -C "$work" -czf "$out/$name.tar.gz" "$name"
     else

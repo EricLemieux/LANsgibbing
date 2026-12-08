@@ -4,6 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 LANsgibbing is a LAN-only multiplayer FPS: a Godot 4 client (`client/`) talks to an authoritative Rust server (`server/`) over ENet. There are no accounts, auth or anti-cheat by design; a player's name (ignoring ASCII case) is their identity.
 
+`README.md` is a short landing page. User-facing docs live in `docs/`, one file per topic (playing, hosting, bots, web admin, ratings, maps, development, releases, networking). A change to controls, options, weapons, bots or the editor belongs in the matching file there.
+
 ## Commands
 
 ```
