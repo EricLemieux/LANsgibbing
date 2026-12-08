@@ -77,7 +77,7 @@ packet it can't decode.
 | `ROCKET_SPEED` | 25.0 | m/s a rocket launcher's rocket flies at (a tank's go twice as fast; see Vehicles) |
 | `ROCKET_LIFETIME_TICKS` | 320 | Server ticks a rocket flies before blowing up on its own (5 s) |
 | `SPLASH_RADIUS` | 3.5 | m; a rocket's blast hurts what's this close |
-| `GRENADE_SPEED` | 24.0 | m/s a grenade leaves the thrower's eye at (see Grenades) |
+| `GRENADE_SPEED` | 34.0 | m/s a grenade leaves the thrower's eye at (see Grenades) |
 | `GRENADE_FUSE_TICKS` | 160 | Server ticks from a throw to the grenade blowing up (2.5 s) |
 | `GRENADE_RADIUS` | 5.0 | m; a grenade's blast hurts what's this close |
 | `SPAWN_GRENADES` | 1 | Grenades a player spawns with, if the game uses grenades |

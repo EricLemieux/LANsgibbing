@@ -1579,11 +1579,14 @@ mod tests {
         for (d, dy) in [(8.0, -1.6), (14.0, -1.6), (10.0, 2.0)] {
             let pitch = lob_pitch(d, dy).unwrap();
             let (vx, vy) = (GRENADE_SPEED * pitch.cos(), GRENADE_SPEED * pitch.sin());
-            // Coming down at height dy.
-            let t = (vy + (vy * vy - 2.0 * GRAVITY * dy).sqrt()) / GRAVITY;
-            assert!((vx * t - d).abs() < 1e-3, "{d} {dy}: {}", vx * t);
+            // At height dy, going up or coming down: a fast, flat throw can
+            // reach a higher target on the way up.
+            let root = (vy * vy - 2.0 * GRAVITY * dy).sqrt();
+            let miss = [vy - root, vy + root].map(|t| (vx * t / GRAVITY - d).abs());
+            let miss = miss[0].min(miss[1]);
+            assert!(miss < 1e-3, "{d} {dy}: missed by {miss}");
         }
-        assert_eq!(lob_pitch(40.0, 0.0), None, "too far for any throw");
+        assert_eq!(lob_pitch(80.0, 0.0), None, "too far for any throw");
     }
 
     #[test]
