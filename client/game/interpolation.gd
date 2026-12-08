@@ -57,7 +57,7 @@ func advance(delta: float) -> void:
 
 
 ## Returns {pos, yaw, pitch, alive, health, weapon, vehicle, sprinting,
-## crouched, zoomed} for a player at `render_tick`, or an empty Dictionary if no
+## crouched, zoomed, reload, grenades} for a player at `render_tick`, or an empty Dictionary if no
 ## buffered snapshot has them. `weapon` is the one in hand.
 func sample(player_id: int) -> Dictionary:
 	var around := _around("players", player_id)
@@ -77,6 +77,8 @@ func sample(player_id: int) -> Dictionary:
 		"sprinting": before.sprinting if t < 0.5 else after.sprinting,
 		"crouched": before.crouched if t < 0.5 else after.crouched,
 		"zoomed": before.zoomed if t < 0.5 else after.zoomed,
+		"reload": before.reload if t < 0.5 else after.reload,
+		"grenades": before.grenades if t < 0.5 else after.grenades,
 	}
 
 

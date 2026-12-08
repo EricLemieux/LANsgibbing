@@ -63,6 +63,25 @@ const LEAN_EASE := 8.0
 const HIP_GRIP := Vector3(P.BODY_HALF_WIDTH, 1.15, -P.BODY_HALF_DEPTH - 0.15)
 const ADS_SIGHTS := Vector3(0.085, P.EYE_HEIGHT, -0.3)
 const ADS_SECONDS := 0.12
+## Reloading, a gun drops RELOAD_LOWER metres and turns RELOAD_TILT radians
+## (pitch, yaw, roll) to show its side, easing in over the first fifth of
+## the reload and back over the last (reload_dip). Between RELOAD_FETCH's
+## two fractions of the way through, the other hand leaves it for
+## RELOAD_POUCH, at the left hip in "Upper", and comes back with the rounds.
+const RELOAD_LOWER := 0.12
+const RELOAD_TILT := Vector3(0.35, 0.25, 0.7)
+const RELOAD_FETCH := Vector2(0.2, 0.7)
+const RELOAD_POUCH := Vector3(-0.22, 0.1, -0.05)
+## A throw takes THROW_SECONDS. The other hand swings from THROW_WIND (from
+## its shoulder: up and behind) out to THROW_REACH in front over the first
+## THROW_RELEASE of it, holding a grenade for the first THROW_LETGO, then
+## goes back to the gun. The grenade really leaves on the tick of the
+## throw, so the swing is all follow-through.
+const THROW_SECONDS := 0.5
+const THROW_RELEASE := 0.3
+const THROW_LETGO := 0.12
+const THROW_WIND := Vector3(-0.1, 0.3, 0.3)
+const THROW_REACH := Vector3(0.15, 0.1, -0.55)
 ## How fast the swing grows or settles, per second.
 const LEG_EASE := 10.0
 ## A map box with no colour of its own is a checker of this and a lighter
@@ -330,6 +349,12 @@ static func player() -> Node3D:
     held.name = "Gun"
     held.position = HIP_GRIP - Vector3.UP * LEG_LENGTH
     upper.add_child(held)
+
+    # In the left hand as it throws. Hidden until pose() throws.
+    var nade := grenade()
+    nade.name = "Grenade"
+    nade.visible = false
+    upper.add_child(nade)
     return root
 
 
@@ -353,8 +378,10 @@ static func swing_legs(model: Node3D, moved: Vector3, delta: float) -> void:
 ## Stands a player() as the server has them: crouched, the legs go and the
 ## rest drops to the floor, the way the hitboxes do; sprinting, it leans
 ## forward with its arms trailing behind; `zoomed`, it raises the gun to its
-## eye. Both ease in over `delta` seconds.
-static func pose(model: Node3D, sprinting: bool, crouched: bool, zoomed: bool, delta: float) -> void:
+## eye. Both ease in over `delta` seconds. `reload` is how far through a
+## reload they are (reload_progress) and `throw` how far through a throw
+## (throwing), each -1 for none.
+static func pose(model: Node3D, sprinting: bool, crouched: bool, zoomed: bool, delta: float, reload := -1.0, throw := -1.0) -> void:
     var lean: float = move_toward(model.get_meta("lean", 0.0), 1.0 if sprinting else 0.0, LEAN_EASE * delta)
     model.set_meta("lean", lean)
     var upper: Node3D = model.get_node("Upper")
@@ -367,18 +394,82 @@ static func pose(model: Node3D, sprinting: bool, crouched: bool, zoomed: bool, d
     var ads: float = move_toward(model.get_meta("ads", 0.0), 1.0 if zoomed else 0.0, delta / ADS_SECONDS)
     model.set_meta("ads", ads)
     if weapon != P.WEAPON_NONE:
-        held.position = HIP_GRIP.lerp(ADS_SIGHTS - sights(weapon), ads) - Vector3.UP * LEG_LENGTH
+        var dip := reload_dip(reload)
+        held.position = HIP_GRIP.lerp(ADS_SIGHTS - sights(weapon), ads) - Vector3.UP * (LEG_LENGTH + RELOAD_LOWER * dip)
+        held.rotation = RELOAD_TILT * dip
+    var nade: Node3D = upper.get_node("Grenade")
+    nade.visible = throw >= 0.0 and throw < THROW_LETGO
     for side in ["LeftArm", "RightArm"]:
         var shoulder: Node3D = upper.get_node(side)
         var rest: Vector3 = shoulder.get_meta("rest")
-        shoulder.visible = lean > 0.0 or weapon != P.WEAPON_NONE
+        var swinging: bool = side == "LeftArm" and throw >= 0.0
+        shoulder.visible = lean > 0.0 or weapon != P.WEAPON_NONE or swinging
+        var hand := rest + Vector3.DOWN * ARM_SIZE.y
         if weapon != P.WEAPON_NONE:
-            reach(shoulder, rest, held.transform * (HAND if side == "RightArm" else support(weapon)))
+            if side == "RightArm":
+                hand = held.transform * HAND
+            else:
+                hand = (held.transform * support(weapon)).lerp(RELOAD_POUCH, reload_fetch(reload))
+        if swinging:
+            hand = throw_hand(throw, rest + THROW_WIND, rest + THROW_REACH, hand)
+            nade.position = hand
+        if weapon != P.WEAPON_NONE or swinging:
+            reach(shoulder, rest, hand)
         else:
             shoulder.transform = Transform3D(Basis(Vector3.RIGHT, -SPRINT_ARMS * lean), rest)
             shoulder.get_node("Mesh").scale.y = 1.0
             shoulder.get_node("Mesh").position.y = -ARM_SIZE.y / 2
     model.get_node("Label").position.y = P.PLAYER_HEIGHT + 0.3 - (P.CROUCH_DROP if crouched else 0.0)
+
+
+## How far through a reload a player is, from 0 to 1, with `left` of
+## `weapon`'s reload inputs to go, or -1 if they aren't reloading.
+static func reload_progress(weapon: int, left: int) -> float:
+    if weapon == P.WEAPON_NONE or left <= 0:
+        return -1.0
+    return 1.0 - left / float(P.WEAPONS[weapon].reload)
+
+
+## How far a gun is into its reload pose, from 0 to 1, `progress` of the
+## way through a reload (-1 for none).
+static func reload_dip(progress: float) -> float:
+    if progress < 0.0:
+        return 0.0
+    return smoothstep(0.0, 0.2, progress) * (1.0 - smoothstep(0.8, 1.0, progress))
+
+
+## How far the other hand is from the gun toward the pouch, from 0 to 1,
+## `progress` of the way through a reload (-1 for none).
+static func reload_fetch(progress: float) -> float:
+    if progress < RELOAD_FETCH.x or progress > RELOAD_FETCH.y:
+        return 0.0
+    return sin(PI * inverse_lerp(RELOAD_FETCH.x, RELOAD_FETCH.y, progress))
+
+
+## How far through a throw `node` is, from 0 to 1, or -1 if it isn't
+## throwing, after `delta` more seconds. `grenades` is how many the player
+## has now: fewer than at the last call is a throw. Pass -1 while they're
+## dead or out of sight, so the count a respawn brings doesn't look like one.
+static func throwing(node: Node, grenades: int, delta: float) -> float:
+    var last: int = node.get_meta("grenades", -1)
+    node.set_meta("grenades", grenades)
+    var t: float = node.get_meta("throw", -1.0)
+    if grenades >= 0 and last >= 0 and grenades < last:
+        t = 0.0
+    elif t >= 0.0:
+        t += delta / THROW_SECONDS
+        if t >= 1.0 or grenades < 0:
+            t = -1.0
+    node.set_meta("throw", t)
+    return t
+
+
+## Where the throwing hand is `t` of the way through a throw: from `wind`
+## out to `release` by THROW_RELEASE, fast at first, then back to `hold`.
+static func throw_hand(t: float, wind: Vector3, release: Vector3, hold: Vector3) -> Vector3:
+    if t < THROW_RELEASE:
+        return wind.lerp(release, ease(t / THROW_RELEASE, 0.4))
+    return release.lerp(hold, smoothstep(THROW_RELEASE, 1.0, t))
 
 
 ## A vehicle of `kind`: its boxes from P.VEHICLES, matching what shots

@@ -56,6 +56,21 @@ const ADS_EYE_RELIEF := 0.15
 ## than Godot's default of 0.05 m.
 const NEAR := 0.02
 const ADS_KICK := 0.3
+## Reloading, the gun drops by RELOAD_LOWER and turns by Models.RELOAD_TILT
+## at Models.reload_dip, and the left hand goes down out of sight to
+## RELOAD_POUCH and back at Models.reload_fetch. Both ease to where the
+## reload has them at RELOAD_EASE per second, so a stopped reload doesn't
+## snap back.
+const RELOAD_LOWER := Vector3(-0.03, -0.07, 0.02)
+const RELOAD_POUCH := Vector3(-0.1, -0.45, -0.1)
+const RELOAD_EASE := 6.0
+## Throwing a grenade, the gun ducks down out of the way by THROW_LOWER at
+## the middle of the throw, and the left hand swings from THROW_WIND, at
+## the left edge of the view, out to THROW_REACH ahead (see
+## Models.throw_hand).
+const THROW_LOWER := Vector3(0.03, -0.1, 0.03)
+const THROW_WIND := Vector3(-0.22, -0.05, -0.12)
+const THROW_REACH := Vector3(-0.08, 0.02, -0.55)
 ## Walking, the gun sways in a figure of eight, SWAY metres across and up
 ## at walking speed (further sprinting), and rolls up to SWAY_ROLL radians:
 ## across and back once every Models.STRIDE metres, in step with the legs,
@@ -128,6 +143,14 @@ var _recoil := 0.0
 var _trauma := 0.0
 var _shake_noise := FastNoiseLite.new()
 var _viewmodel: Node3D
+## How far into the reload pose the gun is and how far the left hand has
+## gone for rounds, each from 0 to 1, and how far through a throw we are
+## (Models.throwing), -1 for none.
+var _reload_dip := 0.0
+var _fetch := 0.0
+var _throw := -1.0
+## The grenade in your left hand as you throw it.
+var _grenade: Node3D
 ## Your arms, in your colour, which main.gd sets.
 var sleeves := StandardMaterial3D.new()
 var _arms: Array[Node3D] = []
@@ -154,6 +177,9 @@ func _ready() -> void:
 	for i in 2:
 		_arms.append(Models.arm(sleeves))
 		add_child(_arms[i])
+	_grenade = Models.grenade()
+	_grenade.visible = false
+	add_child(_grenade)
 	# Under the HUD (layer 1), so the crosshair and text stay sharp.
 	var layer := CanvasLayer.new()
 	layer.layer = 0
@@ -211,14 +237,20 @@ func aim_chase(v: Dictionary, yaw: float, pitch: float) -> void:
 
 ## Once placed for this frame: tips and shakes the view, zooms in or out,
 ## and shows `weapon` in hand (P.WEAPON_NONE for none), held low and
-## shaking with the edges of the view blurred while `running`.
-func update(delta: float, weapon: int, zoomed: bool, running := false) -> void:
+## shaking with the edges of the view blurred while `running`. `reload` is
+## how far through a reload the player is (Models.reload_progress, -1 for
+## none) and `grenades` how many they have, -1 while there's no one to
+## throw them (see Models.throwing).
+func update(delta: float, weapon: int, zoomed: bool, running := false, reload := -1.0, grenades := -1) -> void:
 	_walk(delta)
 	_run = move_toward(_run, 1.0 if running else 0.0, RUN_EASE * delta)
 	_blur_rect.visible = _run > 0.0
 	_blur.set_shader_parameter("strength", _run)
 	_blur.set_shader_parameter("radius", RUN_BLUR * get_viewport().get_visible_rect().size.y / 1080.0)
 	_jolt(delta)
+	_reload_dip = move_toward(_reload_dip, Models.reload_dip(reload), RELOAD_EASE * delta)
+	_fetch = move_toward(_fetch, Models.reload_fetch(reload), RELOAD_EASE * delta)
+	_throw = Models.throwing(self, grenades, delta)
 	var looks: Dictionary = Models.WEAPON_LOOKS.get(weapon, {})
 	var sights_fov: float = minf(looks.get("zoom_fov", base_fov), base_fov)
 	var end_fov: float = minf(looks.get("scope_fov", sights_fov), sights_fov)
@@ -274,6 +306,8 @@ func reset() -> void:
 	_recoil = 0.0
 	_trauma = 0.0
 	_run = 0.0
+	_reload_dip = 0.0
+	_fetch = 0.0
 
 
 ## Steps the sway by how far the camera moved across the ground since last
@@ -302,11 +336,13 @@ func _jolt(delta: float) -> void:
 	rotate_object_local(Vector3.BACK, deg_to_rad(amount.z * _shake_noise.get_noise_2d(t, 20.0)))
 
 
-## Places your gun between the hip and its sights, by how far it has come up, with the recoil on top.
+## Places your gun between the hip and its sights, by how far it has come up, with the recoil,
+## reload and throw on top.
 func _aim_gun() -> void:
 	var weapon: int = _viewmodel.get_meta("weapon")
 	for a in _arms:
 		a.visible = _viewmodel.visible
+	_grenade.visible = _viewmodel.visible and _throw >= 0.0 and _throw < Models.THROW_LETGO
 	if not _viewmodel.visible:
 		return
 	var zoom := _ads
@@ -317,9 +353,11 @@ func _aim_gun() -> void:
 	var t := Time.get_ticks_msec() / 1000.0 * RUN_SHAKE_SPEED
 	var jitter := Vector3(_shake_noise.get_noise_2d(t, 30.0), _shake_noise.get_noise_2d(t, 40.0), 0.0) * RUN_SHAKE
 	grip += (RUN_LOWER + jitter) * _run
+	grip += RELOAD_LOWER * _reload_dip + THROW_LOWER * (sin(PI * _throw) if _throw >= 0.0 else 0.0)
 	var run_tilt := RUN_TILT * _run
 	run_tilt.z += _shake_noise.get_noise_2d(t, 50.0) * RUN_SHAKE_ROLL * _run
-	var tilt := Basis(Vector3.BACK, -sin(_step) * SWAY_ROLL * sway) * Basis.from_euler(run_tilt) * Basis(Vector3.RIGHT, _recoil * RECOIL_RISE)
+	var tilt := Basis(Vector3.BACK, -sin(_step) * SWAY_ROLL * sway) * Basis.from_euler(run_tilt) * Basis(Vector3.RIGHT, _recoil * RECOIL_RISE) \
+			* Basis.from_euler(Models.RELOAD_TILT * _reload_dip)
 	var hip := Transform3D(tilt.scaled_local(Vector3.ONE * VIEWMODEL_SCALE), grip)
 	# Squeezing camera space across but not in depth undoes the zoom on
 	# screen without moving the gun out into walls.
@@ -327,6 +365,10 @@ func _aim_gun() -> void:
 	var squeeze := Transform3D(Basis.from_scale(Vector3(shrink, shrink, 1.0)), Vector3.ZERO)
 	_viewmodel.transform = squeeze * hip
 	Models.reach(_arms[0], SHOULDER, hip * Models.HAND)
-	Models.reach(_arms[1], SHOULDER * Vector3(-1, 1, 1), hip * Models.support(weapon))
+	var hand := (hip * Models.support(weapon)).lerp(RELOAD_POUCH, _fetch)
+	if _throw >= 0.0:
+		hand = Models.throw_hand(_throw, THROW_WIND, THROW_REACH, hand)
+	_grenade.position = squeeze * hand
+	Models.reach(_arms[1], SHOULDER * Vector3(-1, 1, 1), hand)
 	for a in _arms:
 		a.transform = squeeze * a.transform

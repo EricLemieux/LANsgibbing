@@ -287,7 +287,8 @@ func _process(delta: float) -> void:
     _zoom_on = _zoom_on and armed and not mine.sprinting
     var zoomed := armed and not mine.sprinting and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and (Input.is_action_pressed("zoom") or _zoom_on)
     _camera.sleeves.albedo_color = _colour_of(Net.player_id)
-    _camera.update(delta, mine.weapon() if armed else P.WEAPON_NONE, zoomed, armed and mine.sprinting)
+    _camera.update(delta, mine.weapon() if armed else P.WEAPON_NONE, zoomed, armed and mine.sprinting,
+            Models.reload_progress(mine.weapon(), mine.reload) if armed else -1.0, mine.grenades if armed else -1)
     # Aiming down the sights, the gun's own sights take the crosshair's place.
     _hud.show_crosshair((riding.is_empty() or gun != null) and _camera.aiming() < 0.5)
     _hud.show_scope(_camera.scope())
@@ -320,7 +321,11 @@ func _spectate(delta: float) -> void:
         _spectator.fly(delta, move, rise, Input.is_action_pressed("sprint"), _yaw, _pitch)
     _spectator.place(_camera, _interp, _yaw, _pitch)
     _camera.sleeves.albedo_color = _colour_of(_spectator.following)
-    _camera.update(delta, _spectator.weapon(_interp), _spectator.zoomed(_interp), _spectator.sprinting(_interp))
+    var watched := _interp.sample(_spectator.inside()) if _spectator.inside() >= 0 else {}
+    var weapon := _spectator.weapon(_interp)
+    var armed := weapon != P.WEAPON_NONE
+    _camera.update(delta, weapon, _spectator.zoomed(_interp), _spectator.sprinting(_interp),
+            Models.reload_progress(weapon, watched.reload) if armed else -1.0, watched.grenades if armed else -1)
     _hud.show_scope(0.0)
     _draw_others(delta)
     _hud.update(_last_tick)
@@ -357,12 +362,14 @@ func _draw_me(delta: float, on: bool) -> void:
         return
     var me: Node3D = _models[Net.player_id]
     me.visible = on
+    var mine := _prediction.state
+    var throw := Models.throwing(me, mine.grenades if on else -1, delta)
     if not on:
         return
     var pos := _prediction.render_pos()
     Models.swing_legs(me, pos - me.position, delta)
-    Models.show_gun(me.get_node("Upper/Gun"), P.WEAPON_NONE if _prediction.state.sprinting else _prediction.state.weapon())
-    Models.pose(me, false, _prediction.state.crouched, false, delta)
+    Models.show_gun(me.get_node("Upper/Gun"), P.WEAPON_NONE if mine.sprinting else mine.weapon())
+    Models.pose(me, false, mine.crouched, false, delta, Models.reload_progress(mine.weapon(), mine.reload), throw)
     me.position = pos
     me.rotation = Vector3(0.0, _yaw, 0.0)
     me.get_node("Upper").position.z = OWN_BODY_BACK
@@ -388,11 +395,12 @@ func _draw_others(delta: float) -> void:
         var s := _interp.sample(id)
         # Players in vehicles are out of sight inside, and the dead leave no body.
         c.visible = not s.is_empty() and s.vehicle < 0 and s.alive
+        var throw := Models.throwing(c, s.grenades if c.visible else -1, delta)
         if not c.visible:
             continue
         Models.swing_legs(c, s.pos - c.position, delta)
         Models.show_gun(c.get_node("Upper/Gun"), P.WEAPON_NONE if s.sprinting else s.weapon)
-        Models.pose(c, s.sprinting, s.crouched, s.zoomed, delta)
+        Models.pose(c, s.sprinting, s.crouched, s.zoomed, delta, Models.reload_progress(s.weapon, s.reload), throw)
         c.position = s.pos
         c.rotation = Vector3(0.0, s.yaw, 0.0)
     _update_vehicles(delta)
