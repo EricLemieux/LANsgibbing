@@ -110,9 +110,10 @@ Every weapon, pack and barrel is back at the start of a round.
 Capture the flag, conquest and turkey hunt (see
 [Hosting](hosting.md#game-modes) for their rules) put their objectives on the
 map: flags standing on coloured pads at each team's base, big circles on the
-ground for conquest's points, or a TURKEY marker over the turkey's head. Their
-labels show through walls. Under the round clock, the HUD says where each flag
-is, who holds each point and how far a capture has got, or who the turkey is,
+ground for conquest's points, or an orange arrow over the turkey's head. A
+small arrow over each flag, each point's letter and the turkey's arrow show
+through walls. Under the round clock, a smaller line in the teams' colours says
+where each flag is, who holds each point and how far a capture has got, or who the turkey is,
 and the kill feed reports flags taken, dropped, returned and captured, points
 taken and each new turkey. A flag you carry doesn't show on your own screen;
 the HUD says you have it.

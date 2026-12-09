@@ -57,7 +57,13 @@ base and the rest go for the other team's flag; a carrier heads home, and
 anyone whose flag is out goes to return it or chases the carrier. In conquest
 they head for the nearest point their team doesn't hold, every other bot
 picking the second nearest so they spread out, and stand on it. In turkey hunt
-they chase the turkey and shoot it before anyone else in sight.
+they chase the turkey and leave everyone else be unless they come within 12 m.
+
+The objective comes first. The turkey, or whoever has the bot's flag, gets shot
+before anyone else in sight. Anyone else who turns up gets shot on the move:
+the bot keeps walking to the flag, point or turkey instead of stopping to
+fight, or holds its ground once it's there. A carrier shoots from the hip so
+it doesn't slow down.
 
 The server runs its bots on threads of their own: 7 bots cost about 4% of one
 core in a release build.

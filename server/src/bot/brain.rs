@@ -11,8 +11,11 @@
 //! drives it (see `drive`). In a mode with objectives it plays them: it
 //! goes for the other team's flag, takes it home, returns its own or chases
 //! whoever has it (a third of bots guard their base instead), heads for
-//! conquest points its team doesn't hold, and hunts the turkey, shooting
-//! the turkey before anyone else in sight. How well it does all that is its skill, from 0
+//! conquest points its team doesn't hold, and hunts the turkey. The
+//! objectives come first: the turkey, or whoever has its flag, gets shot
+//! before anyone else in sight; hunting the turkey it leaves be anyone not
+//! close; and anyone else in sight it shoots on the way to the objective
+//! rather than stopping to fight. How well it does all that is its skill, from 0
 //! (stands still) through 1 (walks about) to 10 (about as good as a person).
 //!
 //! Aim works like a hand on a mouse. The bot turns toward where it means to
@@ -60,6 +63,11 @@ const OBJECTIVE_TICKS: u32 = 20 * SECOND;
 /// An objective that's moved this far from where the bot was heading (a
 /// carried flag, the turkey) gets a new route (m).
 const OBJECTIVE_MOVED: f32 = 4.0;
+/// Hunting the turkey, other players further than this are left be (m).
+const DISTRACTION: f32 = 12.0;
+/// This close to where the objective wants it, a bot fights from there
+/// rather than walking on (m).
+const HOLD: f32 = 2.0;
 /// Weapons and health packs further than this aren't worth the walk (m).
 const PICKUP_RANGE: f32 = 30.0;
 /// A bot with this much health or less goes for a health pack.
@@ -478,7 +486,8 @@ impl Brain {
         }
         // With someone in sight to shoot, aim down the sights, for shots that
         // go where they aim (and no sprinting).
-        if fighting.is_some() {
+        // A flag carrier shoots from the hip, so as not to slow down.
+        if fighting.is_some() && !self.carrying() {
             buttons |= BTN_ZOOM;
         }
         // Shots leave from where this input puts our eye, going by where it
@@ -652,6 +661,9 @@ impl Brain {
 
     /// Keeps after the current target while it's in view or only just
     /// lost, or else takes the nearest player it's had time to react to.
+    /// The mode's prey (see `prey`) comes before anyone else once it's had
+    /// time to react to them, and hunting a turkey, nobody else counts
+    /// unless they're close.
     fn choose_target(&mut self, me: &EntityState) -> Option<u8> {
         let tick = self.tick;
         if let Some(t) = self.target {
@@ -666,22 +678,23 @@ impl Brain {
                 }
             }
         }
-        if self.target.is_some_and(|t| self.visible(t).is_some()) {
+        let reaction = self.skill.reaction;
+        let ready = |s: &Option<Seen>| s.as_ref().and_then(|s| s.in_view_since).is_some_and(|at| tick.wrapping_sub(at) >= reaction);
+        let prey = self.prey();
+        let prey_ready = prey.filter(|&p| ready(&self.players[p as usize]));
+        if self.target.is_some_and(|t| self.visible(t).is_some()) && (prey_ready.is_none() || self.target == prey_ready) {
             return self.target;
         }
-        let reaction = self.skill.reaction;
-        let turkey = self.objectives.turkey;
-        let ready = self
-            .players
-            .iter()
-            .enumerate()
-            .filter(|&(id, _)| id != self.id as usize)
-            .filter_map(|(id, s)| {
-                let s = s.as_ref()?;
-                (tick.wrapping_sub(s.in_view_since?) >= reaction).then(|| (len(sub(s.now.pos, me.pos)), id as u8))
-            })
-            // The turkey first, then the nearest.
-            .min_by(|a, b| (Some(a.1) != turkey).cmp(&(Some(b.1) != turkey)).then(a.0.total_cmp(&b.0)));
+        let picky = prey.is_some() && self.objectives.turkey.is_some();
+        let ready = prey_ready.map(|p| (0.0, p)).or_else(|| {
+            self.players
+                .iter()
+                .enumerate()
+                .filter(|&(id, s)| id != self.id as usize && ready(s))
+                .filter_map(|(id, s)| Some((len(sub(s.as_ref()?.now.pos, me.pos)), id as u8)))
+                .filter(|&(d, _)| !picky || d <= DISTRACTION)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        });
         if let Some((_, id)) = ready
             && self.target != Some(id)
         {
@@ -808,6 +821,21 @@ impl Brain {
         }
         let Some(nav) = self.nav.clone() else { return Legs::default() };
         if let Some(enemy) = fighting {
+            // Someone in the way of the objective gets shot on the move, or
+            // from the spot it wants, not squared up to.
+            if let Some(spot) = self.objective(me).filter(|_| self.target != self.prey()) {
+                let (dx, dz) = (spot[0] - me.pos[0], spot[2] - me.pos[2]);
+                let d = dx.hypot(dz);
+                if d <= HOLD {
+                    return if d > 0.5 { Legs::walk([dx / d, dz / d]) } else { Legs::default() };
+                }
+                self.pick_goal(me, &nav);
+                if let Some(goal) = self.goal.filter(|g| g.why == Why::Objective)
+                    && let Some(legs) = self.follow(me, map, &nav, goal.node)
+                {
+                    return legs;
+                }
+            }
             return self.dodge(me, map, &nav, enemy);
         }
         self.pick_goal(me, &nav);
@@ -1056,6 +1084,23 @@ impl Brain {
             return open.get(self.id as usize % 2).or(open.first()).map(|&(_, pos)| pos);
         }
         None
+    }
+
+    /// The player the mode wants shot before anyone else: the turkey, unless
+    /// that's us, or whoever has our flag.
+    fn prey(&self) -> Option<u8> {
+        let o = &self.objectives;
+        if let Some(t) = o.turkey {
+            return (t != self.id).then_some(t);
+        }
+        let (map, team) = (self.map.as_deref()?, self.teams[self.id as usize]?);
+        let ours = map.flags.iter().position(|f| f.team == team)?;
+        o.flags.get(ours)?.carrier
+    }
+
+    /// True while we have the other team's flag.
+    fn carrying(&self) -> bool {
+        self.objectives.flags.iter().any(|f| f.carrier == Some(self.id))
     }
 
     /// The nearest empty vehicle it would drive, and the node under it.

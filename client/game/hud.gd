@@ -111,6 +111,8 @@ var _scope: ColorRect
 var _death_label: Label
 var _kill_feed: VBoxContainer
 var _match_label: Label
+## How the objectives stand, small, under the round clock.
+var _objective_label: RichTextLabel
 var _match_box: PanelContainer
 var _watching_box: PanelContainer
 var _watching_label: Label
@@ -165,42 +167,55 @@ func update(tick: int) -> void:
 		var limit := " / %d" % _score_limit if _score_limit > 0 else ""
 		var you := "" if spectating else "  ·  you %d" % mine
 		_match_label.text = "%s%s  ·  best %d%s" % [clock, you, best, limit]
-	var status := _objective_status()
-	if not status.is_empty() and _phase != P.PHASE_INTERMISSION:
-		_match_label.text += "\n" + status
+	var status := _objective_status() if _phase != P.PHASE_INTERMISSION else ""
+	if status != _objective_label.text:
+		_objective_label.text = status
+	_objective_label.visible = not status.is_empty()
 	_scoreboard_panel.visible = _phase == P.PHASE_INTERMISSION or Input.is_action_pressed("scoreboard")
 
 
-## How the mode's objectives stand, for under the round clock: where each
-## flag is, who holds each point, or who's the turkey. Empty in other modes.
+## How the mode's objectives stand, for under the round clock, as BBCode:
+## where each flag is, who holds each point, or who's the turkey, in the
+## teams' colours. Empty in other modes.
 func _objective_status() -> String:
 	var parts := PackedStringArray()
 	match _mode:
 		"capture-the-flag":
 			for i in mini(_flags.size(), Net.map.flags.size() if Net.map else 0):
 				var flag: Dictionary = _flags[i]
-				var team: String = P.TEAMS[Net.map.flags[i].team].name
+				var team := _team_text(Net.map.flags[i].team, "%s flag" % P.TEAMS[Net.map.flags[i].team].name)
 				if flag.carrier == Net.player_id and not spectating:
-					parts.append("you have the %s flag" % team)
+					parts.append("[color=#%s]you have the[/color] %s" % [UiTheme.YELLOW.to_html(false), team])
 				elif flag.carrier >= 0:
-					parts.append("%s flag: %s has it" % [team, names.get(flag.carrier, "?")])
+					parts.append("%s %s" % [team, _esc(names.get(flag.carrier, "?"))])
 				else:
-					parts.append("%s flag: %s" % [team, "home" if flag.home else "dropped"])
+					parts.append("%s %s" % [team, "home" if flag.home else "dropped"])
 		"conquest":
 			for i in _points.size():
 				var point: Dictionary = _points[i]
-				var text := "%s %s" % [_point_name(i), "--" if point.owner < 0 else P.TEAMS[point.owner].name]
+				var text := _team_text(point.owner, _point_name(i))
 				if point.capturer >= 0 and point.progress > 0.0:
-					text += " (%s %d%%)" % [P.TEAMS[point.capturer].name, roundi(point.progress * 100)]
+					text += " " + _team_text(point.capturer, "%d%%" % roundi(point.progress * 100))
 				parts.append(text)
 		"turkey-hunt":
 			if _turkey < 0:
-				parts.append("no turkey yet: make a kill")
+				parts.append("no turkey yet")
 			elif _turkey == Net.player_id and not spectating:
-				parts.append("you are the turkey")
+				parts.append("[color=#%s]you are the turkey[/color]" % UiTheme.YELLOW.to_html(false))
 			else:
-				parts.append("turkey: %s" % names.get(_turkey, "?"))
-	return "  ·  ".join(parts)
+				parts.append("turkey %s" % _esc(names.get(_turkey, "?")))
+	return "   ".join(parts)
+
+
+## `text` in team `team`'s colour, lightened to read on the HUD, or muted
+## for no team.
+static func _team_text(team: int, text: String) -> String:
+	var colour := UiTheme.MUTED if team < 0 else Models.colour(P.TEAMS[team].colour).lightened(0.3)
+	return "[color=#%s]%s[/color]" % [colour.to_html(false), text]
+
+
+static func _esc(text: String) -> String:
+	return text.replace("[", "[lb]")
 
 
 static func _point_name(i: int) -> String:
@@ -636,7 +651,24 @@ func _build() -> void:
 	_match_label.uppercase = true
 	_match_label.add_theme_font_size_override("font_size", 22)
 	_match_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_match_box = _chip(_match_label)
+	_objective_label = RichTextLabel.new()
+	_objective_label.bbcode_enabled = true
+	_objective_label.fit_content = true
+	_objective_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_objective_label.scroll_active = false
+	_objective_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_objective_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_objective_label.add_theme_font_override("normal_font", UiTheme.mono())
+	_objective_label.add_theme_font_size_override("normal_font_size", 16)
+	_objective_label.add_theme_color_override("default_color", UiTheme.MUTED)
+	_objective_label.add_theme_color_override("font_outline_color", Color(UiTheme.BG, 0.9))
+	_objective_label.add_theme_constant_override("outline_size", 4)
+	_objective_label.hide()
+	var match_lines := VBoxContainer.new()
+	match_lines.add_theme_constant_override("separation", 0)
+	match_lines.add_child(_match_label)
+	match_lines.add_child(_objective_label)
+	_match_box = _chip(match_lines)
 	_corner(_match_box, Control.PRESET_CENTER_TOP)
 	_overlay.add_child(_match_box)
 
