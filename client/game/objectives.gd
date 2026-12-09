@@ -22,6 +22,9 @@ const POINT_NAMES := "ABCDEFGH"
 const ARROW_SIZE := 22
 const CAPTION_SIZE := 14
 const LETTER_SIZE := 36
+## Metres per font pixel at a unit's distance, unzoomed. Zooming in shrinks
+## it to match, so markers keep their size on screen through a scope.
+const PIXEL_SIZE := 0.002
 
 ## Where a player is drawn now, by ID: a Vector3, or null while they
 ## aren't. main.gd sets it.
@@ -35,6 +38,9 @@ var _flag_nodes: Array = []
 ## Per map point: [pad, letter, progress caption].
 var _point_nodes: Array = []
 var _turkey_marker: Node3D
+## Every marker label, to scale with the camera's zoom.
+var _labels: Array[Label3D] = []
+var _pixel_size := PIXEL_SIZE
 
 
 func _ready() -> void:
@@ -84,6 +90,8 @@ func clear() -> void:
 		child.queue_free()
 	_flag_nodes.clear()
 	_point_nodes.clear()
+	_labels.clear()
+	_pixel_size = PIXEL_SIZE
 	_flags.clear()
 	_points.clear()
 	_turkey_marker = null
@@ -99,6 +107,14 @@ func _on_objectives(turkey: int, flags: Array, points: Array) -> void:
 
 
 func _process(_delta: float) -> void:
+	var camera := get_viewport().get_camera_3d()
+	var pixel_size := PIXEL_SIZE
+	if camera != null and camera.has_method("look_scale"):
+		pixel_size *= camera.look_scale()
+	if pixel_size != _pixel_size:
+		_pixel_size = pixel_size
+		for label in _labels:
+			label.pixel_size = pixel_size
 	for i in _flag_nodes.size():
 		var flag: Node3D = _flag_nodes[i][1]
 		var state: Dictionary = _flags[i]
@@ -160,8 +176,9 @@ func _label(text: String, colour: Color, size: int) -> Label3D:
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.no_depth_test = true
 	label.fixed_size = true
-	label.pixel_size = 0.002
+	label.pixel_size = _pixel_size
 	label.font_size = size
 	label.outline_size = 6
 	label.outline_modulate = Color(UiTheme.BG, 0.8)
+	_labels.append(label)
 	return label
