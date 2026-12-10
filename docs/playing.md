@@ -32,7 +32,8 @@ Zooming slows you down, stops a sprint and tightens your aim. Shots from the
 hip stray a little. Crouching in the air pulls your feet up, which gets you
 onto ledges a plain jump can't. You can't stand up under something low.
 
-The Escape menu rebinds every action and holds the rest of the settings.
+The Escape menu rebinds every action and holds the rest of the settings,
+sound volume among them.
 
 ## Weapons
 

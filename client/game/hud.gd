@@ -11,6 +11,10 @@ const P := preload("res://net/protocol.gd")
 const UiTheme := preload("res://game/ui_theme.gd")
 const Models := preload("res://game/models.gd")
 const KILL_FEED_SECONDS := 4.0
+
+## The countdown before a round has come to `seconds`.
+signal counted(seconds: int)
+
 ## The screen flashes these colours when we're hit and when we heal.
 const HURT_FLASH := Color(0.8, 0.0, 0.0, 0.35)
 const HEAL_FLASH := Color(0.1, 0.8, 0.25, 0.25)
@@ -267,6 +271,7 @@ func _animate_countdown(ticks_left: int) -> void:
 	var shown := ceili(ticks_left / float(P.TICK_RATE))
 	if shown != _countdown_shown:
 		_countdown_shown = shown
+		counted.emit(shown)
 		# Roughly opposite ways, so the colours don't blend into one blur.
 		var angle := randf() * TAU
 		_countdown_dirs[0] = Vector2.from_angle(angle)

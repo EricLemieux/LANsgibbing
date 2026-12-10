@@ -1,7 +1,7 @@
 extends CanvasLayer
 ## The Escape menu, over everything else: Game (back to the game, leave the
-## server, quit), Graphics, and Controls for the mouse and keyboard and for
-## a gamepad. The menu action (Escape or Start) opens and closes it, on the
+## server, quit), Graphics, Sound, and Controls for the mouse and keyboard
+## and for a gamepad. The menu action (Escape or Start) opens and closes it, on the
 ## connect screen too, where the Settings button also opens it. It doesn't
 ## pause the game, but main.gd sends no movement or buttons while the mouse
 ## is free.
@@ -22,7 +22,7 @@ const RESOLUTIONS: Array[Vector2i] = [
 ]
 const MAX_FPS := [0, 30, 60, 120, 144, 165, 240, 360]
 ## The pages LB and RB step through: [tab, Controls tab or -1].
-const PAGES := [[0, -1], [1, -1], [2, 0], [2, 1]]
+const PAGES := [[0, -1], [1, -1], [2, -1], [3, 0], [3, 1]]
 
 ## The panel's size, or as near as the window has room for.
 const PANEL_SIZE := Vector2(760, 600)
@@ -32,7 +32,7 @@ var settings
 
 var _root: Control
 var _panel: PanelContainer
-## Game, Graphics, Controls.
+## Game, Graphics, Sound, Controls.
 var _tabs: TabContainer
 ## Mouse & keyboard, Gamepad.
 var _control_tabs: TabContainer
@@ -193,7 +193,7 @@ func _focus_page() -> void:
 		_resume.grab_focus()
 		return
 	var page: Control = _tabs.get_current_tab_control()
-	if _tabs.current_tab == 2:
+	if _tabs.current_tab == 3:
 		page = _control_tabs.get_current_tab_control()
 	var first := page.find_next_valid_focus()
 	if first != null:
@@ -242,9 +242,11 @@ func _build() -> void:
 	_tabs.set_tab_title(0, "Game")
 	_tabs.add_child(_scroll(_graphics_tab()))
 	_tabs.set_tab_title(1, "Graphics")
+	_tabs.add_child(_scroll(_sound_tab()))
+	_tabs.set_tab_title(2, "Sound")
 	_control_tabs = TabContainer.new()
 	_tabs.add_child(_control_tabs)
-	_tabs.set_tab_title(2, "Controls")
+	_tabs.set_tab_title(3, "Controls")
 	_control_tabs.add_child(_scroll(_keys_tab()))
 	_control_tabs.set_tab_title(0, "Mouse & keyboard")
 	_control_tabs.add_child(_scroll(_pad_tab()))
@@ -312,6 +314,13 @@ func _graphics_tab() -> Control:
 	_row(grid, "Gore", _slider("display/gore", 0.0, 2.0, 0.1,
 		func(v: float) -> String: return "Off" if v <= 0.0 else "%d%%" % roundi(v * 100)),
 		"How much blood and how many gibs fly from hits and kills.")
+	return grid
+
+
+func _sound_tab() -> Control:
+	var grid := _grid()
+	_row(grid, "Volume", _slider("audio/volume", 0.0, 1.0, 0.05,
+		func(v: float) -> String: return "Off" if v <= 0.0 else "%d%%" % roundi(v * 100)))
 	return grid
 
 

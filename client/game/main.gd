@@ -8,7 +8,7 @@ extends Node3D
 ## players and vehicles, where we aim), turns input into Input messages, and
 ## handles the server messages that touch more than one part. The parts:
 ##   menu.gd        the connect screen
-##   escape_menu.gd the Escape menu: leave or quit, graphics and controls
+##   escape_menu.gd the Escape menu: leave or quit, graphics, sound and controls
 ##   settings.gd    what the player set, saved between runs
 ##   hud.gd         health, weapons, prompts, kill feed, scoreboard
 ##   camera_rig.gd  the camera, zoom, recoil, shake and the gun in hand
@@ -18,6 +18,7 @@ extends Node3D
 ##   grenades.gd    grenades on their way
 ##   objectives.gd  the mode's flags, points and turkey marker
 ##   effects.gd     tracers, explosions, blood, gibs and sparks
+##   sounds.gd      sound effects
 ##   models.gd      builders for players, guns, vehicles, health packs and barrels
 ##   net_stats.gd   frame and network timing for the debug text
 ##   controls.gd    input bindings
@@ -40,6 +41,7 @@ const Controls := preload("res://game/controls.gd")
 ## How far behind the eye your own body is (see _draw_me).
 const OWN_BODY_BACK := 0.4
 const Effects := preload("res://game/effects.gd")
+const Sounds := preload("res://game/sounds.gd")
 const Models := preload("res://game/models.gd")
 const Rockets := preload("res://game/rockets.gd")
 const Grenades := preload("res://game/grenades.gd")
@@ -100,6 +102,9 @@ var _last_ack := 0
 ## The server tick the gun of a vehicle we drove last fired on, or -1, to
 ## show it reloading.
 var _gun_fired_tick := -1
+## What we carried at the last snapshot, to notice pickups (see
+## _check_pickup).
+var _carried := {}
 var _has_snapshot := false
 ## Our entity from the newest snapshot and that snapshot's ack, until
 ## `_process` reconciles against them. A slow frame can take in two or
@@ -117,6 +122,7 @@ var _camera: CameraRig
 var _sun: DirectionalLight3D
 var _env: Environment
 var _effects: Effects
+var _sounds: Sounds
 var _rockets: Rockets
 var _grenades: Grenades
 var _objectives: Objectives
@@ -193,6 +199,7 @@ func _apply_settings(key := "") -> void:
     _settings.apply_display(get_window(), key)
     _camera.base_fov = _settings.get_value("display/fov")
     _effects.gore = _settings.get_value("display/gore")
+    _sounds.volume = _settings.get_value("audio/volume")
     _sun.shadow_enabled = _settings.get_value("display/shadows") > 0
     if not _settings.get_value("display/show_stats"):
         _hud.set_stats("")
@@ -249,8 +256,18 @@ func _physics_process(_delta: float) -> void:
     var fired := _prediction.apply(seq, move, _yaw, buttons)
     if fired != P.WEAPON_NONE:
         _camera.kick(fired)
+        _sounds.play(P.WEAPONS[fired].name)
         if not P.WEAPONS[fired].rocket:
             _local_tracer(fired, seq)
+    var was := _prediction.prev_state
+    var now := _prediction.state
+    # A reload counts down to 0; swapping or dying cuts it off from higher.
+    if was.reload == 0 and now.reload > 0:
+        _sounds.play("reload")
+    elif was.reload == 1 and now.reload == 0:
+        _sounds.play("reload_done")
+    if now.grenades < was.grenades:
+        _sounds.play("throw")
 
 
 func _process(delta: float) -> void:
@@ -530,13 +547,18 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
         elif e.health > _health and _health > 0:
             # A health pack. Respawning comes up from 0 and doesn't count.
             _hud.flash(Hud.HEAL_FLASH)
+            _sounds.play("heal")
+        _check_pickup(e)
         _health = e.health
         _hud.set_health(_health, e.alive)
 
 
-func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, _headshot: bool, weapon: int, vehicle: int) -> void:
+func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int, vehicle: int) -> void:
     if shooter == Net.player_id and _prediction.state.vehicle >= 0:
         _gun_fired_tick = _last_tick
+    _shot_sound(shooter, origin, weapon, "shot %d" % shooter)
+    if shooter == Net.player_id and hit >= 0 and hit != shooter:
+        _sounds.play("headshot" if headshot else "hit", "hit")
     if hit >= 0:
         # Our own model isn't drawn, so neither is our blood.
         if hit != Net.player_id:
@@ -553,9 +575,39 @@ func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, _head
     _effects.tracer(origin, end, look.tracer, look.tracer_speed, look.tracer_length)
 
 
-func _on_rocket_fired(_rocket: int, shooter: int, tick: int, _origin: Vector3, _dir: Vector3, _speed: float) -> void:
+func _on_rocket_fired(_rocket: int, shooter: int, tick: int, origin: Vector3, _dir: Vector3, _speed: float) -> void:
     if shooter == Net.player_id and _prediction.state.vehicle >= 0:
         _gun_fired_tick = tick
+    _shot_sound(shooter, origin, P.WEAPON_ROCKET, "rocket %d" % shooter)
+
+
+## A shot's sound from where it was fired. Ours on foot played as we fired;
+## a vehicle's gun we drive isn't predicted, so it plays now, without a
+## position, since we're in it.
+func _shot_sound(shooter: int, origin: Vector3, weapon: int, key: String) -> void:
+    var sound: String = P.WEAPONS[weapon].name
+    if shooter != Net.player_id:
+        _sounds.play_at(sound, origin, key)
+    elif _prediction.state.vehicle >= 0:
+        _sounds.play(sound, key)
+
+
+## A click when the server gives us a weapon, rounds or a grenade we didn't
+## have at the last snapshot. Respawning starts over and doesn't count.
+func _check_pickup(e: Dictionary) -> void:
+    var spare := 0
+    for n in e.spare:
+        spare += n
+    var carried := {"alive": e.alive, "weapons": e.weapons.duplicate(), "spare": spare, "grenades": e.grenades}
+    var was := _carried
+    _carried = carried
+    if was.is_empty() or not was.alive or not e.alive:
+        return
+    var new_weapon := false
+    for w in e.weapons:
+        new_weapon = new_weapon or (w != P.WEAPON_NONE and not was.weapons.has(w))
+    if new_weapon or spare > was.spare or e.grenades > was.grenades:
+        _sounds.play("pickup")
 
 
 ## Gibs where the victim is drawn, which is inside their vehicle if in
@@ -585,6 +637,7 @@ func _on_disconnected() -> void:
     _occupants_by_vehicle.clear()
     _riding = -1
     _gun_fired_tick = -1
+    _carried = {}
     _pad_sprint = false
     _crouch_on = false
     _zoom_on = false
@@ -871,6 +924,7 @@ func _on_barrel_exploded(i: int, pos: Vector3) -> void:
 func _hurt(damage: int) -> void:
     _hud.flash(Hud.HURT_FLASH)
     _camera.shake(damage)
+    _sounds.play("hurt")
 
 
 func _build_world() -> void:
@@ -880,6 +934,10 @@ func _build_world() -> void:
     _effects = Effects.new()
     _effects.name = "Effects"
     add_child(_effects)
+    _sounds = Sounds.new()
+    _sounds.name = "Sounds"
+    _sounds.team_of = func(id: int) -> int: return _teams.get(id, -1)
+    add_child(_sounds)
     _rockets = Rockets.new()
     _rockets.name = "Rockets"
     _rockets.effects = _effects
@@ -916,6 +974,7 @@ func _build_ui() -> void:
     _hud.names = _names
     _hud.colour_of = _colour_of
     add_child(_hud)
+    _hud.counted.connect(_sounds.counted)
 
     # The connect screen, over the HUD.
     _menu = Menu.new()
