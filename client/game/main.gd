@@ -19,6 +19,7 @@ extends Node3D
 ##   objectives.gd  the mode's flags, points and turkey marker
 ##   effects.gd     tracers, explosions, blood, gibs and sparks
 ##   sounds.gd      sound effects
+##   footsteps.gd   when feet hit the ground, for their sounds
 ##   models.gd      builders for players, guns, vehicles, health packs and barrels
 ##   net_stats.gd   frame and network timing for the debug text
 ##   controls.gd    input bindings
@@ -42,6 +43,7 @@ const Controls := preload("res://game/controls.gd")
 const OWN_BODY_BACK := 0.4
 const Effects := preload("res://game/effects.gd")
 const Sounds := preload("res://game/sounds.gd")
+const Footsteps := preload("res://game/footsteps.gd")
 const Models := preload("res://game/models.gd")
 const Rockets := preload("res://game/rockets.gd")
 const Grenades := preload("res://game/grenades.gd")
@@ -72,6 +74,7 @@ var _pitch := 0.0
 var _prediction := Prediction.new()
 var _spectator := Spectator.new()
 var _interp := Interpolation.new()
+var _footsteps := Footsteps.new()
 var _net_stats := NetStats.new()
 var _health := P.MAX_HEALTH
 var _names := {}  # player_id -> String
@@ -382,8 +385,10 @@ func _draw_me(delta: float, on: bool) -> void:
     var mine := _prediction.state
     var throw := Models.throwing(me, mine.grenades if on else -1, delta)
     if not on:
+        _footsteps.forget(Net.player_id)
         return
     var pos := _prediction.render_pos()
+    _feet(Net.player_id, pos, mine.vel_y == 0.0, mine.sprinting, mine.crouched, delta)
     Models.swing_legs(me, pos - me.position, delta)
     Models.show_gun(me.get_node("Upper/Gun"), P.WEAPON_NONE if mine.sprinting else mine.weapon())
     Models.pose(me, false, mine.crouched, false, delta, Models.reload_progress(mine.weapon(), mine.reload), throw)
@@ -414,7 +419,9 @@ func _draw_others(delta: float) -> void:
         c.visible = not s.is_empty() and s.vehicle < 0 and s.alive
         var throw := Models.throwing(c, s.grenades if c.visible else -1, delta)
         if not c.visible:
+            _footsteps.forget(id)
             continue
+        _feet(id, s.pos, Net.map != null and Footsteps.on_ground(Net.map, s.pos), s.sprinting, s.crouched, delta)
         Models.swing_legs(c, s.pos - c.position, delta)
         Models.show_gun(c.get_node("Upper/Gun"), P.WEAPON_NONE if s.sprinting else s.weapon)
         Models.pose(c, s.sprinting, s.crouched, s.zoomed, delta, Models.reload_progress(s.weapon, s.reload), throw)
@@ -423,6 +430,20 @@ func _draw_others(delta: float) -> void:
     _update_vehicles(delta)
     _rockets.update(_interp.render_tick)
     _grenades.update(_interp.render_tick)
+
+
+## Footsteps and landings for player `id` drawn at `pos`: ours without a
+## position and a touch quieter, everyone else's from their feet. Sprinting
+## is louder, and crouched steps hardly carry.
+func _feet(id: int, pos: Vector3, grounded: bool, sprinting: bool, crouched: bool, delta: float) -> void:
+    var what := _footsteps.update(id, pos, grounded, sprinting, crouched, delta)
+    if what.is_empty():
+        return
+    var db := 3.0 if sprinting else -8.0 if crouched else 0.0
+    if id == Net.player_id:
+        _sounds.play(what, "", db - 2.0)
+    else:
+        _sounds.play_at(what, pos, "feet %d" % id, db)
 
 
 func _update_stats(delta: float) -> void:
@@ -508,6 +529,7 @@ func _on_player_left(id: int) -> void:
     _names.erase(id)
     if _spectator.following == id:
         _spectator.fly_free(_camera)
+    _footsteps.forget(id)
     if _models.has(id):
         _models[id].queue_free()
         _models.erase(id)
@@ -553,19 +575,21 @@ func _on_snapshot(tick: int, last_input_seq: int, entities: Array, vehicles: Arr
         _hud.set_health(_health, e.alive)
 
 
-func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, headshot: bool, weapon: int, vehicle: int) -> void:
+func _on_shot_fired(shooter: int, origin: Vector3, end: Vector3, hit: int, _headshot: bool, weapon: int, vehicle: int) -> void:
     if shooter == Net.player_id and _prediction.state.vehicle >= 0:
         _gun_fired_tick = _last_tick
     _shot_sound(shooter, origin, weapon, "shot %d" % shooter)
-    if shooter == Net.player_id and hit >= 0 and hit != shooter:
-        _sounds.play("headshot" if headshot else "hit", "hit")
+    if shooter != Net.player_id:
+        _sounds.passed(origin, end, "flyby %d" % shooter)
     if hit >= 0:
         # Our own model isn't drawn, so neither is our blood.
         if hit != Net.player_id:
             _effects.bleed(end, (end - origin).normalized())
+            _sounds.play_at("impact_body", end, "body %d" % shooter)
     elif vehicle >= 0 or origin.distance_to(end) < P.WEAPONS[weapon].range - 0.01:
         # Short of full range with nobody hit means it stopped on a wall.
         _effects.spark(end, (end - origin).normalized())
+        _sounds.impact(end, "impact %d" % shooter)
         if vehicle < 0:
             _bullet_hole(origin, end)
     # Our own tracer was drawn when we fired, unless a vehicle's gun fired it.
@@ -629,6 +653,7 @@ func _on_disconnected() -> void:
     _colours.clear()
     _teams.clear()
     _interp.clear()
+    _footsteps.clear()
     _prediction = Prediction.new()
     _has_snapshot = false
     _own_entity = {}
@@ -651,6 +676,7 @@ func _on_map_loaded(map, mode: String) -> void:
         _pitch = _spectator.reset(map)
         _yaw = 0.0
     _vehicle_models.clear()
+    _footsteps.clear()
     _level.build(map, mode)
     _objectives.build(map, mode)
     _set_sky(map.sky)
@@ -870,6 +896,7 @@ func _vehicle_model(id: int, kind: int) -> Node3D:
         return _vehicle_models[id]
     var root := Models.vehicle(kind)
     root.set_meta("colour", -1)
+    root.set_meta("kind", kind)
     root.visible = false
     _level.add_child(root)
     _vehicle_models[id] = root
@@ -887,6 +914,8 @@ func _update_vehicles(delta: float) -> void:
         var model: Node3D = _vehicle_models[id]
         var v := _interp.sample_vehicle(id) if present.has(id) else {}
         model.visible = not v.is_empty()
+        _sounds.engine(model, model.get_meta("kind"), not v.is_empty() and not _occupants(id).is_empty(),
+                v.vel.length() if not v.is_empty() else 0.0, delta)
         if v.is_empty():
             continue
         model.transform = Transform3D(Basis(v.rot), v.pos)

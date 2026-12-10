@@ -14,7 +14,7 @@ the architecture notes in depth.
 - For `just demo` and `just record-map`: `xvfb-run`, `ffmpeg` and a GPU with
   Vulkan. Without one Godot renders in software at about 24 fps.
 - For `just export-models`: Blender.
-- For `just sounds`: Python 3 with numpy.
+- For `just sounds`: Python 3 with numpy and scipy, and ffmpeg with libvorbis.
 
 ## Commands
 
@@ -30,7 +30,7 @@ just test                   # cargo test, then just e2e
 just e2e                    # Godot bots and a headless client smoke test against throwaway servers
 just export-map NAME        # client/maps_src/NAME.tscn -> maps/NAME.map
 just export-models [NAME]   # client/models_src/NAME.blend -> client/models/NAME.glb
-just sounds [NAME]          # synthesise client/sounds/NAME.wav from client/tools/make_sounds.py
+just sounds [NAME]          # synthesise client/sounds/NAME.ogg from client/tools/make_sounds.py
 just demo [OUT]             # off-screen trailer of bots playing (default dist/demo.mp4)
 just record-map MAP         # off-screen recording of a round of bots on one map
 ```
@@ -66,20 +66,36 @@ cargo clippy --all-targets              # kept warning-free
 
 ## Sounds
 
-Every sound effect is synthesised by `client/tools/make_sounds.py`: one Python
-function per sound, built from noise, filters, sine sweeps and envelopes, with
-numpy. `just sounds` writes them all to `client/sounds/NAME.wav` (16-bit mono,
-44.1 kHz), or `just sounds pistol explosion` just those. Each sound seeds its
-own random generator from its name, so a rebuild writes the same bytes and git
-only shows the ones whose recipe changed. Commit the script and the WAVs.
+Every sound effect is synthesised by `client/tools/make_sounds.py` from a few
+base effects: a burst of noise (an attack, a decay and a frequency band), a
+thud (a low burst), a click, a plain tone and a train of pulses. Each sound is
+two or three of them in sequence. A gunshot is a burst of full-band noise gone
+in a few milliseconds, a darker burst a little longer and a thud, then the
+action's click. Nothing rings: a pitched layer in an effect comes across as a
+ding, so only the signals (countdown, flags, round, score) are tones.
 
-The client reads the files at run time with `AudioStreamWAV.load_from_file`,
-like the gun models, so a fresh clone needs no import step. Each one's
-`.wav.import` says `importer="keep"`, and the script writes it for a new
-sound. `client/game/sounds.gd` plays them. Its `SOUNDS` table gives each
-sound's volume, how far it carries and how much its pitch varies, and needs
-a line for every file. A new weapon needs a sound named after it, since a
-shot plays the sound with its weapon's name.
+`just sounds` writes them all to `client/sounds/` as Ogg Vorbis through
+ffmpeg, or `just sounds pistol explosion` just those. Each sound seeds its own
+random generator from its name and ffmpeg runs bit-exact, so a rebuild writes
+the same bytes and git only shows the ones whose recipe changed. Commit the
+script and the files.
+
+Some sounds have several takes (`rifle_1.ogg` to `rifle_4.ogg`), and the
+client picks one at random each time so automatic fire doesn't repeat itself.
+Gunshots and explosions also have a far version (`rifle_far_1.ogg`), the boom
+dulled, without the crack or the action, which the client plays instead when
+the sound is more than 45 m away. Engines, tank tracks and wind are 2 s loops,
+cross-faded end into start so they repeat without a seam.
+
+The client reads the files at run time with
+`AudioStreamOggVorbis.load_from_file`, like the gun models, so a fresh clone
+needs no import step. Each one's `.ogg.import` says `importer="keep"`, and
+the script writes it for a new file. `client/game/sounds.gd` plays them. Its
+`SOUNDS` table gives each sound's volume, how far it carries and how much
+its pitch varies, and needs a line for every sound. `ENGINES` lists each
+vehicle's running sounds and how their pitch and volume follow its speed. A
+new weapon needs a sound named after it, since a shot plays the sound with
+its weapon's name.
 
 ## Tests
 

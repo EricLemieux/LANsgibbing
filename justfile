@@ -181,7 +181,7 @@ export-map name:
     godot --headless --path client --script res://tools/export_map.gd -- res://maps_src/{{name}}.tscn {{justfile_directory()}}/maps/{{name}}.map
 
 # Every sound when no names are given, e.g. `just sounds pistol explosion`
-# Synthesise sound effects into client/sounds/NAME.wav (needs numpy)
+# Synthesise sound effects into client/sounds/NAME.ogg (needs numpy, scipy and ffmpeg)
 sounds *names:
     python3 client/tools/make_sounds.py {{names}}
 

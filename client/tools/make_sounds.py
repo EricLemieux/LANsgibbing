@@ -1,334 +1,394 @@
-# Synthesises the game's sound effects into client/sounds/NAME.wav (16-bit mono, RATE Hz).
-# Run with `just sounds [NAME...]`; with no names it writes them all. Each sound has its own
-# seeded random generator, so a rebuild writes the same bytes and only a changed recipe shows
-# up in git. Needs numpy.
-import sys, wave, zlib
+# Synthesises the game's sound effects into client/sounds/NAME.ogg. Run with `just sounds [NAME...]`;
+# with no names it writes them all. Needs numpy, scipy and ffmpeg (with libvorbis).
+#
+# Every sound is built from a few base effects: a burst of noise (an attack, a decay, and a band
+# to keep), a thud (a low burst), a click, a plain tone for signals, and a train of pulses for
+# engines. A sound is two or three of those, one after another. Nothing rings: a pitched layer
+# in an effect comes across as a ding, so only the signals (countdown, flags, round, score) are
+# tones.
+#
+# A sound with takes is written as NAME_1.ogg, NAME_2.ogg, ... and the client picks one at random
+# each time, so a burst of fire doesn't repeat itself. Gunshots and explosions also have a NAME_far
+# version, which the client plays instead past a distance: duller and longer. Loops (engines,
+# wind) are cross-faded end into start so they repeat without a seam.
+#
+# Each sound seeds its own random generator from its name, and ffmpeg runs bit-exact, so a rebuild
+# writes the same bytes and git only shows the sounds whose recipe changed.
+import subprocess, sys, zlib
 from pathlib import Path
 import numpy as np
+from scipy import signal
 
 RATE = 44100
 OUT = Path(__file__).resolve().parent.parent / "sounds"
+# Vorbis quality, -1 to 10.
+QUALITY = 6
 
 
-def t(seconds):
-    return np.arange(int(seconds * RATE)) / RATE
+def n(sec):
+    return int(round(sec * RATE))
 
 
-def noise(rng, seconds):
-    return rng.uniform(-1, 1, int(seconds * RATE))
+def t(sec):
+    return np.arange(n(sec)) / RATE
 
 
-def decay(seconds, tau, attack=0.002):
-    # Exponential fall with time constant `tau`, after a short linear rise so it doesn't click.
-    x = t(seconds)
-    return np.minimum(x / attack, 1) * np.exp(-x / tau)
+def band(x, lo=None, hi=None):
+    # Keeps what's between `lo` and `hi` Hz; either can be left open.
+    if lo and hi:
+        sos = signal.butter(2, [lo, min(hi, RATE * 0.45)], "bandpass", fs=RATE, output="sos")
+    elif lo:
+        sos = signal.butter(2, lo, "highpass", fs=RATE, output="sos")
+    elif hi:
+        sos = signal.butter(2, min(hi, RATE * 0.45), "lowpass", fs=RATE, output="sos")
+    else:
+        return x
+    return signal.sosfilt(sos, x)
 
 
-def lowpass(x, cutoff):
-    # One-pole lowpass; `cutoff` in Hz, a number or an array as long as x (a sweeping filter).
-    c = np.broadcast_to(np.asarray(cutoff, float), x.shape)
-    a = 1 - np.exp(-2 * np.pi * c / RATE)
-    y = np.empty_like(x)
-    acc = 0.0
-    for i in range(len(x)):
-        acc += a[i] * (x[i] - acc)
-        y[i] = acc
-    return y
+def norm(x):
+    m = np.max(np.abs(x))
+    return x / m if m > 0 else x
 
 
-def highpass(x, cutoff):
-    return x - lowpass(x, cutoff)
-
-
-def bandpass(x, low, high):
-    return lowpass(highpass(x, low), high)
-
-
-def sweep(f0, f1, seconds, curve=1.0):
-    # A sine whose pitch glides from f0 to f1 Hz; curve > 1 drops fast then settles.
-    x = t(seconds) / seconds
-    f = f1 + (f0 - f1) * (1 - x) ** curve
-    return np.sin(2 * np.pi * np.cumsum(f) / RATE)
-
-
-def tone(freq, seconds, shape="sine"):
-    x = t(seconds)
-    phase = freq * x % 1
-    if shape == "square":
-        return np.sign(np.sin(2 * np.pi * freq * x)) * 0.6
-    if shape == "saw":
-        return 2 * phase - 1
-    if shape == "triangle":
-        return 4 * np.abs(phase - 0.5) - 1
-    return np.sin(2 * np.pi * freq * x)
-
-
-def note(freq, seconds, shape="triangle", tau=None, attack=0.005):
-    # A tone with a soft attack and a release that ends at zero.
-    env = decay(seconds, tau if tau else seconds / 3, attack)
-    fade = min(int(0.02 * RATE), len(env))
-    env[-fade:] *= np.linspace(1, 0, fade)
-    return tone(freq, seconds, shape) * env
-
-
-def mix(length, *parts):
-    # Sums (start seconds, samples) pairs into one buffer `length` seconds long.
-    out = np.zeros(int(length * RATE))
-    for start, x in parts:
-        i = int(start * RATE)
-        n = min(len(x), len(out) - i)
-        out[i:i + n] += x[:n]
+def mix(*parts):
+    # Sums (start, samples) or (start, samples, gain) into one buffer, long enough for all of them.
+    out = np.zeros(max(n(p[0]) + len(p[1]) for p in parts))
+    for p in parts:
+        i = n(p[0])
+        out[i:i + len(p[1])] += p[1] * (p[2] if len(p) > 2 else 1.0)
     return out
 
 
-def echo(x, delay, gain, count, cutoff=3000):
-    # Repeats that come back quieter and duller, like a shot off far walls.
-    out = np.concatenate([x, np.zeros(int(delay * count * RATE))])
-    tap = x
-    for k in range(1, count + 1):
-        tap = lowpass(tap, cutoff) * gain
-        i = int(delay * k * RATE)
-        out[i:i + len(tap)] += tap
-    return out
+# The base effects.
+
+def burst(rng, decay, lo=None, hi=None, attack=0.0005):
+    # Noise that rises over `attack` and dies with time constant `decay`, kept between `lo` and `hi`.
+    sec = attack + decay * 7
+    x = t(sec)
+    shape = np.clip(x / attack, 0, 1) * np.exp(-np.maximum(x - attack, 0) / decay)
+    return norm(band(rng.standard_normal(len(x)), lo, hi) * shape)
 
 
-def finish(x, peak=0.9):
-    # Removes DC, fades the last 10 ms and scales to `peak`.
-    x = x - np.mean(x)
-    fade = min(int(0.01 * RATE), len(x))
-    x[-fade:] *= np.linspace(1, 0, fade)
-    return x / np.max(np.abs(x)) * peak
+def thud(rng, decay, hi=200):
+    return burst(rng, decay, hi=hi, attack=0.001)
 
 
-# Guns. Each is a crack (bright noise), a body (band-limited noise) and a thump (a falling sine).
-
-def gunshot(rng, length, crack, body_band, body_tau, thump_hz, thump_tau, tail_tau, tail_cut):
-    n = noise(rng, length)
-    return (highpass(n, 3000) * decay(length, crack) * 0.8
-            + bandpass(n, *body_band) * decay(length, body_tau) * 1.6
-            + sweep(thump_hz, thump_hz / 3, length, 3) * decay(length, thump_tau) * 0.9
-            + lowpass(noise(rng, length), tail_cut) * decay(length, tail_tau, 0.01) * 0.5)
+def click(rng):
+    return burst(rng, 0.001, lo=2000, attack=0.0001)
 
 
-def pistol(rng):
-    return finish(echo(gunshot(rng, 0.35, 0.008, (500, 4000), 0.03, 220, 0.04, 0.09, 1500), 0.11, 0.25, 2))
+def tone(freq, sec):
+    # A plain sine with soft ends. Only for signals.
+    x = t(sec)
+    return np.sin(2 * np.pi * freq * x) * np.clip(x / 0.005, 0, 1) * np.clip((sec - x) / 0.03, 0, 1)
 
 
-def rifle(rng):
-    # Fires every 7 ticks (0.11 s), so the body is short to keep a burst from smearing.
-    return finish(gunshot(rng, 0.28, 0.006, (700, 5000), 0.025, 180, 0.03, 0.06, 2200))
+def loud(x, drive=2.0):
+    # Rounds the peaks off so the rest comes up: louder for the same peak.
+    return np.tanh(norm(x) * drive)
 
 
-def sniper(rng):
-    shot = gunshot(rng, 0.9, 0.012, (300, 3500), 0.07, 120, 0.12, 0.3, 900)
-    return finish(echo(shot, 0.23, 0.35, 3, 1200))
+# Guns: the blast (all of the noise, gone at once), the body (the noise under `body` Hz, a little
+# longer) and the thud, then the action's click. Far off, only a dull, longer version reaches.
+
+GUNS = {
+    #           blast   body Hz  body s  thud s
+    "pistol": (0.004, 2500, 0.015, 0.03),
+    "rifle": (0.005, 2000, 0.02, 0.04),
+    "sniper": (0.008, 1500, 0.04, 0.08),
+    "shotgun": (0.008, 1200, 0.045, 0.09),
+}
 
 
-def shotgun(rng):
-    shot = gunshot(rng, 0.6, 0.01, (150, 2500), 0.08, 90, 0.1, 0.2, 800)
-    # The pump: back then forward, before the next shell (40 ticks, 0.62 s).
-    return finish(mix(0.9, (0, shot), (0.38, clack(rng, 2200, 0.02) * 0.25), (0.5, clack(rng, 1600, 0.025) * 0.3)))
+def gunshot(rng, name):
+    blast, body_hz, body, low = GUNS[name]
+    shot = loud(mix((0, burst(rng, blast)), (0, burst(rng, body, hi=body_hz), 0.8), (0, thud(rng, low), 0.9)), 3)
+    parts = [(0, shot), (0.01, click(rng), 0.1)]
+    if name == "sniper":
+        parts += bolt(rng, 0.55)
+    elif name == "shotgun":
+        parts += pump(rng, 0.33)
+    return mix(*parts)
 
 
-def clack(rng, centre, tau):
-    # A short knock of metal on metal.
-    n = noise(rng, tau * 6)
-    return (bandpass(n, centre * 0.6, centre * 1.6) * decay(tau * 6, tau, 0.0005)
-            + note(centre * 0.37, tau * 6, "sine", tau) * 0.5)
+def gunshot_far(rng, name):
+    _, _, body, low = GUNS[name]
+    return mix((0, burst(rng, body * 4, hi=800, attack=0.003)), (0, thud(rng, low * 3, 120), 0.8))
 
 
-def reload(rng):
-    # The magazine out.
-    return finish(mix(0.4, (0, clack(rng, 1800, 0.015)), (0.12, clack(rng, 900, 0.03) * 0.7)), 0.6)
+def knock(rng, hz, gain=1.0):
+    # A hard part seating: a click and a short knock of noise around `hz`.
+    return mix((0, click(rng), 0.5), (0, burst(rng, 0.008, hz * 0.5, hz * 1.5))) * gain
 
 
-def reload_done(rng):
-    # The magazine in, then the bolt.
-    return finish(mix(0.45, (0, clack(rng, 1200, 0.02)), (0.16, clack(rng, 2600, 0.012) * 0.8),
-                      (0.22, clack(rng, 1500, 0.02) * 0.9)), 0.6)
+def slide(rng, sec, gain=1.0):
+    # Something sliding: noise that swells and fades.
+    return burst(rng, sec / 4, 1500, 5000, attack=sec / 2) * gain
 
 
-def throw(rng):
-    # The pin, then a swish.
-    length = 0.4
-    swish = bandpass(noise(rng, length), 400, np.linspace(800, 3000, int(length * RATE)))
-    env = np.sin(np.pi * np.clip(t(length) / length, 0, 1)) ** 2
-    return finish(mix(0.5, (0, clack(rng, 3500, 0.006) * 0.6), (0.08, swish * env)), 0.5)
+def bolt(rng, at):
+    return [(at, knock(rng, 2400), 0.2), (at + 0.1, slide(rng, 0.07), 0.1), (at + 0.17, knock(rng, 1700), 0.3),
+            (at + 0.3, knock(rng, 2000), 0.3)]
+
+
+def pump(rng, at):
+    return [(at, slide(rng, 0.08), 0.15), (at + 0.08, knock(rng, 1500), 0.35), (at + 0.2, knock(rng, 1200), 0.4)]
 
 
 def rocket(rng):
-    # A thump and a hiss that rises as the motor lights, then fades as it leaves.
-    length = 1.2
-    x = t(length)
-    hiss = bandpass(noise(rng, length), 300, 600 + 3000 * np.minimum(x / 0.15, 1))
-    env = np.minimum(x / 0.04, 1) * np.exp(-x / 0.45)
-    thump = sweep(160, 50, length, 2) * decay(length, 0.08)
-    return finish(hiss * env * 1.4 + thump + highpass(noise(rng, length), 2500) * decay(length, 0.01) * 0.5)
+    # A thud and a rush of air that rises and fades as it leaves.
+    return mix((0, thud(rng, 0.08), 1.2), (0, burst(rng, 0.01)), (0, burst(rng, 0.35, 300, 4000, attack=0.05), 0.8))
 
 
-# Explosions: a crack, a boom, and rumble whose filter closes as it dies down.
-
-def blast(rng, length, boom_hz, rumble_tau, cut_from, cut_to):
-    x = t(length)
-    cut = cut_to + (cut_from - cut_to) * np.exp(-x / (rumble_tau * 0.5))
-    rumble = lowpass(lowpass(noise(rng, length), cut), cut) * decay(length, rumble_tau, 0.005) * 3
-    boom = sweep(boom_hz, boom_hz / 4, length, 2) * decay(length, rumble_tau * 0.5, 0.003) * 1.2
-    crack = highpass(noise(rng, length), 1500) * decay(length, 0.02) * 0.7
-    return rumble + boom + crack
+def rocket_far(rng):
+    return mix((0, thud(rng, 0.15, 120)), (0, burst(rng, 0.4, 200, 800, attack=0.05), 0.6))
 
 
-def debris(rng, length, count):
-    # Bits landing: short knocks scattered over the tail.
-    out = np.zeros(int(length * RATE))
-    for _ in range(count):
-        start = rng.uniform(0.15, length * 0.7)
-        knock = clack(rng, rng.uniform(600, 2500), rng.uniform(0.005, 0.015))
-        i = int(start * RATE)
-        n = min(len(knock), len(out) - i)
-        out[i:i + n] += knock[:n] * rng.uniform(0.05, 0.2) * np.exp(-start / length * 2)
-    return out
-
+# Explosions: a crack, a long low rumble and the blast between.
 
 def explosion(rng):
-    return finish(blast(rng, 1.8, 120, 0.35, 4000, 150))
+    return loud(mix((0, burst(rng, 0.01), 0.8), (0, burst(rng, 0.15, hi=2500)), (0, thud(rng, 0.5, 150), 1.2)))
+
+
+def explosion_far(rng):
+    return mix((0, burst(rng, 0.3, hi=500, attack=0.01)), (0, thud(rng, 0.8, 100), 1.2))
 
 
 def explosion_big(rng):
-    length = 3.2
-    return finish(blast(rng, length, 80, 0.7, 3000, 90) + debris(rng, length, 30)
-                  + mix(length, (0.06, blast(rng, 2.0, 60, 0.4, 1500, 80) * 0.5)))
+    return loud(mix((0, burst(rng, 0.015), 0.8), (0, burst(rng, 0.25, hi=2000)), (0, thud(rng, 0.9, 120), 1.3),
+                    (0.3, burst(rng, 0.1, hi=1500), 0.4)))
 
 
-# The player's own hits and hurts, played without position.
+# Bullets going past and landing.
 
-def hit(rng):
-    return finish(note(1700, 0.06, "sine", 0.015, 0.001) + note(3400, 0.06, "sine", 0.01, 0.001) * 0.3, 0.5)
-
-
-def headshot(rng):
-    ring = sum(note(f, 0.35, "sine", 0.08 / k, 0.001) / k for k, f in enumerate([2400, 3610, 5280], 1))
-    return finish(mix(0.35, (0, ring), (0, hit(rng) * 0.6)), 0.55)
+def flyby(rng):
+    return mix((0, click(rng)), (0, burst(rng, 0.06, 1000, 6000, attack=0.02), 0.5))
 
 
-def kill(rng):
-    return finish(mix(0.4, (0, note(1320, 0.12, "triangle", 0.05)), (0.08, note(1980, 0.3, "triangle", 0.1))), 0.55)
+def impact(rng):
+    return mix((0, click(rng), 0.6), (0, burst(rng, 0.02, 800, 6000)), (0, thud(rng, 0.015, 400), 0.6))
 
 
-def hurt(rng):
-    length = 0.3
-    thud = sweep(110, 50, length, 2) * decay(length, 0.06)
-    grit = bandpass(noise(rng, length), 200, 1200) * decay(length, 0.04)
-    return finish(thud + grit * 0.6, 0.7)
+def impact_body(rng):
+    return mix((0, thud(rng, 0.025, 350)), (0, burst(rng, 0.004, 800, 3000), 0.3))
 
 
-def death(rng):
-    length = 1.2
-    fall = sweep(300, 60, length, 1.5) * decay(length, 0.4, 0.01)
-    return finish(fall + mix(length, (0, hurt(rng))) * 0.8, 0.7)
+# Footsteps: heel, then toe, and a scuff.
+
+def footstep(rng):
+    return mix((0, thud(rng, 0.02, 700)), (rng.uniform(0.055, 0.085), thud(rng, 0.015, 700), 0.5),
+               (0.01, burst(rng, 0.03, 1500, 6000, attack=0.01), 0.1))
 
 
-def heal(rng):
-    notes = [784, 988, 1175, 1568]
-    return finish(mix(0.6, *[(i * 0.06, note(f, 0.3, "sine", 0.1)) for i, f in enumerate(notes)]), 0.45)
+def land(rng):
+    return mix((0, thud(rng, 0.04, 500)), (0.012, thud(rng, 0.03, 700), 0.8), (0.01, burst(rng, 0.05, hi=2500, attack=0.02), 0.15))
+
+
+# Handling the gun: clicks, knocks and slides.
+
+def reload(rng):
+    return mix((0, knock(rng, 3500), 0.5), (0.04, slide(rng, 0.12), 0.3), (0.16, knock(rng, 900)))
+
+
+def reload_done(rng):
+    return mix((0, slide(rng, 0.05), 0.25), (0.05, knock(rng, 1300)), (0.14, knock(rng, 1100), 0.5),
+               (0.28, slide(rng, 0.06), 0.2), (0.32, knock(rng, 2200), 0.5), (0.42, knock(rng, 1700)))
+
+
+def throw(rng):
+    return mix((0, click(rng), 0.6), (0.12, click(rng), 0.5), (0.15, burst(rng, 0.06, 300, 3000, attack=0.08), 0.5))
 
 
 def pickup(rng):
-    return finish(mix(0.3, (0, clack(rng, 2000, 0.01)), (0.05, note(1100, 0.2, "triangle", 0.06) * 0.5)), 0.5)
+    return mix((0, burst(rng, 0.05, hi=2000, attack=0.03), 0.3), (0.07, knock(rng, 1600)), (0.14, knock(rng, 2800), 0.4))
 
 
-# Announcements for the whole map: the round and the objectives.
+# What happens to us.
 
-def chord(freqs, seconds, shape="saw", tau=None, cutoff=2500):
-    return lowpass(sum(note(f, seconds, shape, tau, 0.02) for f in freqs), cutoff)
+def hurt(rng):
+    return loud(mix((0, thud(rng, 0.05, 300)), (0, burst(rng, 0.02, 300, 2000), 0.3)))
 
+
+def death(rng):
+    return mix((0, hurt(rng)), (0, thud(rng, 0.4, 120), 0.8))
+
+
+def heal(rng):
+    return burst(rng, 0.2, 300, 3000, attack=0.3)
+
+
+# Signals: plain tones.
 
 def beep(rng):
-    return finish(note(880, 0.15, "square", 0.08, 0.003), 0.4)
+    return tone(1000, 0.12)
+
+
+def notes(*steps):
+    # (Hz, seconds) one after another.
+    parts, at = [], 0.0
+    for freq, sec in steps:
+        parts.append((at, tone(freq, sec)))
+        at += sec
+    return mix(*parts)
 
 
 def go(rng):
-    return finish(lowpass(note(1320, 0.5, "square", 0.25, 0.003) + note(660, 0.5, "square", 0.25, 0.003), 4000), 0.5)
+    return notes((880, 0.12), (1320, 0.35))
 
 
 def round_end(rng):
-    # A horn: a held chord with a little vibrato.
-    length = 1.8
-    x = t(length)
-    wobble = 1 + 0.004 * np.sin(2 * np.pi * 5 * x)
-    horn = sum(np.sin(2 * np.pi * np.cumsum(f * wobble) / RATE) * k for f, k in [(220, 1), (277, 0.7), (330, 0.7), (440, 0.4)])
-    env = np.minimum(x / 0.08, 1) * np.minimum((length - x) / 0.5, 1)
-    return finish(lowpass(np.tanh(horn * 1.5) * env, 2000), 0.6)
-
-
-def fanfare(notes, step, last):
-    # Notes `step` apart, the last held for `last` seconds.
-    parts = [(i * step, chord([f, f * 1.5], step * 1.3, "saw", step, 3000)) for i, f in enumerate(notes[:-1])]
-    parts.append(((len(notes) - 1) * step, chord([notes[-1], notes[-1] * 1.25, notes[-1] * 1.5], last, "saw", last / 2, 3000)))
-    return mix((len(notes) - 1) * step + last, *parts)
+    return notes((880, 0.2), (660, 0.2), (440, 0.6))
 
 
 def score_good(rng):
-    return finish(fanfare([523, 659, 784, 1047], 0.11, 0.9), 0.6)
+    return notes((523, 0.12), (659, 0.12), (784, 0.12), (1047, 0.5))
 
 
 def score_bad(rng):
-    return finish(fanfare([392, 370, 311], 0.18, 0.9), 0.6)
+    return notes((392, 0.2), (330, 0.2), (262, 0.6))
 
 
 def flag_taken(rng):
-    # Two tones back and forth, like an alarm.
-    return finish(mix(1.0, *[(i * 0.16, note(880 if i % 2 == 0 else 660, 0.16, "square", 0.1, 0.003)) for i in range(6)]), 0.45)
+    return notes(*[(880, 0.15), (660, 0.15)] * 3)
 
 
 def flag_dropped(rng):
-    return finish(mix(0.5, (0, note(784, 0.2, "triangle", 0.08)), (0.15, note(523, 0.35, "triangle", 0.12))), 0.5)
+    return notes((880, 0.15), (587, 0.3))
 
 
 def flag_returned(rng):
-    return finish(mix(0.5, (0, note(523, 0.2, "triangle", 0.08)), (0.15, note(784, 0.35, "triangle", 0.12))), 0.5)
+    return notes((587, 0.15), (880, 0.3))
 
 
 def turkey(rng):
-    # A gobble: a buzzy voice whose pitch wobbles fast, through two formants.
-    length = 0.8
-    x = t(length)
-    pitch = 300 + 120 * np.sin(2 * np.pi * 14 * x) * np.exp(-x / 0.5) + 80 * (1 - x / length)
-    voice = np.sign(np.sin(2 * np.pi * np.cumsum(pitch) / RATE))
-    shaped = bandpass(voice, 500, 900) + bandpass(voice, 1800, 2600) * 0.5
-    gates = (np.sin(2 * np.pi * 14 * x) > -0.4).astype(float)
-    env = lowpass(gates, 200) * np.minimum(x / 0.02, 1) * np.minimum((length - x) / 0.15, 1)
-    return finish(shaped * env, 0.5)
+    # A gobble: a buzzy voice whose pitch wobbles fast.
+    sec = 0.8
+    x = t(sec)
+    pitch = 300 + 120 * np.sin(2 * np.pi * 14 * x) * np.exp(-x / 0.5) + 80 * (1 - x / sec)
+    voice = band(np.sign(np.sin(2 * np.pi * np.cumsum(pitch) / RATE)), 500, 2600)
+    gates = band((np.sin(2 * np.pi * 14 * x) > -0.4).astype(float), hi=200)
+    return voice * gates * np.clip(x / 0.02, 0, 1) * np.clip((sec - x) / 0.15, 0, 1)
 
 
-SOUNDS = {f.__name__: f for f in [
-    pistol, rifle, sniper, shotgun, reload, reload_done, throw, rocket, explosion, explosion_big,
-    hit, headshot, kill, hurt, death, heal, pickup, beep, go, round_end, score_good, score_bad,
-    flag_taken, flag_dropped, flag_returned, turkey,
-]}
+# Loops, LOOP seconds long. The client turns their pitch up with speed.
+
+LOOP = 2.0
+LOOP_FADE = 0.3
 
 
-def write(name, samples):
-    data = (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
-    with wave.open(str(OUT / f"{name}.wav"), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(RATE)
-        w.writeframes(data)
+def seamless(x):
+    # Cross-fades the last LOOP_FADE into the start, so the sound runs on from its end into its start.
+    f = n(LOOP_FADE)
+    body = x[:len(x) - f].copy()
+    w = np.linspace(0, 1, f)
+    body[:f] = x[:f] * w + x[len(x) - f:] * (1 - w)
+    return body
+
+
+def pulses(rng, rate, hi, jitter=0.03):
+    # An engine: a click of noise `rate` times a second, a little uneven, kept under `hi` Hz.
+    sec = LOOP + LOOP_FADE
+    out = np.zeros(n(sec))
+    at = 0.0
+    while at < sec:
+        p = burst(rng, 0.004) * rng.uniform(0.8, 1.2)
+        i = n(at)
+        out[i:i + len(p)] += p[:len(out) - i]
+        at += (1 + rng.normal(0, jitter)) / rate
+    return norm(band(out, hi=hi))
+
+
+def rumble(rng, hi):
+    return norm(band(rng.standard_normal(n(LOOP + LOOP_FADE)), hi=hi))
+
+
+def engine_car(rng):
+    return seamless(loud(pulses(rng, 45, 600) + rumble(rng, 150) * 0.3))
+
+
+def engine_tank(rng):
+    return seamless(loud(pulses(rng, 30, 400, 0.05) + rumble(rng, 120) * 0.4))
+
+
+def tracks_tank(rng):
+    # Track links knocking over the sprockets.
+    return seamless(loud(pulses(rng, 10, 1500, 0.1) + rumble(rng, 120) * 0.5, 1.5))
+
+
+def engine_plane(rng):
+    return seamless(loud(pulses(rng, 70, 900, 0.05) + rumble(rng, 300) * 0.3, 1.5))
+
+
+def wind(rng):
+    return seamless(rumble(rng, 900))
+
+
+# Every sound: name -> (recipe, takes). A recipe takes a random generator and returns samples.
+
+SOUNDS = {
+    **{g: (lambda rng, g=g: gunshot(rng, g), {"pistol": 3, "rifle": 4}.get(g, 2)) for g in GUNS},
+    **{f"{g}_far": (lambda rng, g=g: gunshot_far(rng, g), 2) for g in GUNS},
+    "rocket": (rocket, 2), "rocket_far": (rocket_far, 1),
+    "explosion": (explosion, 3), "explosion_far": (explosion_far, 2), "explosion_big": (explosion_big, 2),
+    "flyby": (flyby, 3), "impact": (impact, 4), "impact_body": (impact_body, 3),
+    "footstep": (footstep, 6), "land": (land, 2),
+    "reload": (reload, 1), "reload_done": (reload_done, 1), "throw": (throw, 1), "pickup": (pickup, 1),
+    "hurt": (hurt, 2), "death": (death, 1), "heal": (heal, 1),
+    "beep": (beep, 1), "go": (go, 1), "round_end": (round_end, 1), "score_good": (score_good, 1), "score_bad": (score_bad, 1),
+    "flag_taken": (flag_taken, 1), "flag_dropped": (flag_dropped, 1), "flag_returned": (flag_returned, 1), "turkey": (turkey, 1),
+    "engine_car": (engine_car, 1), "engine_tank": (engine_tank, 1), "tracks_tank": (tracks_tank, 1),
+    "engine_plane": (engine_plane, 1), "wind": (wind, 1),
+}
+LOOPS = {"engine_car", "engine_tank", "tracks_tank", "engine_plane", "wind"}
+
+
+def finish(x, looped):
+    # Removes rumble below hearing, then scales to just under full. A one-shot also loses its
+    # silent end and fades out over its last 20 ms.
+    if looped:
+        # Filtered as a circle, so the end still runs into the start.
+        spectrum = np.fft.rfft(x)
+        spectrum[np.fft.rfftfreq(len(x), 1 / RATE) < 25] = 0
+        x = np.fft.irfft(spectrum, len(x))
+    else:
+        x = band(x, lo=25)
+        quiet = np.nonzero(np.abs(x) > np.max(np.abs(x)) * 10 ** (-50 / 20))[0]
+        x = x[:quiet[-1] + n(0.02)] if len(quiet) else x
+        f = min(n(0.02), len(x))
+        x[-f:] *= np.linspace(1, 0, f)
+    return norm(x) * 0.95
+
+
+def write(path, samples):
+    pcm = (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", "-",
+                    "-c:a", "libvorbis", "-q:a", str(QUALITY), "-fflags", "+bitexact", "-flags:a", "+bitexact",
+                    "-map_metadata", "-1", str(path)], input=pcm, check=True)
     # Godot's importer would turn the file into its own resource; the client reads it raw.
-    imp = OUT / f"{name}.wav.import"
+    imp = path.with_name(path.name + ".import")
     if not imp.exists():
         imp.write_text('[remap]\n\nimporter="keep"\n')
 
 
 def main():
     names = sys.argv[1:] or list(SOUNDS)
-    unknown = [n for n in names if n not in SOUNDS]
+    unknown = [s for s in names if s not in SOUNDS]
     if unknown:
         sys.exit(f"no such sound: {', '.join(unknown)} (have: {', '.join(SOUNDS)})")
     OUT.mkdir(exist_ok=True)
     for name in names:
-        write(name, SOUNDS[name](np.random.default_rng(zlib.crc32(name.encode()))))
-        print(f"client/sounds/{name}.wav")
+        recipe, count = SOUNDS[name]
+        rng = np.random.default_rng(zlib.crc32(name.encode()))
+        # Drops takes this recipe no longer makes, and the other naming.
+        for old in OUT.glob(f"{name}*.ogg"):
+            if old.stem == name or (old.stem[len(name):].lstrip("_").isdigit() and old.stem[len(name)] == "_"):
+                old.unlink()
+                old.with_name(old.name + ".import").unlink(missing_ok=True)
+        for k in range(1, count + 1):
+            path = OUT / (f"{name}.ogg" if count == 1 else f"{name}_{k}.ogg")
+            write(path, finish(recipe(rng), name in LOOPS))
+            print(f"client/sounds/{path.name}")
 
 
 if __name__ == "__main__":
