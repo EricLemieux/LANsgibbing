@@ -17,8 +17,8 @@ the server keeps your rating under it.
 - Explosive barrels and health packs.
 - AI bots that fill the lobby until enough people turn up, from target
   practice up to about as good as a person.
-- Four maps: shipment, dust2, medina and vale. A map editor in Godot to make
-  more.
+- Five maps: shipment, dust2, medina, vale and sanctum. A map editor in Godot
+  to make more.
 - A web admin to kick players, change maps and settings mid-game, and browse
   the leaderboard, rounds and stats.
 - Spectating, with a free camera or any player's view.
