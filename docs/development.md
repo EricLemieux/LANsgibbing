@@ -32,7 +32,7 @@ just export-map NAME        # client/maps_src/NAME.tscn -> maps/NAME.map
 just export-models [NAME]   # client/models_src/NAME.blend -> client/models/NAME.glb
 just sounds [NAME]          # synthesise client/sounds/NAME.ogg from client/tools/make_sounds.py
 just demo [OUT]             # off-screen trailer of bots playing (default dist/demo.mp4)
-just record-map MAP         # off-screen recording of a round of bots on one map
+just record-map MAP         # off-screen recording of a round of bots on one map; --pov films through their eyes
 ```
 
 `just dev 4 --map maps/dust2.map` opens 4 clients; extra arguments go to the

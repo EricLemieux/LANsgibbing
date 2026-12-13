@@ -22,7 +22,7 @@ just export-map NAME        # client/maps_src/NAME.tscn -> maps/NAME.map
 just export-models [NAME...] # client/models_src/NAME.blend -> client/models/NAME.glb (Blender; all when none given)
 just sounds [NAME...]       # client/tools/make_sounds.py -> client/sounds/NAME.ogg (numpy, scipy, ffmpeg; all when none given)
 just demo [OUT]             # off-screen trailer: client/demo/demo.gd spectates bots on vale, shipment, dust2 and medina (default dist/demo.mp4)
-just record-map MAP [PLAYERS] [OUT] [server args]  # off-screen recording of a round of bots on maps/MAP.map from a circling spectator camera
+just record-map MAP [PLAYERS] [OUT] [--pov] [server args]  # off-screen recording of a round of bots on maps/MAP.map from a circling spectator camera, or with --pov through one bot's eyes at a time
 just release 1.2.3          # dist/1.2.3/: Linux tar.gz + Windows zip (client, server, lansgibbing-bot, maps)
 just export-templates       # once: verified Godot export templates for `just release`
 ```
@@ -90,6 +90,6 @@ The project tracks the latest stable Rust, locally (rustup `stable`) and in `rel
 - Nothing runs the Map tab automatically. In Godot 4.7, `EditorUndoRedoManager.version_changed` didn't fire on commits and `history_changed` didn't fire on Ctrl+Z, so the plugin listens to the scene history's own `UndoRedo.version_changed`, which fires on both. Its grid and floor are `RenderingServer` instances on render layer bit 22, which the 3D tab's cameras don't draw.
 - The e2e driving bots need a small room, so `just e2e` writes its own `lane` map to a temp file rather than using a real map.
 - `server/tests/maps/` holds `arena`, `duel` and `ramps`: small maps that unit, integration and e2e tests are tuned to. They aren't shipped and have no scenes, so edit them by hand.
-- `client/demo/record_map.gd` (`just record-map`) also extends `game/main.gd`, spectating, and uses `_camera`, `_hud` and `_names`.
+- `client/demo/record_map.gd` (`just record-map`) also extends `game/main.gd`, spectating, and uses `_camera`, `_hud`, `_names`, and for `--pov` `_spectator`, `_interp` and `_has_snapshot`.
 - `client/game/walk.gd` also extends `game/main.gd` and uses `_prediction`, `_has_snapshot`, `_yaw`, `_pitch` and overrides `_interact_prompt`.
 - `client/demo/demo.gd` extends `game/main.gd`, spectating, and uses its `_camera`, `_hud` (`kill_feed_only`, `show_match`), `_escape_menu`, `_spectator`, `_interp`, `_names` and `_latest_entities` directly, so renaming those can break `just demo`, which no test runs. Its `SHOTS` lists each map's shots by map name; a renamed map needs its entry renamed.

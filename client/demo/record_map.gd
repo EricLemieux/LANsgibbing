@@ -1,10 +1,12 @@
 extends "res://game/main.gd"
 ## `just record-map`: spectates a round and films it from a camera circling
-## the whole map, following nobody. Needs a server whose lobby fills with
-## AI bots once a spectator is watching (--lobby N).
+## the whole map, following nobody, or with --pov through one bot's eyes at
+## a time, moving to another living bot POV_DEAD_SECONDS after it dies.
+## Needs a server whose lobby fills with AI bots once a spectator is
+## watching (--lobby N).
 ##
 ##   godot --path client --scene res://demo/record_map.tscn -- --connect ADDR --spectate --name camera
-##       --players N [--record FILE]
+##       --players N [--pov] [--record FILE]
 ##
 ## It waits for N bots, then fades in and films until the round ends, shows
 ## the winner and the scores for a few seconds and fades out. With --record,
@@ -34,8 +36,13 @@ const HEIGHT_BASE := 12.0
 const NEAR_METRES := 24.0
 const NEAR_MIN := 0.45
 const SWING := 0.4
+## With --pov, how long the camera stays with a dead bot.
+const POV_DEAD_SECONDS := 1.5
 
 var _players := 0
+var _pov := false
+## With --pov, how long the bot we're riding with has been dead.
+var _dead_for := 0.0
 var _record := ""
 var _ffmpeg := -1
 ## When the take started, which the orbit runs from.
@@ -51,6 +58,7 @@ func _ready() -> void:
     _players = int(args[i + 1]) if i >= 0 and i + 1 < args.size() else 0
     i = args.find("--record")
     _record = args[i + 1] if i >= 0 and i + 1 < args.size() else ""
+    _pov = args.has("--pov")
     _hud.kill_feed_only = true
     var layer := CanvasLayer.new()
     layer.layer = 10
@@ -71,9 +79,11 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+    if _pov:
+        _ride(delta)
     super(delta)
     _hud.set_watching("")
-    if not _has_snapshot or Net.map == null:
+    if _pov or not _has_snapshot or Net.map == null:
         return
     var b: Vector4 = Net.map.bounds
     var centre := Vector3((b.x + b.z) / 2, 0, (b.y + b.w) / 2)
@@ -87,6 +97,26 @@ func _process(delta: float) -> void:
     _camera.position = centre + Vector3(sin(a) * half.x * r, height, cos(a) * half.y * r)
     _camera.look_at(centre + Vector3.UP)
     _camera.fov = FOV
+
+
+## Follows one bot through its eyes, and another living one once it has
+## been dead for POV_DEAD_SECONDS, so the take stays on the fighting.
+## main.gd's spectating places the camera.
+func _ride(delta: float) -> void:
+    if not _has_snapshot:
+        return
+    var s: Dictionary = _interp.sample(_spectator.following) if _spectator.following >= 0 else {}
+    _dead_for = _dead_for + delta if s.is_empty() or not s.alive else 0.0
+    if _spectator.following >= 0 and _dead_for < POV_DEAD_SECONDS:
+        return
+    var alive := _names.keys().filter(func(id: int) -> bool:
+        var t: Dictionary = _interp.sample(id)
+        return id != _spectator.following and not t.is_empty() and t.alive)
+    if alive.is_empty():
+        return
+    _spectator.following = alive.pick_random()
+    _spectator.first_person = true
+    _dead_for = 0.0
 
 
 func _direct() -> void:

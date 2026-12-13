@@ -124,24 +124,39 @@ demo out="dist/demo.mp4":
     printf '%s (%.1f s)\n' "$out" "$total"
 
 # PLAYERS AI bots play one round on maps/MAP.map while a spectator's camera
-# circles the map (client/demo/record_map.gd). Extra args go to the server,
-# after the recipe's own, e.g. `just record-map vale 16 dist/vale.mp4
-# --spawn-weapon random`. Needs xvfb-run and ffmpeg, like `just demo`.
-# Record a round of bots on a map off screen to OUT (default dist/MAP.mp4)
+# circles the map (client/demo/record_map.gd), or with --pov (anywhere after
+# MAP) rides with one bot at a time, through its eyes. Other extra args go to
+# the server, after the recipe's own, e.g. `just record-map vale 16
+# dist/vale.mp4 --spawn-weapon random`. Needs xvfb-run and ffmpeg, like
+# `just demo`.
+# Record a round of bots on a map off screen to OUT (default dist/MAP.mp4, or dist/MAP-pov.mp4 with --pov)
 record-map map players="8" out="" *server_args:
     #!/usr/bin/env bash
     set -euo pipefail
     [[ -f 'maps/{{map}}.map' ]] || { echo "no maps/{{map}}.map" >&2; exit 1; }
+    # --pov can come anywhere, even where PLAYERS or OUT would be, so sort the
+    # args by what they look like: a number is PLAYERS, the first other word
+    # before any option is OUT, and the rest go to the server.
+    pov=() players="" out="" server_args=()
+    for arg in {{quote(players)}} {{quote(out)}} {{server_args}}; do
+        if [[ $arg == --pov ]]; then pov=(--pov)
+        elif (( ${#server_args[@]} )) || [[ $arg == -* ]]; then server_args+=("$arg")
+        elif [[ -z $players && $arg =~ ^[0-9]+$ ]]; then players=$arg
+        elif [[ -z $out && -n $arg ]]; then out=$arg
+        elif [[ -n $arg ]]; then server_args+=("$arg")
+        fi
+    done
+    players=${players:-8}
+    out=$(realpath -m "${out:-dist/{{map}}${pov:+-pov}.mp4}")
     cargo build -q --manifest-path server/Cargo.toml
-    out=$(realpath -m '{{ if out == "" { "dist/" + map + ".mp4" } else { out } }}')
     work=$(mktemp -d)
-    server/target/debug/lansgibbing-server --bind 127.0.0.1:7787 --map 'maps/{{map}}.map' --lobby {{players}} \
-        --no-db --no-admin {{server_args}} 2>/dev/null & server=$!
+    server/target/debug/lansgibbing-server --bind 127.0.0.1:7787 --map 'maps/{{map}}.map' --lobby "$players" \
+        --no-db --no-admin "${server_args[@]}" 2>/dev/null & server=$!
     trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
     scripts/wait-udp.sh 7787 $server
     xvfb-run -a -s "-screen 0 1280x720x24" godot --path client --rendering-driver vulkan --resolution 1280x720 \
         --position 0,0 --scene res://demo/record_map.tscn -- --connect 127.0.0.1:7787 --spectate --name camera \
-        --players {{players}} --record "$work/take.mkv"
+        --players "$players" "${pov[@]}" --record "$work/take.mkv"
     mkdir -p "$(dirname "$out")"
     # Cut most of the black it starts with.
     ffmpeg -loglevel error -y -ss 0.8 -i "$work/take.mkv" -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p \
