@@ -2511,9 +2511,11 @@ spawn 0 0 -12 3.1416
 
     #[test]
     fn shotgun_fires_every_pellet_and_kills_up_close_only() {
-        for (dist, kills) in [(3.0, true), (25.0, false)] {
+        for (dist, kills) in [(3.0, true), (12.0, true), (25.0, false)] {
             let mut w = duel(dist);
             arm(&mut w, 0, Weapon::Shotgun);
+            // Aimed at the chest rather than the head.
+            place(&mut w, 1, [0.0, EYE_HEIGHT - 0.8, -dist]);
             fire(&mut w, 1);
             let events = w.drain_events();
             let pellets = events.iter().filter(|e| matches!(e, GameEvent::Shot { weapon: Weapon::Shotgun, .. })).count();

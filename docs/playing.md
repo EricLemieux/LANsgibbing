@@ -52,7 +52,7 @@ sound volume among them.
 | sniper | 100 | 200 | once per click, then waits 2 s | 5 | 20 | 3 s |
 | rocket | 500 | 500 | once a second while held | 1 | 4 | 1.5 s |
 | grenade | 200 | 200 | thrown, once per press | | up to 3 | |
-| shotgun | 12 a pellet | 24 a pellet | 9 pellets per click, at most once every 0.625 s | 6 | 24 | 2.5 s |
+| shotgun | 15 a pellet | 30 a pellet | 9 pellets per click, at most twice a second | 6 | 24 | 2 s |
 
 Players are a box body with a ball head, and those are the hitboxes. The eyes
 only show which way someone faces; shots pass through them.
@@ -66,9 +66,9 @@ you already have. Each weapon keeps its own wait, so swapping away from the
 sniper and back doesn't make it fire any sooner.
 
 The shotgun fires 9 pellets in a fixed pattern: one where you aim, four in a
-ring around it and four more halfway out. Within about 5 m all of them land
-and one shot kills. By 15 m only two or three hit, and it reaches no
-further than 40 m. Zooming tightens where the pattern goes but not the
+ring around it and four more halfway out. Aimed at the chest, all of them
+land within about 5 m and 7 still land out to about 13 m, and 7 kill. By
+15 m only one or two hit, and it reaches no further than 40 m. Zooming tightens where the pattern goes but not the
 pattern itself.
 
 Every shot takes a round from the clip. When the last one goes, the weapon

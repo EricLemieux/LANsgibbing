@@ -943,7 +943,7 @@ impl Brain {
             Some(Weapon::Sniper) => 25.0,
             Some(Weapon::Rocket) => 12.0,
             Some(Weapon::Rifle) => 12.0,
-            Some(Weapon::Shotgun) => 5.0,
+            Some(Weapon::Shotgun) => 8.0,
             _ => 9.0,
         };
         let mut walk = [0.0; 2];
@@ -1269,8 +1269,8 @@ impl Brain {
             Weapon::Rocket => 1.5,
             // Up close, a kill a shot; past a spread or two, a few pellets.
             Weapon::Shotgun if armoured => 0.5,
-            Weapon::Shotgun if d < 8.0 => 1.6,
-            Weapon::Shotgun if d < 15.0 => 0.9,
+            Weapon::Shotgun if d < 12.0 => 1.6,
+            Weapon::Shotgun if d < 15.0 => 1.0,
             Weapon::Shotgun => 0.3,
             Weapon::Grenade => 0.0,
         }

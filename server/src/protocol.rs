@@ -194,7 +194,7 @@ const WEAPON_STATS: [WeaponStats; 6] = [
     WeaponStats { name: "sniper", damage: 100, headshot_damage: 200, automatic: false, fire_interval: 128, rocket: false, spray: 0.0, range: 300.0, hip_spread: 0.1, clip: 5, spare: 20, reload: 192, pellets: 1, pellet_spread: 0.0 },
     WeaponStats { name: "rocket", damage: 500, headshot_damage: 500, automatic: true, fire_interval: 96, rocket: true, spray: 0.0, range: 100.0, hip_spread: 0.03, clip: 1, spare: 4, reload: 96, pellets: 1, pellet_spread: 0.0 },
     WeaponStats { name: "grenade", damage: 200, headshot_damage: 200, automatic: false, fire_interval: 0, rocket: false, spray: 0.0, range: 0.0, hip_spread: 0.0, clip: 0, spare: 3, reload: 0, pellets: 1, pellet_spread: 0.0 },
-    WeaponStats { name: "shotgun", damage: 12, headshot_damage: 24, automatic: false, fire_interval: 40, rocket: false, spray: 0.0, range: 40.0, hip_spread: 0.02, clip: 6, spare: 24, reload: 160, pellets: 9, pellet_spread: 0.06 },
+    WeaponStats { name: "shotgun", damage: 15, headshot_damage: 30, automatic: false, fire_interval: 32, rocket: false, spray: 0.0, range: 40.0, hip_spread: 0.02, clip: 6, spare: 24, reload: 128, pellets: 9, pellet_spread: 0.06 },
 ];
 
 impl Weapon {

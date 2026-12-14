@@ -100,7 +100,7 @@ packet it can't decode.
 | 3 | `sniper` | 100 | 200 | once per press | 128 (2 s) | 300 m | 5 | 20 | 192 (3 s) |
 | 4 | `rocket` | 500 | 500 | while held | 96 (1.5 s) | unlimited | 1 | 4 | 96 (1.5 s) |
 | 5 | `grenade` | 200 | 200 | thrown | 0 | - | 0 | 3 | 0 |
-| 6 | `shotgun` | 12 | 24 | once per press | 40 (0.625 s) | 40 m | 6 | 24 | 160 (2.5 s) |
+| 6 | `shotgun` | 15 | 30 | once per press | 32 (0.5 s) | 40 m | 6 | 24 | 128 (2 s) |
 
 Body and Head are damage per hit. The grenade is different from the rest:
 it never goes in a slot, its damage is its blast's at the heart, and its
@@ -117,8 +117,8 @@ its own with the damage above, its own `ShotFired` and its own hit. Pellet
 cap), where `angle = (i - 1) / 8 × 2π` and `r` is 0.06 for odd `i` and 0.03
 for even `i`: a ring of four at 0.06 with four more between them at half
 that. The pattern is the same zoomed or not and on every shot. Every other
-weapon fires one pellet, pellet 0. All 9 pellets landing do 108, so up
-close one round kills.
+weapon fires one pellet, pellet 0. All 9 pellets landing do 135, and 7
+are enough to kill, so one round kills out to about 13 m.
 
 Each slot has rounds in its clip, up to `clip`, and spare rounds, up to
 `spare`. A shot takes one round from the clip, and a weapon with an empty
