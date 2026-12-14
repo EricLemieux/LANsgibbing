@@ -459,6 +459,9 @@ const ID_BOT_SKILL: u8 = 0x12;
 const ID_BARREL_EXPLODED: u8 = 0x13;
 const ID_OBJECTIVE: u8 = 0x14;
 const ID_GRENADE_EXPLODED: u8 = 0x15;
+const ID_RENAME: u8 = 0x16;
+const ID_PLAYER_RENAMED: u8 = 0x17;
+const ID_RENAME_REFUSED: u8 = 0x18;
 const ID_SNAPSHOT: u8 = 0x20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -538,6 +541,8 @@ pub enum ClientMsg {
     /// spectators; a person must send one.
     Hello { version: u16, name: String, colour: Option<u32>, bot: bool, spectator: bool, id: Option<PlayerUuid> },
     Input(Input),
+    /// A person in the game asks to go by `name` from now on.
+    Rename { name: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -675,6 +680,11 @@ pub enum ServerMsg {
     /// A player's colour changed, e.g. once the server has looked up the
     /// colour saved for their name.
     PlayerColour { player_id: u8, colour: u32 },
+    /// A player changed their name.
+    PlayerRenamed { player_id: u8, name: String },
+    /// Only to the player who asked: why their `Rename` didn't happen,
+    /// `BadName` or `NameTaken`.
+    RenameRefused(RejectReason),
     PlayerLeft { player_id: u8 },
     /// `vehicle` is the vehicle the shot hit, if it hit one rather than a
     /// player or the map.
@@ -891,6 +901,7 @@ impl ClientMsg {
                 view_tick: r.u32()?,
                 view_frac: r.u8()?,
             }),
+            ID_RENAME => ClientMsg::Rename { name: r.str()? },
             _ => return Err(DecodeError),
         };
         r.finish()?;
@@ -919,6 +930,10 @@ impl ClientMsg {
                 w.u32(i.view_tick);
                 w.u8(i.view_frac);
             }
+            ClientMsg::Rename { name } => {
+                w.u8(ID_RENAME);
+                w.str(name);
+            }
         }
         w.buf
     }
@@ -943,6 +958,8 @@ impl ServerMsg {
             ID_REJECT => ServerMsg::Reject(RejectReason::from_u8(r.u8()?).ok_or(DecodeError)?),
             ID_PLAYER_JOINED => ServerMsg::PlayerJoined { player_id: r.u8()?, name: r.str()?, colour: r.u32()? },
             ID_PLAYER_COLOUR => ServerMsg::PlayerColour { player_id: r.u8()?, colour: r.u32()? },
+            ID_PLAYER_RENAMED => ServerMsg::PlayerRenamed { player_id: r.u8()?, name: r.str()? },
+            ID_RENAME_REFUSED => ServerMsg::RenameRefused(RejectReason::from_u8(r.u8()?).ok_or(DecodeError)?),
             ID_PLAYER_LEFT => ServerMsg::PlayerLeft { player_id: r.u8()? },
             ID_SHOT_FIRED => ServerMsg::ShotFired {
                 shooter: r.u8()?,
@@ -1115,6 +1132,15 @@ impl ServerMsg {
                 w.u8(ID_PLAYER_COLOUR);
                 w.u8(*player_id);
                 w.u32(*colour);
+            }
+            ServerMsg::PlayerRenamed { player_id, name } => {
+                w.u8(ID_PLAYER_RENAMED);
+                w.u8(*player_id);
+                w.str(name);
+            }
+            ServerMsg::RenameRefused(reason) => {
+                w.u8(ID_RENAME_REFUSED);
+                w.u8(*reason as u8);
             }
             ServerMsg::PlayerLeft { player_id } => {
                 w.u8(ID_PLAYER_LEFT);
@@ -1337,6 +1363,7 @@ mod tests {
             },
             ClientMsg::Hello { version: 1, name: "Pip (bot)".into(), colour: Some(0x336699), bot: true, spectator: false, id: None },
             ClientMsg::Hello { version: 1, name: "eye".into(), colour: None, bot: false, spectator: true, id: None },
+            ClientMsg::Rename { name: "lovelace".into() },
             ClientMsg::Input(Input {
                 seq: 7,
                 move_x: -1.0,
@@ -1362,6 +1389,8 @@ mod tests {
             ServerMsg::Reject(RejectReason::ServerFull),
             ServerMsg::PlayerJoined { player_id: 1, name: "bob".into(), colour: 0x4363d8 },
             ServerMsg::PlayerColour { player_id: 1, colour: 0x123456 },
+            ServerMsg::PlayerRenamed { player_id: 1, name: "robert".into() },
+            ServerMsg::RenameRefused(RejectReason::NameTaken),
             ServerMsg::PlayerLeft { player_id: 1 },
             ServerMsg::ShotFired {
                 shooter: 1,

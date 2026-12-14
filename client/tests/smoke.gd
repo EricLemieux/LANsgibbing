@@ -96,6 +96,9 @@ func _fake_events() -> void:
 	var me := Net.player_id if not Net.spectating else _others[-1]
 	var car: Dictionary = _vehicles[0]
 	var here := Vector3(0, 1.5, 0)
+	# Not ours: that would save the name in this machine's settings.
+	Net.player_renamed.emit(other, "renamed")
+	Net.rename_refused.emit(P.REJECT_NAME_TAKEN)
 	# Into a wall, into a car and into a player.
 	Net.shot_fired.emit(other, here, here + Vector3(5, 0, 0), -1, false, P.WEAPON_RIFLE, -1)
 	Net.shot_fired.emit(other, here, car.pos, -1, false, P.WEAPON_PISTOL, car.id)

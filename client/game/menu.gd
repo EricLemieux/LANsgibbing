@@ -73,6 +73,15 @@ func address() -> String:
 	return _address.text
 
 
+## We changed our name in the game (from the Escape menu). The menu shows
+## it, and with `remember` saves it for next time.
+func set_player_name(player_name: String, remember: bool) -> void:
+	_name.text = player_name
+	if remember:
+		settings.set_value("player/name", player_name)
+		settings.write()
+
+
 ## The server switched our colour (0xRRGGBB), e.g. to the one saved for our
 ## name. The menu picks it up for next time.
 func set_colour(rgb: int) -> void:

@@ -1005,6 +1005,7 @@ spectator flags gets `Reject(ProtocolError)`.
 |---|---|---|---|
 | 0x01 | `Hello` | 1 | `u16 version`, `str name`, `u32 colour`, `u8 flags` (bit 0: bot, bit 1: spectator), `u8×16 id` |
 | 0x10 | `Input` | 0 | `u32 seq`, `f32 move_x`, `f32 move_y`, `f32 yaw`, `f32 pitch`, `u16 buttons`, `u32 view_tick`, `u8 view_frac` |
+| 0x16 | `Rename` | 1 | `str name` |
 
 `Hello` must be the first message. The server answers with `Welcome` or
 `Reject`.
@@ -1023,6 +1024,13 @@ indexed by player ID), then switches to the saved colour, if there is one,
 with `PlayerColour` once the database answers. `flags` bit 0 says the
 client is a bot (see Bots), and bit 1 that it only watches (see
 Spectators).
+
+A person in the game can change their name with `Rename`. The server checks
+it like a name in `Hello` (bad name, or name taken by someone else) and
+answers that player alone with `RenameRefused`, or saves it for their ID and
+sends `PlayerRenamed` to everyone, spectators and the player included. The
+same name again does nothing. The server ignores a `Rename` from a bot or a
+spectator.
 
 The client sends one `Input` per client tick, with `seq` starting at 1 and
 going up by 1 each time. The server queues them per player and simulates one
@@ -1065,6 +1073,8 @@ after a frame hitch, stays well inside the allowance.
 | 0x13 | `BarrelExploded` | 1 | `u8 barrel`, `f32×3 pos` (its middle, where the blast is) |
 | 0x14 | `Objective` | 1 | `u8 kind` (0 flag taken, 1 flag dropped, 2 flag returned, 3 flag captured, 4 point captured, 5 turkey), `u8 who` (a player, or for kind 4 a team; 0xff = nobody), `u8 index` (the flag or point, 0xff for kind 5) |
 | 0x15 | `GrenadeExploded` | 1 | `u16 grenade`, `f32×3 pos`, `u8 hit` (1 if the blast reached a player other than the thrower) |
+| 0x17 | `PlayerRenamed` | 1 | `u8 player_id`, `str name` |
+| 0x18 | `RenameRefused` | 1 | `u8 reason` (a `Reject` reason: 3 bad name or 5 name taken) |
 | 0x20 | `Snapshot` | 0 | `u32 tick`, `u32 last_input_seq`, `u8 count`, then `count` × (`u8 player_id`, `f32×3 pos`, `f32 vel_y`, `f32 yaw`, `f32 pitch`, `u8 health`, `u8 flags`, `u8×2 weapons`, `u8×2 cooldowns`, `u8 spray`, `u8×2 clip`, `u8×2 spare`, `u8 reload`, `u8 grenades`, `u8 vehicle` (0xff = on foot), `u8 seat`), then `u8 vehicle_count` and `vehicle_count` × (`u8 id`, `u8 kind`, `f32×3 pos`, `f32×4 rotation` (x, y, z, w), `u16 health`, `u32 colour`, `f32×2 aim`), then `u8 turkey` (0xff = nobody), `u8 flag_count` × (`u8 carrier` (0xff = none), `u8 home` (1 at its base), `f32×3 pos`), `u8 point_count` × (`u8 owner`, `u8 capturer` (team IDs, 0xff = none), `u8 progress` (0 to 255 of `CAPTURE_TICKS`, rounded down)), then `u8 grenade_count` × (`u16 id`, `f32×3 pos`) |
 
 Snapshot `flags`: bit 0 alive, bit 1 the second weapon slot is in hand,

@@ -150,6 +150,7 @@ func _ready() -> void:
     Net.welcomed.connect(_on_welcomed)
     Net.player_joined.connect(_on_player_joined)
     Net.player_colour.connect(_on_player_colour)
+    Net.player_renamed.connect(_on_player_renamed)
     Net.player_left.connect(_on_player_left)
     Net.scoreboard.connect(_on_scoreboard)
     Net.snapshot_received.connect(_on_snapshot)
@@ -485,6 +486,15 @@ func _on_player_joined(id: int, player_name: String, colour: int) -> void:
     _names[id] = player_name
     _set_colour(id, colour)
     _model(id).get_node("Label").text = player_name
+
+
+## A player changed their name. When it's ours, the menu shows it, and saves
+## it for next time if we're the settings' player (not --id's).
+func _on_player_renamed(id: int, player_name: String) -> void:
+    _names[id] = player_name
+    _model(id).get_node("Label").text = player_name
+    if id == Net.player_id:
+        _menu.set_player_name(player_name, Net.user_id == _settings.get_value("player/id"))
 
 
 ## The server switched a player's colour, e.g. to the one saved for their

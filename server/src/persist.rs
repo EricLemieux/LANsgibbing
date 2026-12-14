@@ -128,6 +128,9 @@ pub enum Job {
     /// back in the reply with `uuid`. A chosen `colour` is saved; with None
     /// the saved one, if any, comes back in the reply.
     Join { slot: u8, uuid: PlayerUuid, name: String, mode: String, colour: Option<u32> },
+    /// A player in the game changed their name. Their Join came first, so
+    /// their row is there.
+    Rename { uuid: PlayerUuid, name: String },
     Round(RoundRecord),
 }
 
@@ -246,6 +249,10 @@ fn run_job(conn: &mut Connection, job: Job) -> rusqlite::Result<Option<Reply>> {
             let colour = tx.query_row("SELECT colour FROM players WHERE id = ?", [id], |r| r.get(0))?;
             tx.commit()?;
             Ok(Some(Reply::Joined { slot, uuid, db_id: id, rating, colour }))
+        }
+        Job::Rename { uuid, name } => {
+            conn.execute("UPDATE players SET name = ? WHERE uuid = ?", params![name, uuid.to_string()])?;
+            Ok(None)
         }
         Job::Round(round) => save_round(conn, &round, now).map(Some),
     }

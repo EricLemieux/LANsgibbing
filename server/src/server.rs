@@ -264,6 +264,7 @@ impl Server {
             }
             (Some(Conn::Pending { .. }), ClientMsg::Input(_)) => self.reject(peer, RejectReason::ProtocolError),
             (Some(&Conn::Joined { player_id }), ClientMsg::Input(input)) => self.game.push_input(player_id, input),
+            (Some(&Conn::Joined { player_id }), ClientMsg::Rename { name }) => self.on_rename(peer, player_id, name),
             _ => {}
         }
     }
@@ -344,6 +345,34 @@ impl Server {
         let joined = ServerMsg::PlayerJoined { player_id, name, colour: self.colour(player_id) };
         for other in self.joined_peers().filter(|&p| p != peer).collect::<Vec<_>>() {
             self.send(other, &joined);
+        }
+    }
+
+    /// A person's new name goes to everyone and the database, if it's valid
+    /// and nobody else in the game has it. Bots keep theirs.
+    fn on_rename(&mut self, peer: PeerID, player_id: u8, name: String) {
+        let Some(&uuid) = self.uuids.get(&player_id) else { return };
+        let refused = if !valid_name(&name) || is_bot_name(&name) {
+            Some(RejectReason::BadName)
+        } else if self.game.world.players().any(|(id, p)| id != player_id && p.name.eq_ignore_ascii_case(&name)) {
+            Some(RejectReason::NameTaken)
+        } else {
+            None
+        };
+        if let Some(reason) = refused {
+            return self.send(peer, &ServerMsg::RenameRefused(reason));
+        }
+        if self.game.world.player(player_id).is_some_and(|p| p.name == name) {
+            return;
+        }
+        eprintln!("player {player_id} is now {name:?}");
+        self.game.world.set_name(player_id, name.clone());
+        if let Some(persist) = &self.persist {
+            persist.send(Job::Rename { uuid, name: name.clone() });
+        }
+        let renamed = ServerMsg::PlayerRenamed { player_id, name };
+        for other in self.joined_peers().collect::<Vec<_>>() {
+            self.send(other, &renamed);
         }
     }
 

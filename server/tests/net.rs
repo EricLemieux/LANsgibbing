@@ -438,6 +438,39 @@ fn rejects_duplicate_name() {
 }
 
 #[test]
+fn players_rename_themselves() {
+    let db = TempDb::new("rename");
+    let addr = start_server_full(OPEN_MAP, 20, Some(&db.0));
+    let mut a = Client::connect(addr);
+    let a_id = a.hello("ada");
+    let mut b = Client::connect(addr);
+    b.hello("bob");
+    for (name, reason) in [("BOB", RejectReason::NameTaken), ("x (bot)", RejectReason::BadName), (" ", RejectReason::BadName)] {
+        a.send(&ClientMsg::Rename { name: name.into() });
+        a.wait_until(|c| c.inbox.contains(&ServerMsg::RenameRefused(reason)));
+        a.take();
+    }
+    a.send(&ClientMsg::Rename { name: "lovelace".into() });
+    let renamed = ServerMsg::PlayerRenamed { player_id: a_id, name: "lovelace".into() };
+    a.wait_until(|c| c.inbox.contains(&renamed));
+    b.wait_until(|c| c.inbox.contains(&renamed));
+    assert!(!b.inbox.iter().any(|m| matches!(m, ServerMsg::RenameRefused(_))));
+    // The database has the new name for the same player.
+    let conn = rusqlite::Connection::open(&db.0).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let name: Option<String> = conn
+            .query_row("SELECT name FROM players WHERE uuid IS NOT NULL ORDER BY id LIMIT 1", [], |r| r.get(0))
+            .ok();
+        if name.as_deref() == Some("lovelace") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "database name is {name:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn people_need_an_id_of_their_own() {
     let addr = start_server();
     let mut a = Client::connect(addr);

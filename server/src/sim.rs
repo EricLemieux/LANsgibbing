@@ -501,6 +501,12 @@ impl World {
             .collect()
     }
 
+    pub fn set_name(&mut self, id: u8, name: String) {
+        if let Some(Some(p)) = self.players.get_mut(id as usize) {
+            p.name = name;
+        }
+    }
+
     /// Sets a player's model colour. A vehicle they're driving changes to it.
     pub fn set_colour(&mut self, id: u8, colour: u32) {
         let Some(Some(p)) = self.players.get_mut(id as usize) else { return };

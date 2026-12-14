@@ -12,6 +12,9 @@ signal player_joined(player_id: int, player_name: String, colour: int)
 ## A player's model colour changed (0xRRGGBB), e.g. to the one the server had
 ## saved for their name.
 signal player_colour(player_id: int, colour: int)
+signal player_renamed(player_id: int, player_name: String)
+## Our rename didn't happen: P.REJECT_BAD_NAME or P.REJECT_NAME_TAKEN.
+signal rename_refused(reason: int)
 signal player_left(player_id: int)
 ## `vehicles` are the ones not destroyed: [{id, kind, pos, rot, health,
 ## colour, aim}]. `aim` is the turret's yaw and pitch, Vector2.ZERO without one.
@@ -159,6 +162,18 @@ func send_input(move: Vector2, yaw: float, pitch: float, buttons: int = 0, view_
 	return _input_seq
 
 
+## The name we're in the game under.
+func player_name() -> String:
+	return _name
+
+
+## Asks the server to call us `player_name` from now on. It answers with
+## `player_renamed` to everyone or `rename_refused` to us.
+func rename(player_name: String) -> void:
+	if state == State.JOINED and not spectating and not offline:
+		_peer.send(P.CH_RELIABLE, P.encode_rename(player_name), ENetPacketPeer.FLAG_RELIABLE)
+
+
 ## The sequence number of the newest input sent, 0 before the first.
 func last_input_seq() -> int:
 	return _input_seq
@@ -211,6 +226,12 @@ func _on_packet(data: PackedByteArray) -> void:
 			player_joined.emit(msg.player_id, msg.name, msg.colour)
 		P.ID_PLAYER_COLOUR:
 			player_colour.emit(msg.player_id, msg.colour)
+		P.ID_PLAYER_RENAMED:
+			if msg.player_id == player_id:
+				_name = msg.name
+			player_renamed.emit(msg.player_id, msg.name)
+		P.ID_RENAME_REFUSED:
+			rename_refused.emit(msg.reason)
 		P.ID_PLAYER_LEFT:
 			player_left.emit(msg.player_id)
 		P.ID_SHOT_FIRED:

@@ -1,6 +1,6 @@
 extends CanvasLayer
-## The Escape menu, over everything else: Game (back to the game, leave the
-## server, quit), Graphics, Sound, and Controls for the mouse and keyboard
+## The Escape menu, over everything else: Game (change our name while
+## playing, back to the game, leave the server, quit), Graphics, Sound, and Controls for the mouse and keyboard
 ## and for a gamepad. The menu action (Escape or Start) opens and closes it, on the
 ## connect screen too, where the Settings button also opens it. It doesn't
 ## pause the game, but main.gd sends no movement or buttons while the mouse
@@ -13,6 +13,7 @@ extends CanvasLayer
 ## LB and RB switch tabs.
 
 const Controls := preload("res://game/controls.gd")
+const P := preload("res://net/protocol.gd")
 const UiTheme := preload("res://game/ui_theme.gd")
 ## Window sizes offered, those that fit on the screen, along with the
 ## screen's own and the window's current size.
@@ -38,6 +39,10 @@ var _tabs: TabContainer
 var _control_tabs: TabContainer
 var _resume: Button
 var _leave: Button
+## Shown only while playing: a new name, the button and how it went.
+var _rename_row: Control
+var _rename_field: LineEdit
+var _rename_status: Label
 var _resolution: OptionButton
 ## Every binding button: [button, action, device, slot].
 var _binding_buttons: Array = []
@@ -49,6 +54,12 @@ func _ready() -> void:
 	layer = 2
 	_build()
 	settings.changed.connect(_on_setting_changed)
+	Net.rename_refused.connect(func(reason: int) -> void:
+		_set_rename_status(P.reject_text(reason), UiTheme.DANGER))
+	Net.player_renamed.connect(func(id: int, player_name: String) -> void:
+		if id == Net.player_id:
+			_rename_field.text = player_name
+			_set_rename_status("you're now %s" % player_name, UiTheme.MUTED))
 
 
 func _input(event: InputEvent) -> void:
@@ -81,6 +92,9 @@ func open() -> void:
 	var connected := Net.state != Net.State.DISCONNECTED
 	_resume.text = "Resume" if connected else "Back"
 	_leave.visible = connected
+	_rename_row.visible = Net.state == Net.State.JOINED and not Net.spectating and not Net.offline
+	_rename_field.text = Net.player_name()
+	_set_rename_status("", UiTheme.MUTED)
 	_fill_resolutions()
 	_refresh_bindings()
 	_root.show()
@@ -100,6 +114,20 @@ func close() -> void:
 func _quit() -> void:
 	settings.write()
 	get_tree().quit()
+
+
+func _rename() -> void:
+	var player_name := _rename_field.text.strip_edges()
+	if player_name == Net.player_name():
+		return
+	_set_rename_status("renaming...", UiTheme.CYAN)
+	Net.rename(player_name)
+
+
+func _set_rename_status(text: String, colour: Color) -> void:
+	_rename_status.text = text
+	_rename_status.add_theme_color_override("font_color", colour)
+	_rename_status.visible = not text.is_empty()
 
 
 func _on_setting_changed(key: String) -> void:
@@ -257,9 +285,27 @@ func _build() -> void:
 func _game_tab() -> Control:
 	var center := CenterContainer.new()
 	var box := VBoxContainer.new()
-	box.custom_minimum_size.x = 240
+	box.custom_minimum_size.x = 320
 	box.add_theme_constant_override("separation", 12)
 	center.add_child(box)
+	_rename_row = VBoxContainer.new()
+	box.add_child(_rename_row)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	_rename_row.add_child(row)
+	_rename_field = LineEdit.new()
+	_rename_field.max_length = P.MAX_NAME_BYTES
+	_rename_field.placeholder_text = "your name"
+	_rename_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	# Enter renames and keeps the field, to try again after a refusal.
+	_rename_field.keep_editing_on_text_submit = true
+	_rename_field.text_submitted.connect(func(_text: String) -> void: _rename())
+	row.add_child(_rename_field)
+	_button(row, "Rename", _rename)
+	_rename_status = Label.new()
+	_rename_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_rename_status.hide()
+	_rename_row.add_child(_rename_status)
 	_resume = _button(box, "Resume", close)
 	_resume.theme_type_variation = "PrimaryButton"
 	_leave = _button(box, "Disconnect", func() -> void:

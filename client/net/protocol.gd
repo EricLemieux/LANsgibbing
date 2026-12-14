@@ -150,6 +150,9 @@ const ID_BOT_SKILL := 0x12
 const ID_BARREL_EXPLODED := 0x13
 const ID_OBJECTIVE := 0x14
 const ID_GRENADE_EXPLODED := 0x15
+const ID_RENAME := 0x16
+const ID_PLAYER_RENAMED := 0x17
+const ID_RENAME_REFUSED := 0x18
 const ID_SNAPSHOT := 0x20
 
 ## `Objective` events. `who` is a player, except for OBJ_POINT_CAPTURED,
@@ -358,6 +361,14 @@ static func uuid_bytes(id: String) -> PackedByteArray:
 	return bytes if bytes.count(0) < 16 else PackedByteArray()
 
 
+## Asks to go by `player_name` from now on.
+static func encode_rename(player_name: String) -> PackedByteArray:
+	var b := StreamPeerBuffer.new()
+	b.put_u8(ID_RENAME)
+	_put_str(b, player_name)
+	return b.data_array
+
+
 ## `view_tick` is the fractional server tick other players were drawn at
 ## (interpolation's render tick), for lag compensation. 0 or less means "now".
 static func encode_input(seq: int, move: Vector2, yaw: float, pitch: float, buttons: int, view_tick: float) -> PackedByteArray:
@@ -415,6 +426,18 @@ static func decode_server(data: PackedByteArray) -> Dictionary:
 				return {}
 			msg.player_id = b.get_u8()
 			msg.colour = b.get_u32()
+		ID_PLAYER_RENAMED:
+			if n < 3:
+				return {}
+			msg.player_id = b.get_u8()
+			var name_len := b.get_u8()
+			if n != 3 + name_len:
+				return {}
+			msg.name = b.get_data(name_len)[1].get_string_from_utf8()
+		ID_RENAME_REFUSED:
+			if n != 2:
+				return {}
+			msg.reason = b.get_u8()
 		ID_PLAYER_LEFT:
 			if n != 2:
 				return {}
