@@ -48,7 +48,7 @@ sound volume among them.
 | Weapon | Body | Head | Fires | Clip | Spare | Reload |
 |---|---|---|---|---|---|---|
 | pistol | 50 | 100 | once per click, at most 3.75 times a second | 12 | 48 | 1.5 s |
-| rifle | 20 | 40 | 5 times a second while held | 30 | 120 | 2 s |
+| rifle | 20 | 40 | 9 times a second while held | 30 | 120 | 2 s |
 | sniper | 100 | 200 | once per click, then waits 2 s | 5 | 20 | 3 s |
 | rocket | 500 | 500 | once a second while held | 1 | 4 | 1.5 s |
 | grenade | 200 | 200 | thrown, once per press | | up to 3 | |
