@@ -37,6 +37,8 @@ func _ready() -> void:
 
 ## Fills in the form from the command line (--connect HOST:PORT, --name,
 ## --colour RRGGBB, --spectate) and connects straight away if given a server.
+## --id UUID plays as someone other than the settings' player, for this run
+## only, so windows that share the settings can play at once.
 func apply_cmdline() -> void:
 	var args := OS.get_cmdline_user_args()
 	_spectate = args.has("--spectate")
@@ -52,6 +54,11 @@ func apply_cmdline() -> void:
 				auto = true
 			"--name":
 				_name.text = args[i + 1]
+			"--id":
+				if P.uuid_bytes(args[i + 1]).is_empty():
+					push_warning("--id %s isn't a UUID" % args[i + 1])
+				else:
+					Net.user_id = args[i + 1]
 			"--colour":
 				if args[i + 1].is_valid_hex_number():
 					_colour_picker.color = Models.colour(args[i + 1].hex_to_int())

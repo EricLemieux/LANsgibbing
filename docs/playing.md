@@ -4,8 +4,10 @@
 
 Start the client, enter the server's address (`192.168.1.20:7777`), a name and
 a colour, and connect. Spectate joins without a player, to watch. The client
-remembers all three. The server also saves each name's colour, so on a new
-machine you get your colour back without picking it again.
+remembers all three, and an ID it makes on the first run. The server knows you
+by that ID, so you can change your name and keep your rating and history. It
+also saves your colour, so it comes back if you stop picking one. See
+[ratings](ratings.md#identity).
 
 Nobody else can be in the game under your name (ignoring ASCII case) while
 you are. Names ending in `(bot)` are for bots.

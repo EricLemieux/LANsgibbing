@@ -16,7 +16,7 @@ use crate::map::{fnv1a, Map};
 use crate::mode::{self, ScoreRow, Side};
 use crate::persist::{unix_now, Job, Persist, Reply, RoundPlayer, RoundRecord};
 use crate::protocol::{
-    is_bot_name, valid_name, ClientMsg, RejectReason, DEFAULT_COLOURS, ScoreEntry, ServerMsg, Weapon, CHANNEL_COUNT,
+    is_bot_name, valid_name, ClientMsg, PlayerUuid, RejectReason, DEFAULT_COLOURS, ScoreEntry, ServerMsg, Weapon, CHANNEL_COUNT,
     CH_UNRELIABLE, HELLO_TIMEOUT_MS, MAX_CLIENT_PACKET, MAX_PLAYERS, MAX_SPECTATORS,
     PHASE_COUNTDOWN, PHASE_INTERMISSION, PHASE_PLAYING, PROTOCOL_VERSION, TEAMS, TICK_RATE,
 };
@@ -120,6 +120,11 @@ pub struct Server {
     map_data: ServerMsg,
     /// None runs without a database: no ratings, nothing saved.
     persist: Option<Persist>,
+    /// Each person's ID by player ID. Bots have none.
+    uuids: HashMap<u8, PlayerUuid>,
+    /// Each person's row in the database's `players` by player ID, filled in
+    /// as the database answers.
+    db_ids: HashMap<u8, i64>,
     /// Ratings by player ID, filled in as the database answers.
     ratings: HashMap<u8, f64>,
     /// Model colour by player ID, and whether the player chose it in Hello.
@@ -158,6 +163,8 @@ impl Server {
             conns: HashMap::new(),
             limits: HashMap::new(),
             persist,
+            uuids: HashMap::new(),
+            db_ids: HashMap::new(),
             ratings: HashMap::new(),
             colours: HashMap::new(),
             round_started_at: unix_now(),
@@ -252,8 +259,8 @@ impl Server {
             return;
         };
         match (self.conns.get(&peer), msg) {
-            (Some(Conn::Pending { .. }), ClientMsg::Hello { version, name, colour, bot, spectator }) => {
-                self.on_hello(peer, version, name, colour, bot, spectator)
+            (Some(Conn::Pending { .. }), ClientMsg::Hello { version, name, colour, bot, spectator, id }) => {
+                self.on_hello(peer, version, name, colour, bot, spectator, id)
             }
             (Some(Conn::Pending { .. }), ClientMsg::Input(_)) => self.reject(peer, RejectReason::ProtocolError),
             (Some(&Conn::Joined { player_id }), ClientMsg::Input(input)) => self.game.push_input(player_id, input),
@@ -261,7 +268,17 @@ impl Server {
         }
     }
 
-    fn on_hello(&mut self, peer: PeerID, version: u16, name: String, colour: Option<u32>, bot: bool, spectator: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn on_hello(
+        &mut self,
+        peer: PeerID,
+        version: u16,
+        name: String,
+        colour: Option<u32>,
+        bot: bool,
+        spectator: bool,
+        id: Option<PlayerUuid>,
+    ) {
         if version != PROTOCOL_VERSION {
             return self.reject(peer, RejectReason::VersionMismatch);
         }
@@ -275,7 +292,16 @@ impl Server {
         if spectator {
             return self.on_spectate(peer, name);
         }
-        // Names are identities in the database, so they must be unique in game.
+        // A person is their ID in the database. Bots have none.
+        let id = match (bot, id) {
+            (true, _) => None,
+            (false, None) => return self.reject(peer, RejectReason::ProtocolError),
+            (false, Some(id)) if self.uuids.values().any(|&u| u == id) => {
+                return self.reject(peer, RejectReason::IdTaken);
+            }
+            (false, id) => id,
+        };
+        // Two players with one name would be hard to tell apart.
         if self.game.world.players().any(|(_, p)| p.name.eq_ignore_ascii_case(&name)) {
             return self.reject(peer, RejectReason::NameTaken);
         }
@@ -300,8 +326,12 @@ impl Server {
         self.colours.insert(player_id, (colour.unwrap_or(DEFAULT_COLOURS[player_id as usize]), colour.is_some()));
         self.game.world.set_colour(player_id, self.colour(player_id));
         // Bots have no rating or saved colour.
-        if let Some(persist) = self.persist.as_ref().filter(|_| !bot) {
-            persist.send(Job::Join { slot: player_id, name: name.clone(), mode: self.game.mode_name().into(), colour });
+        if let Some(uuid) = id {
+            self.uuids.insert(player_id, uuid);
+            if let Some(persist) = &self.persist {
+                let mode = self.game.mode_name().into();
+                persist.send(Job::Join { slot: player_id, uuid, name: name.clone(), mode, colour });
+            }
         }
 
         self.send(peer, &self.welcome(Some(player_id)));
@@ -360,6 +390,8 @@ impl Server {
     /// Takes a player out of the game and tells everyone still joined.
     fn remove_player(&mut self, player_id: u8) {
         self.game.remove_player(player_id);
+        self.uuids.remove(&player_id);
+        self.db_ids.remove(&player_id);
         self.ratings.remove(&player_id);
         self.colours.remove(&player_id);
         self.bot_skills.remove(&player_id);
@@ -685,9 +717,10 @@ impl Server {
     /// Bots have none.
     fn lookup_ratings(&self) {
         let Some(persist) = &self.persist else { return };
-        for (_, id) in self.joined().filter(|(_, id)| !self.bot_skills.contains_key(id)) {
-            let Some(p) = self.game.world.player(id) else { continue };
-            persist.send(Job::Join { slot: id, name: p.name.clone(), mode: self.game.mode_name().into(), colour: None });
+        for (&slot, &uuid) in &self.uuids {
+            let Some(p) = self.game.world.player(slot) else { continue };
+            let mode = self.game.mode_name().into();
+            persist.send(Job::Join { slot, uuid, name: p.name.clone(), mode, colour: None });
         }
     }
 
@@ -726,6 +759,7 @@ impl Server {
                     kills: row.kills,
                     deaths: row.deaths,
                     rating: self.ratings.get(&id).copied(),
+                    db_id: self.db_ids.get(&id).copied(),
                     colour: self.colour(id),
                     ping_ms: peer.round_trip_time().as_millis() as u32,
                     addr: peer.address().map_or_else(String::new, |a| a.to_string()),
@@ -794,11 +828,11 @@ impl Server {
         let Some(persist) = &self.persist else { return };
         // Bots aren't in the database: they have no ratings, and a round
         // one wins is saved without a winner.
-        let rows: Vec<_> = rows.into_iter().filter(|(id, _, _)| !self.bot_skills.contains_key(id)).collect();
+        let rows: Vec<_> = rows.into_iter().filter_map(|(id, name, r)| Some((id, self.uuids.get(&id)?, name, r))).collect();
         if rows.is_empty() {
             return;
         }
-        let name_of = |id| rows.iter().find(|(i, _, _)| *i == id).map(|(_, n, _)| n.clone());
+        let name_of = |id| rows.iter().find(|(i, _, _, _)| *i == id).map(|(_, _, n, _)| n.clone());
         persist.send(Job::Round(RoundRecord {
             map: self.game.world.map.name.clone(),
             mode: self.game.mode_name().into(),
@@ -814,7 +848,8 @@ impl Server {
             },
             players: rows
                 .iter()
-                .map(|(_, name, r)| RoundPlayer {
+                .map(|(_, uuid, name, r)| RoundPlayer {
+                    uuid: Some(**uuid),
                     name: name.clone(),
                     team: r.team,
                     kills: r.kills,
@@ -836,8 +871,9 @@ impl Server {
         let mut recoloured = Vec::new();
         while let Some(reply) = persist.try_recv() {
             match reply {
-                Reply::Joined { slot, name, rating, colour } => {
-                    if self.game.world.player(slot).is_some_and(|p| p.name == name) {
+                Reply::Joined { slot, uuid, db_id, rating, colour } => {
+                    if self.uuids.get(&slot) == Some(&uuid) {
+                        self.db_ids.insert(slot, db_id);
                         self.ratings.insert(slot, rating);
                         self.game.set_strength(slot, rating);
                         changed = true;

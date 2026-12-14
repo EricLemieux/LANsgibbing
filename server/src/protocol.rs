@@ -471,6 +471,8 @@ pub enum RejectReason {
     /// Someone in the game already has this name (case-insensitively).
     NameTaken = 5,
     Kicked = 6,
+    /// A player with the same ID is already in the game.
+    IdTaken = 7,
 }
 
 impl RejectReason {
@@ -482,6 +484,7 @@ impl RejectReason {
             4 => Self::ProtocolError,
             5 => Self::NameTaken,
             6 => Self::Kicked,
+            7 => Self::IdTaken,
             _ => return None,
         })
     }
@@ -509,12 +512,31 @@ impl Input {
     }
 }
 
+/// A person's ID, a UUID their client makes once and keeps in its settings.
+/// It's who they are in the database, so they can change their name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PlayerUuid(pub [u8; 16]);
+
+impl std::fmt::Display for PlayerUuid {
+    /// Lowercase and hyphenated, the way the database keeps it.
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        for (i, b) in self.0.iter().enumerate() {
+            if matches!(i, 4 | 6 | 8 | 10) {
+                f.write_str("-")?;
+            }
+            write!(f, "{b:02x}")?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientMsg {
     /// `colour` is None for "no choice" (NO_COLOUR on the wire). `bot` is
     /// set by bots, whose names must end with BOT_SUFFIX. `spectator` watches
-    /// without playing.
-    Hello { version: u16, name: String, colour: Option<u32>, bot: bool, spectator: bool },
+    /// without playing. `id` is None (all zeros on the wire) from bots and
+    /// spectators; a person must send one.
+    Hello { version: u16, name: String, colour: Option<u32>, bot: bool, spectator: bool, id: Option<PlayerUuid> },
     Input(Input),
 }
 
@@ -855,7 +877,9 @@ impl ClientMsg {
                 let (version, name, colour, flags) = (r.u16()?, r.str()?, r.u32()?, r.u8()?);
                 let colour = (colour <= 0xff_ffff).then_some(colour);
                 let (bot, spectator) = (flags & HELLO_BOT != 0, flags & HELLO_SPECTATOR != 0);
-                ClientMsg::Hello { version, name, colour, bot, spectator }
+                let id: [u8; 16] = r.take(16)?.try_into().unwrap();
+                let id = (id != [0; 16]).then_some(PlayerUuid(id));
+                ClientMsg::Hello { version, name, colour, bot, spectator, id }
             }
             ID_INPUT => ClientMsg::Input(Input {
                 seq: r.u32()?,
@@ -876,12 +900,13 @@ impl ClientMsg {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::default();
         match self {
-            ClientMsg::Hello { version, name, colour, bot, spectator } => {
+            ClientMsg::Hello { version, name, colour, bot, spectator, id } => {
                 w.u8(ID_HELLO);
                 w.u16(*version);
                 w.str(name);
                 w.u32(colour.unwrap_or(NO_COLOUR));
                 w.u8(flag(*bot, HELLO_BOT) | flag(*spectator, HELLO_SPECTATOR));
+                w.buf.extend_from_slice(&id.map_or([0; 16], |id| id.0));
             }
             ClientMsg::Input(i) => {
                 w.u8(ID_INPUT);
@@ -1294,10 +1319,24 @@ mod tests {
     #[test]
     fn client_msgs_round_trip() {
         let msgs = [
-            ClientMsg::Hello { version: 1, name: "ada".into(), colour: None, bot: false, spectator: false },
-            ClientMsg::Hello { version: 1, name: "bob".into(), colour: Some(0x12ab34), bot: false, spectator: false },
-            ClientMsg::Hello { version: 1, name: "Pip (bot)".into(), colour: Some(0x336699), bot: true, spectator: false },
-            ClientMsg::Hello { version: 1, name: "eye".into(), colour: None, bot: false, spectator: true },
+            ClientMsg::Hello {
+                version: 1,
+                name: "ada".into(),
+                colour: None,
+                bot: false,
+                spectator: false,
+                id: Some(PlayerUuid([7; 16])),
+            },
+            ClientMsg::Hello {
+                version: 1,
+                name: "bob".into(),
+                colour: Some(0x12ab34),
+                bot: false,
+                spectator: false,
+                id: Some(PlayerUuid([0xab; 16])),
+            },
+            ClientMsg::Hello { version: 1, name: "Pip (bot)".into(), colour: Some(0x336699), bot: true, spectator: false, id: None },
+            ClientMsg::Hello { version: 1, name: "eye".into(), colour: None, bot: false, spectator: true, id: None },
             ClientMsg::Input(Input {
                 seq: 7,
                 move_x: -1.0,
@@ -1504,14 +1543,21 @@ mod tests {
     }
 
     #[test]
+    fn uuids_print_lowercase_and_hyphenated() {
+        let id = PlayerUuid([0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b, 0x42, 0xd3, 0xa4, 0x56, 0x42, 0x66, 0x14, 0x17, 0x40, 0x00]);
+        assert_eq!(id.to_string(), "123e4567-e89b-42d3-a456-426614174000");
+    }
+
+    #[test]
     fn rejects_malformed() {
         assert!(ClientMsg::decode(&[]).is_err());
         assert!(ClientMsg::decode(&[0xff]).is_err());
-        let mut hello = ClientMsg::Hello { version: 1, name: "a".into(), colour: None, bot: false, spectator: false }.encode();
+        let mut hello =
+            ClientMsg::Hello { version: 1, name: "a".into(), colour: None, bot: false, spectator: false, id: None }.encode();
         hello.push(0);
         assert!(ClientMsg::decode(&hello).is_err(), "trailing byte");
         hello.truncate(hello.len() - 2);
-        assert!(ClientMsg::decode(&hello).is_err(), "no flags");
+        assert!(ClientMsg::decode(&hello).is_err(), "short ID");
         let mut input = ClientMsg::Input(Input::default()).encode();
         input[5..9].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(ClientMsg::decode(&input).is_err(), "NaN");

@@ -9,7 +9,7 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use rusqlite::{Connection, OptionalExtension, Params};
 
-use super::{duration, esc, kd, page, pct, query, time_html, url_part, Shared, WON};
+use super::{duration, esc, kd, page, pct, query, time_html, Shared, WON};
 
 /// Leaders need this many rounds, so one lucky round doesn't top a table.
 const MIN_ROUNDS: i64 = 5;
@@ -25,6 +25,8 @@ const DAYS: i64 = 30;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Totals {
     pub key: String,
+    /// The player's row in `players`, in a player's totals.
+    pub player: i64,
     pub rounds: i64,
     pub wins: i64,
     pub kills: i64,
@@ -43,14 +45,14 @@ impl Totals {
     }
 }
 
-/// One row per `key`, over the `match_players` rows that `filter` (a WHERE
-/// clause, or empty) keeps.
-fn totals_by(c: &Connection, key: &str, filter: &str, params: impl Params) -> rusqlite::Result<Vec<Totals>> {
+/// One row per `group` (SQL, like `key`), over the `match_players` rows
+/// that `filter` (a WHERE clause, or empty) keeps.
+fn totals_by(c: &Connection, group: &str, key: &str, filter: &str, params: impl Params) -> rusqlite::Result<Vec<Totals>> {
     let sql = format!(
         "SELECT {key}, count(*), sum({WON}), sum(mp.kills), sum(mp.deaths), sum(mp.shots),
-                sum(mp.hits), sum(mp.headshots), sum(m.ended_at - m.started_at)
+                sum(mp.hits), sum(mp.headshots), sum(m.ended_at - m.started_at), min(p.id)
          FROM match_players mp JOIN players p ON p.id = mp.player_id JOIN matches m ON m.id = mp.match_id
-         {filter} GROUP BY {key} ORDER BY count(*) DESC, {key}"
+         {filter} GROUP BY {group} ORDER BY count(*) DESC, {key}"
     );
     let mut stmt = c.prepare(&sql)?;
     let rows = stmt.query_map(params, |r| {
@@ -64,6 +66,7 @@ fn totals_by(c: &Connection, key: &str, filter: &str, params: impl Params) -> ru
             hits: r.get(6)?,
             headshots: r.get(7)?,
             secs: r.get(8)?,
+            player: r.get(9)?,
         })
     })?;
     rows.collect()
@@ -105,6 +108,7 @@ struct MapRow {
 
 struct Record {
     label: &'static str,
+    player: i64,
     name: String,
     round: i64,
     value: String,
@@ -127,7 +131,7 @@ pub(super) fn overview(c: &Connection) -> rusqlite::Result<Overview> {
         c.query_row("SELECT count(*), coalesce(sum(ended_at - started_at), 0) FROM matches", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })?;
-    let players = totals_by(c, "p.name", "", [])?;
+    let players = totals_by(c, "p.id", "p.name", "", [])?;
 
     let mut stmt = c.prepare(&format!(
         "WITH d AS (SELECT id, date(ended_at, 'unixepoch', 'localtime') AS day FROM matches)
@@ -162,11 +166,13 @@ pub(super) fn overview(c: &Connection) -> rusqlite::Result<Overview> {
     let mut records = Vec::new();
     for (label, expr, min_shots, show) in RECORDS {
         let sql = format!(
-            "SELECT p.name, mp.match_id, {expr} AS v FROM match_players mp JOIN players p ON p.id = mp.player_id
+            "SELECT p.id, p.name, mp.match_id, {expr} AS v FROM match_players mp JOIN players p ON p.id = mp.player_id
              WHERE mp.shots >= ? AND v > 0 ORDER BY v DESC, mp.match_id LIMIT 1"
         );
         let found = c
-            .query_row(&sql, [min_shots], |r| Ok(Record { label, name: r.get(0)?, round: r.get(1)?, value: show(r.get(2)?) }))
+            .query_row(&sql, [min_shots], |r| {
+                Ok(Record { label, player: r.get(0)?, name: r.get(1)?, round: r.get(2)?, value: show(r.get(3)?) })
+            })
             .optional()?;
         records.extend(found);
     }
@@ -288,7 +294,7 @@ pub(super) fn overview_html(o: &Overview) -> String {
         for (i, (v, t)) in ranked.iter().take(3).enumerate() {
             let span = if i + 1 == ranked.len().min(3) { 3 - i } else { 1 };
             let colspan = if span > 1 { format!(" colspan={span}") } else { String::new() };
-            let _ = write!(h, "<td{colspan}>{} <span class=\"muted\">{}</span></td>", player_link(&t.key), show(*v));
+            let _ = write!(h, "<td{colspan}>{} <span class=\"muted\">{}</span></td>", player_link(t.player, &t.key), show(*v));
         }
         h.push_str("</tr>");
     }
@@ -306,7 +312,7 @@ pub(super) fn overview_html(o: &Overview) -> String {
                 h,
                 r#"<tr><th scope=row>{}</th><td>{}</td><td class=n>{}</td><td class=n><a href="/matches/{3}">{3}</a></td></tr>"#,
                 r.label,
-                player_link(&r.name),
+                player_link(r.player, &r.name),
                 r.value,
                 r.round,
             );
@@ -331,13 +337,13 @@ pub(super) struct PlayerStats {
     /// Per mode, oldest first.
     ratings: Vec<(String, Vec<RatingChange>)>,
     maps: Vec<Totals>,
-    /// Other players by rounds together, with how often this player
-    /// finished ahead of and behind them.
-    rivals: Vec<(String, i64, i64, i64)>,
+    /// Other players (row and name) by rounds together, with how often this
+    /// player finished ahead of and behind them.
+    rivals: Vec<(i64, String, i64, i64, i64)>,
 }
 
 pub(super) fn player_stats(c: &Connection, id: i64) -> rusqlite::Result<Option<PlayerStats>> {
-    let Some(totals) = totals_by(c, "p.name", "WHERE mp.player_id = ?", [id])?.pop() else { return Ok(None) };
+    let Some(totals) = totals_by(c, "p.id", "p.name", "WHERE mp.player_id = ?", [id])?.pop() else { return Ok(None) };
     let mut stmt = c.prepare(
         "SELECT m.mode, m.id, mp.rating_before, mp.rating_after
          FROM match_players mp JOIN matches m ON m.id = mp.match_id WHERE mp.player_id = ? ORDER BY m.mode, m.id",
@@ -351,16 +357,16 @@ pub(super) fn player_stats(c: &Connection, id: i64) -> rusqlite::Result<Option<P
         }
         ratings.last_mut().unwrap().1.push((r.get(1)?, r.get(2)?, r.get(3)?));
     }
-    let maps = totals_by(c, "m.map", "WHERE mp.player_id = ?", [id])?;
+    let maps = totals_by(c, "m.map", "m.map", "WHERE mp.player_id = ?", [id])?;
     let mut stmt = c.prepare(
-        "SELECT p.name, count(*), sum(me.score > them.score), sum(me.score < them.score)
+        "SELECT p.id, p.name, count(*), sum(me.score > them.score), sum(me.score < them.score)
          FROM match_players me
          JOIN match_players them ON them.match_id = me.match_id AND them.player_id != me.player_id
          JOIN players p ON p.id = them.player_id
          WHERE me.player_id = ? GROUP BY them.player_id ORDER BY count(*) DESC, p.name LIMIT 10",
     )?;
     let rivals =
-        stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+        stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
     Ok(Some(PlayerStats { totals, ratings, maps, rivals }))
 }
 
@@ -426,11 +432,11 @@ pub(super) fn player_html(p: &PlayerStats) -> (String, String) {
              <div class=\"scroll\"><table><thead><tr><th>Player</th><th class=n>Rounds together</th>\
              <th class=n>Finished ahead</th><th class=n>Finished behind</th></tr></thead><tbody>",
         );
-        for (name, together, ahead, behind) in &p.rivals {
+        for (player, name, together, ahead, behind) in &p.rivals {
             let _ = write!(
                 h,
                 "<tr><td>{}</td><td class=n>{together}</td><td class=n>{ahead}</td><td class=n>{behind}</td></tr>",
-                player_link(name)
+                player_link(*player, name)
             );
         }
         h.push_str("</tbody></table></div>");
@@ -438,8 +444,8 @@ pub(super) fn player_html(p: &PlayerStats) -> (String, String) {
     (tiles, h)
 }
 
-fn player_link(name: &str) -> String {
-    format!(r#"<a href="/players/{}">{}</a>"#, url_part(name), esc(name))
+pub(super) fn player_link(player: i64, name: &str) -> String {
+    format!(r#"<a href="/players/{player}">{}</a>"#, esc(name))
 }
 
 fn plural(n: i64, word: &str) -> String {
@@ -561,11 +567,12 @@ fn line(label: &str, points: &[(f64, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::persist::tests::TempDb;
+    use crate::persist::tests::{uuid, TempDb};
     use crate::persist::{open_db, save_round, RoundPlayer, RoundRecord};
 
     fn player(name: &str, kills: u16, deaths: u16, shots: u16, hits: u16, headshots: u16) -> RoundPlayer {
-        RoundPlayer { name: name.into(), team: None, kills, deaths, score: kills as i16, shots, hits, headshots }
+        let uuid = Some(uuid(name.as_bytes()[0]));
+        RoundPlayer { uuid, name: name.into(), team: None, kills, deaths, score: kills as i16, shots, hits, headshots }
     }
 
     fn round(map: &str, ended_at: i64, winner: &str, players: Vec<RoundPlayer>) -> RoundRecord {
@@ -619,7 +626,7 @@ mod tests {
         assert_eq!(p.ratings.len(), 1);
         assert_eq!(p.ratings[0].1.len(), 3);
         assert_eq!(p.maps.iter().map(|m| (m.key.as_str(), m.rounds)).collect::<Vec<_>>(), [("arena", 2), ("vale", 1)]);
-        assert_eq!(p.rivals, [("bob".to_string(), 2, 1, 1)]);
+        assert_eq!(p.rivals, [(2, "bob".to_string(), 2, 1, 1)]);
         assert!(player_stats(&c, 99).unwrap().is_none());
     }
 }

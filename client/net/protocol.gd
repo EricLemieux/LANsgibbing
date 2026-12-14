@@ -264,6 +264,7 @@ const REJECT_BAD_NAME := 3
 const REJECT_PROTOCOL_ERROR := 4
 const REJECT_NAME_TAKEN := 5
 const REJECT_KICKED := 6
+const REJECT_ID_TAKEN := 7
 
 const SNAPSHOT_HEADER_BYTES := 10
 const SNAPSHOT_ENTITY_BYTES := 40
@@ -281,6 +282,7 @@ static func reject_text(reason: int) -> String:
 		REJECT_PROTOCOL_ERROR: return "protocol error"
 		REJECT_NAME_TAKEN: return "someone in the game already has that name"
 		REJECT_KICKED: return "an admin kicked you"
+		REJECT_ID_TAKEN: return "you're already in this game, from another window with the same settings"
 	return "unknown reason %d" % reason
 
 
@@ -320,15 +322,40 @@ static func vehicle_distance(kind: int, pos: Vector3, rot: Quaternion, p: Vector
 	return best
 
 
-## The game is never a bot, so `spectator` is the only flag it sets.
-static func encode_hello(version: int, player_name: String, colour: int = NO_COLOUR, spectator := false) -> PackedByteArray:
+## The game is never a bot, so `spectator` is the only flag it sets. `id`
+## is the player's UUID (see new_uuid); one that isn't valid goes as none.
+static func encode_hello(version: int, player_name: String, id: String, colour: int = NO_COLOUR, spectator := false) -> PackedByteArray:
 	var b := StreamPeerBuffer.new()
 	b.put_u8(ID_HELLO)
 	b.put_u16(version)
 	_put_str(b, player_name)
 	b.put_u32(colour)
 	b.put_u8(HELLO_SPECTATOR if spectator else 0)
+	var bytes := uuid_bytes(id)
+	if bytes.is_empty():
+		bytes.resize(16)
+	b.put_data(bytes)
 	return b.data_array
+
+
+## A random (version 4) UUID, lowercase and hyphenated, which is how a
+## player's settings keep it.
+static func new_uuid() -> String:
+	var b := Crypto.new().generate_random_bytes(16)
+	b[6] = b[6] & 0x0f | 0x40
+	b[8] = b[8] & 0x3f | 0x80
+	var hex := b.hex_encode()
+	return "%s-%s-%s-%s-%s" % [hex.substr(0, 8), hex.substr(8, 4), hex.substr(12, 4), hex.substr(16, 4), hex.substr(20)]
+
+
+## The 16 bytes of a hyphenated UUID, or none if `id` isn't one or is all
+## zeros (which means none on the wire).
+static func uuid_bytes(id: String) -> PackedByteArray:
+	var hex := id.replace("-", "")
+	if id.length() != 36 or hex.length() != 32 or not hex.is_valid_hex_number():
+		return PackedByteArray()
+	var bytes := hex.hex_decode()
+	return bytes if bytes.count(0) < 16 else PackedByteArray()
 
 
 ## `view_tick` is the fractional server tick other players were drawn at

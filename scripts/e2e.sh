@@ -56,9 +56,11 @@ sleep 1
 bot --server 127.0.0.1:7798 --name shooter --shoot --round-end
 wait $victim
 
-# Colours: a chosen one is saved, and comes back on a join without one.
-bot --server 127.0.0.1:7798 --name painter --colour 336699 --expect-colour 336699
-bot --server 127.0.0.1:7798 --name Painter --expect-colour 336699
+# Colours: a chosen one is saved for the player's ID, and comes back on a
+# join without one, under another name.
+painter=00000000-0000-4000-8000-0000000000a1
+bot --server 127.0.0.1:7798 --name painter --id $painter --colour 336699 --expect-colour 336699
+bot --server 127.0.0.1:7798 --name artist --id $painter --expect-colour 336699
 
 bot --server 127.0.0.1:7797 --name big
 

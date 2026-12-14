@@ -8,6 +8,7 @@
 # Options:
 #   --server HOST:PORT   default 127.0.0.1:7777
 #   --name NAME          default "bot"
+#   --id UUID            the ID to join with (default: a new one each run)
 #   --climb METRES       the walk must stand on ground at least METRES up
 #   --pickup WEAPON      then walk straight to the nearest spawner holding
 #                        WEAPON, pick it up, and swap to the other slot and
@@ -73,7 +74,7 @@ var prediction := Prediction.new()
 ## Other players as the game would draw them, a couple of ticks behind.
 var interp := Interpolation.new()
 var opts := {
-	"server": "127.0.0.1:%d" % P.DEFAULT_PORT, "name": "bot", "players": 0, "hold": 0.0,
+	"server": "127.0.0.1:%d" % P.DEFAULT_PORT, "name": "bot", "id": "", "players": 0, "hold": 0.0,
 	"shoot": false, "round_end": false, "victim": false, "bad_version": false,
 	"expect_kick": false, "strafe": false, "accuracy": 0.0, "trail": 0.0, "headshots": false,
 	"colour": P.NO_COLOUR, "expect_colour": -1, "climb": 0.0, "pickup": "", "new_map": "", "new_weapon": "",
@@ -193,6 +194,8 @@ func _initialize() -> void:
 		if phase == P.PHASE_INTERMISSION and winner == net.player_id:
 			won_round = true)
 	net.disconnected.connect(_on_disconnected)
+	if not opts.id.is_empty():
+		net.user_id = opts.id
 	if opts.bad_version:
 		net.hello_version = P.PROTOCOL_VERSION + 1
 	var parts: PackedStringArray = opts.server.rsplit(":", true, 1)
@@ -674,6 +677,9 @@ func _parse_args() -> void:
 			"--name":
 				i += 1
 				opts.name = args[i]
+			"--id":
+				i += 1
+				opts.id = args[i]
 			"--players":
 				i += 1
 				opts.players = int(args[i])

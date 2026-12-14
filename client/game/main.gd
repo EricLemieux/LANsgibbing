@@ -25,7 +25,8 @@ extends Node3D
 ##   controls.gd    input bindings
 ##
 ## Auto-connect from the command line (--colour is optional, RRGGBB hex;
-## --spectate watches instead of playing):
+## --spectate watches instead of playing; --id UUID plays as someone other
+## than the settings' player):
 ##   godot --path client -- --connect 127.0.0.1:7777 --name ada --colour 3366cc
 ##
 ## A spectator has no player of its own. It flies a free camera, or follows
@@ -137,6 +138,10 @@ var _level: Level
 
 func _ready() -> void:
     _settings.read()
+    if P.uuid_bytes(_settings.get_value("player/id")).is_empty():
+        _settings.set_value("player/id", P.new_uuid())
+        _settings.write()
+    Net.user_id = _settings.get_value("player/id")
     _build_world()
     _build_ui()
     _apply_settings()

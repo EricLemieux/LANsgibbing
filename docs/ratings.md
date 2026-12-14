@@ -2,9 +2,19 @@
 
 ## Identity
 
-Players have no accounts or passwords. A player's name (ignoring ASCII case) is
-their identity, and two people can't be in the game under one name at once.
-That suits a LAN, where nobody needs to prove who they are.
+Players have no accounts or passwords. The client makes a random UUID on its
+first run and keeps it in its settings (`player/id` in `user://settings.cfg`).
+That ID is who the player is: their rating, history and colour follow it, so
+they can change their name whenever they like. Copy the settings file to
+another machine to take the ID along. Nobody checks it, which suits a LAN,
+where nobody needs to prove who they are.
+
+Two people can't be in the game under one name (ignoring ASCII case) at once,
+and one ID can't join twice. Windows that share a settings file, like
+`just dev`'s, need `--id UUID` on the command line to play side by side.
+
+Databases from before IDs keep their players. The first time someone joins
+under one of those names, ignoring case, they take over that player's history.
 
 ## The database
 
@@ -12,8 +22,9 @@ The server keeps a SQLite database (`--db`, default `data/lansgibbing.db`;
 `--no-db` turns it off). A worker thread owns the connection, so the game loop
 never waits on it. The database holds:
 
-- `players`: each name ever seen, with first and last seen times and their
-  colour.
+- `players`: each ID ever seen, with its latest name, first and last seen
+  times and colour. Names can repeat. The bot ladder's bots and players from
+  before IDs have no ID, and their names stay unique.
 - `ratings`: per player and mode, the rating plus rounds, wins, kills, deaths,
   shots, hits and headshots.
 - `matches` and `match_players`: one row per finished round, and one per

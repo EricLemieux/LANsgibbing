@@ -18,6 +18,9 @@ const DEFAULTS := {
 	"player/colour": -1,
 	## Empty for the login name.
 	"player/name": "",
+	## The UUID the server knows us by, so we can change our name. main.gd
+	## makes one on the first run.
+	"player/id": "",
 	## host:port, or empty for this machine on the default port.
 	"player/address": "",
 	"display/window_mode": Window.MODE_WINDOWED,

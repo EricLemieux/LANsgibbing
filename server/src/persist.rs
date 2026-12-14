@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
+use crate::protocol::PlayerUuid;
 use crate::rating::{ffa_elo, team_elo, INITIAL_RATING};
 
 /// Each entry moves the schema from version `index` to `index + 1`. Append
@@ -72,10 +73,28 @@ const MIGRATIONS: &[&str] = &["
 ", "
     UPDATE ratings SET mode = 'free-for-all' WHERE mode = 'deathmatch';
     UPDATE matches SET mode = 'free-for-all' WHERE mode = 'deathmatch';
+", "
+    -- People are their client's UUID, so names needn't be unique. Players from
+    -- before UUIDs (and the ladder's bots) have none, and keep unique names.
+    CREATE TABLE new_players (
+        id INTEGER PRIMARY KEY,
+        uuid TEXT UNIQUE,
+        name TEXT NOT NULL COLLATE NOCASE,
+        created_at INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        colour INTEGER
+    );
+    INSERT INTO new_players (id, name, created_at, last_seen, colour)
+        SELECT id, name, created_at, last_seen, colour FROM players;
+    DROP TABLE players;
+    ALTER TABLE new_players RENAME TO players;
+    CREATE UNIQUE INDEX players_name_without_uuid ON players (name) WHERE uuid IS NULL;
 "];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoundPlayer {
+    /// A person's ID. Without one (the ladder's bots), the name is who they are.
+    pub uuid: Option<PlayerUuid>,
     pub name: String,
     /// Their team, in a team mode.
     pub team: Option<u8>,
@@ -104,17 +123,19 @@ pub struct RoundRecord {
 
 #[derive(Debug)]
 pub enum Job {
-    /// A player joined; record them and look up their rating. `slot` is the
-    /// in-game player ID, echoed back in the reply. A chosen `colour` is
-    /// saved; with None the saved one, if any, comes back in the reply.
-    Join { slot: u8, name: String, mode: String, colour: Option<u32> },
+    /// A player joined; record them (under their new name, if they changed
+    /// it) and look up their rating. `slot` is the in-game player ID, echoed
+    /// back in the reply with `uuid`. A chosen `colour` is saved; with None
+    /// the saved one, if any, comes back in the reply.
+    Join { slot: u8, uuid: PlayerUuid, name: String, mode: String, colour: Option<u32> },
     Round(RoundRecord),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
-    /// Answer to `Join`: the player's rating and saved colour.
-    Joined { slot: u8, name: String, rating: f64, colour: Option<u32> },
+    /// Answer to `Join`: the player's row in `players`, rating and saved
+    /// colour.
+    Joined { slot: u8, uuid: PlayerUuid, db_id: i64, rating: f64, colour: Option<u32> },
     /// New ratings, by name, for everyone in a saved round.
     RoundSaved { ratings: Vec<(String, f64)> },
 }
@@ -180,6 +201,9 @@ fn configure(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Foreign keys are off while migrating, so a migration can rebuild a table
+/// that others refer to (SQLite can't change a column's constraints in
+/// place). Each one has to leave every reference valid.
 fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
     let version = conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? as usize;
     if version > MIGRATIONS.len() {
@@ -188,29 +212,40 @@ fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
             MIGRATIONS.len()
         )));
     }
+    if version == MIGRATIONS.len() {
+        return Ok(());
+    }
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
+        let broken = tx.prepare("PRAGMA foreign_key_check")?.exists([])?;
+        if broken {
+            return Err(rusqlite::Error::InvalidParameterName(format!(
+                "migration to schema version {} broke a foreign key",
+                i + 1
+            )));
+        }
         tx.pragma_update(None, "user_version", i as u32 + 1)?;
         tx.commit()?;
         eprintln!("persist: migrated database to schema version {}", i + 1);
     }
-    Ok(())
+    conn.pragma_update(None, "foreign_keys", "ON")
 }
 
 fn run_job(conn: &mut Connection, job: Job) -> rusqlite::Result<Option<Reply>> {
     let now = unix_now();
     match job {
-        Job::Join { slot, name, mode, colour } => {
+        Job::Join { slot, uuid, name, mode, colour } => {
             let tx = conn.transaction()?;
-            let id = upsert_player(&tx, &name, now)?;
+            let id = upsert_player(&tx, Some(uuid), &name, now)?;
             let rating = rating_of(&tx, id, &mode)?;
             if let Some(c) = colour {
                 tx.execute("UPDATE players SET colour = ? WHERE id = ?", params![c, id])?;
             }
             let colour = tx.query_row("SELECT colour FROM players WHERE id = ?", [id], |r| r.get(0))?;
             tx.commit()?;
-            Ok(Some(Reply::Joined { slot, name, rating, colour }))
+            Ok(Some(Reply::Joined { slot, uuid, db_id: id, rating, colour }))
         }
         Job::Round(round) => save_round(conn, &round, now).map(Some),
     }
@@ -222,7 +257,7 @@ pub fn save_round(conn: &mut Connection, round: &RoundRecord, now: i64) -> rusql
     let tx = conn.transaction()?;
     let mut rows = Vec::new();
     for p in &round.players {
-        let id = upsert_player(&tx, &p.name, now)?;
+        let id = upsert_player(&tx, p.uuid, &p.name, now)?;
         rows.push((id, p, rating_of(&tx, id, &round.mode)?));
     }
     let winner_id = match &round.winner {
@@ -275,12 +310,44 @@ pub fn save_round(conn: &mut Connection, round: &RoundRecord, now: i64) -> rusql
     Ok(Reply::RoundSaved { ratings })
 }
 
-fn upsert_player(tx: &Transaction, name: &str, now: i64) -> rusqlite::Result<i64> {
+/// The `players` row for `uuid`, made if new, with its name brought up to
+/// date. A person new to this database takes over the row of a player from
+/// before UUIDs with their name, if there is one, and their history with it.
+/// Without a UUID, the row with that name and no UUID.
+fn upsert_player(tx: &Transaction, uuid: Option<PlayerUuid>, name: &str, now: i64) -> rusqlite::Result<i64> {
+    let Some(uuid) = uuid else {
+        return tx.query_row(
+            "INSERT INTO players (name, created_at, last_seen) VALUES (?1, ?2, ?2)
+             ON CONFLICT (name) WHERE uuid IS NULL DO UPDATE SET last_seen = ?2
+             RETURNING id",
+            params![name, now],
+            |r| r.get(0),
+        );
+    };
+    let uuid = uuid.to_string();
+    let known = tx
+        .query_row(
+            "UPDATE players SET name = ?2, last_seen = ?3 WHERE uuid = ?1 RETURNING id",
+            params![uuid, name, now],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(id) = known {
+        return Ok(id);
+    }
+    let claimed = tx
+        .query_row(
+            "UPDATE players SET uuid = ?1, name = ?2, last_seen = ?3 WHERE uuid IS NULL AND name = ?2 RETURNING id",
+            params![uuid, name, now],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(id) = claimed {
+        return Ok(id);
+    }
     tx.query_row(
-        "INSERT INTO players (name, created_at, last_seen) VALUES (?1, ?2, ?2)
-         ON CONFLICT (name) DO UPDATE SET last_seen = ?2
-         RETURNING id",
-        params![name, now],
+        "INSERT INTO players (uuid, name, created_at, last_seen) VALUES (?1, ?2, ?3, ?3) RETURNING id",
+        params![uuid, name, now],
         |r| r.get(0),
     )
 }
@@ -329,6 +396,17 @@ pub(crate) mod tests {
         }
     }
 
+    /// A made-up person's ID: `n` in every byte.
+    pub fn uuid(n: u8) -> PlayerUuid {
+        PlayerUuid([n; 16])
+    }
+
+    /// A Join for `uuid(n)`.
+    fn join(n: u8, name: &str) -> Job {
+        Job::Join { slot: n, uuid: uuid(n), name: name.into(), mode: "free-for-all".into(), colour: None }
+    }
+
+    /// Players' IDs are `uuid` of their name's first byte.
     fn round(winner: &str, players: &[(&str, i16)]) -> RoundRecord {
         RoundRecord {
             map: "arena".into(),
@@ -340,6 +418,7 @@ pub(crate) mod tests {
             players: players
                 .iter()
                 .map(|&(name, score)| RoundPlayer {
+                    uuid: Some(uuid(name.as_bytes()[0])),
                     name: name.into(),
                     team: None,
                     kills: score as u16,
@@ -357,8 +436,8 @@ pub(crate) mod tests {
     fn new_player_starts_at_initial_rating() {
         let db = TempDb::new("join");
         let p = Persist::open(&db.0).unwrap();
-        p.send(Job::Join { slot: 3, name: "ada".into(), mode: "free-for-all".into(), colour: None });
-        assert_eq!(wait(&p), Reply::Joined { slot: 3, name: "ada".into(), rating: INITIAL_RATING, colour: None });
+        p.send(join(3, "ada"));
+        assert_eq!(wait(&p), Reply::Joined { slot: 3, uuid: uuid(3), db_id: 1, rating: INITIAL_RATING, colour: None });
     }
 
     #[test]
@@ -369,10 +448,10 @@ pub(crate) mod tests {
             p.send(Job::Round(round("ada", &[("ada", 5), ("bob", 2)])));
             assert_eq!(wait(&p), Reply::RoundSaved { ratings: vec![("ada".into(), 1016.0), ("bob".into(), 984.0)] });
         }
-        // Names match case-insensitively, and the data is still there after reopening.
+        // The data is still there after reopening.
         let p = Persist::open(&db.0).unwrap();
-        p.send(Job::Join { slot: 0, name: "ADA".into(), mode: "free-for-all".into(), colour: None });
-        assert_eq!(wait(&p), Reply::Joined { slot: 0, name: "ADA".into(), rating: 1016.0, colour: None });
+        p.send(join(b'a', "ada"));
+        assert!(matches!(wait(&p), Reply::Joined { rating: 1016.0, .. }));
 
         let conn = Connection::open(&db.0).unwrap();
         let (rounds, wins, kills, shots, hits, headshots): (i64, i64, i64, i64, i64, i64) = conn
@@ -447,12 +526,72 @@ pub(crate) mod tests {
     fn colour_is_saved_and_returned_when_not_chosen() {
         let db = TempDb::new("colour");
         let p = Persist::open(&db.0).unwrap();
-        let join = |colour| Job::Join { slot: 1, name: "ada".into(), mode: "free-for-all".into(), colour };
+        let join = |colour| Job::Join { slot: 1, uuid: uuid(1), name: "ada".into(), mode: "free-for-all".into(), colour };
         p.send(join(Some(0x123456)));
         assert!(matches!(wait(&p), Reply::Joined { colour: Some(0x123456), .. }));
         p.send(join(None));
         assert!(matches!(wait(&p), Reply::Joined { colour: Some(0x123456), .. }));
         p.send(join(Some(0xabcdef)));
         assert!(matches!(wait(&p), Reply::Joined { colour: Some(0xabcdef), .. }));
+    }
+
+    #[test]
+    fn a_rename_keeps_the_player_and_names_can_repeat() {
+        let db = TempDb::new("rename");
+        let p = Persist::open(&db.0).unwrap();
+        p.send(Job::Round(round("ada", &[("ada", 5), ("bob", 2)])));
+        wait(&p);
+        p.send(join(b'a', "lovelace"));
+        let Reply::Joined { db_id, rating, .. } = wait(&p) else { panic!() };
+        assert_eq!(rating, 1016.0);
+        // Someone else can take the old name, and two people can share one.
+        p.send(join(b'c', "ada"));
+        let Reply::Joined { db_id: other, rating, .. } = wait(&p) else { panic!() };
+        assert_ne!(db_id, other);
+        assert_eq!(rating, INITIAL_RATING);
+        p.send(join(b'd', "ada"));
+        wait(&p);
+        let conn = Connection::open(&db.0).unwrap();
+        let names: Vec<String> =
+            conn.prepare("SELECT name FROM players ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(names, ["lovelace", "bob", "ada", "ada"]);
+    }
+
+    #[test]
+    fn players_without_uuids_are_their_names() {
+        let db = TempDb::new("nameonly");
+        let mut conn = open_db(&db.0).unwrap();
+        let mut r = round("skill 3 (bot)", &[("skill 3 (bot)", 5), ("skill 5 (bot)", 2)]);
+        r.players.iter_mut().for_each(|p| p.uuid = None);
+        save_round(&mut conn, &r, 1).unwrap();
+        r.players[0].name = "SKILL 3 (BOT)".into();
+        save_round(&mut conn, &r, 2).unwrap();
+        let players: i64 = conn.query_row("SELECT count(*) FROM players", [], |r| r.get(0)).unwrap();
+        assert_eq!(players, 2);
+    }
+
+    #[test]
+    fn players_from_before_uuids_are_claimed_by_name() {
+        let db = TempDb::new("claim");
+        {
+            // A database from before UUIDs, with one player who has a rating.
+            let conn = Connection::open(&db.0).unwrap();
+            conn.execute_batch(&MIGRATIONS[..7].concat()).unwrap();
+            conn.pragma_update(None, "user_version", 7).unwrap();
+            conn.execute_batch(
+                "INSERT INTO players (name, created_at, last_seen) VALUES ('ada', 1, 1);
+                 INSERT INTO ratings (player_id, mode, rating) VALUES (1, 'free-for-all', 1234);",
+            )
+            .unwrap();
+        }
+        let p = Persist::open(&db.0).unwrap();
+        p.send(join(1, "ADA"));
+        assert_eq!(wait(&p), Reply::Joined { slot: 1, uuid: uuid(1), db_id: 1, rating: 1234.0, colour: None });
+        // It's theirs now: someone else with the name is someone new.
+        p.send(join(2, "ada"));
+        assert!(matches!(wait(&p), Reply::Joined { db_id: 2, rating: INITIAL_RATING, .. }));
+        let conn = Connection::open(&db.0).unwrap();
+        let claimed: String = conn.query_row("SELECT uuid FROM players WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(claimed, "01010101-0101-0101-0101-010101010101");
     }
 }

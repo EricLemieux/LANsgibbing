@@ -172,7 +172,7 @@ fn play(
                     connected = true;
                     let version = PROTOCOL_VERSION;
                     let name = name.into();
-                    let hello = ClientMsg::Hello { version, name, colour: Some(colour), bot: true, spectator: false };
+                    let hello = ClientMsg::Hello { version, name, colour: Some(colour), bot: true, spectator: false, id: None };
                     send(host, peer, &hello);
                 }
                 EventNoRef::Disconnect { .. } if connected => return Ok(rejected),

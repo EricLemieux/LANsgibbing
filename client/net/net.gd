@@ -75,6 +75,9 @@ var player_id := -1
 var spectating := false
 ## Sent in Hello. Tests override it to exercise the server's version check.
 var hello_version := P.PROTOCOL_VERSION
+## Our UUID, which the server knows us by whatever our name. The game sets
+## the one in its settings; anything else (test bots) gets a new one each run.
+var user_id := P.new_uuid()
 ## Set when MapData arrives, before `map_loaded` fires.
 var map = null
 ## Why the last connection ended, if the client ended it.
@@ -181,7 +184,7 @@ func _process(_delta: float) -> void:
 			ENetConnection.EVENT_NONE:
 				return
 			ENetConnection.EVENT_CONNECT:
-				_peer.send(P.CH_RELIABLE, P.encode_hello(hello_version, _name, _colour, _spectate), ENetPacketPeer.FLAG_RELIABLE)
+				_peer.send(P.CH_RELIABLE, P.encode_hello(hello_version, _name, user_id, _colour, _spectate), ENetPacketPeer.FLAG_RELIABLE)
 			ENetConnection.EVENT_RECEIVE:
 				_on_packet(_peer.get_packet())
 			ENetConnection.EVENT_DISCONNECT, ENetConnection.EVENT_ERROR:

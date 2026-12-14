@@ -91,6 +91,9 @@ pub struct PlayerStatus {
     pub kills: u16,
     pub deaths: u16,
     pub rating: Option<f64>,
+    /// Their row in the database's `players`, once it has answered. Bots
+    /// have none.
+    pub db_id: Option<i64>,
     /// 0x00RRGGBB.
     pub colour: u32,
     pub ping_ms: u32,
@@ -183,7 +186,7 @@ fn router(state: Shared) -> Router {
         .route("/leaderboard", get(leaderboard))
         .route("/matches", get(matches))
         .route("/matches/{id}", get(match_detail))
-        .route("/players/{name}", get(player))
+        .route("/players/{id}", get(player))
         .route("/stats", get(stats::stats))
         .route("/htmx.min.js", get(htmx))
         .layer(middleware::from_fn_with_state(state.clone(), login))
@@ -350,10 +353,9 @@ fn live_html(s: &AppState) -> String {
         if team_mode { "<th>Team</th>" } else { "" },
     );
     for p in &st.players {
-        let name = if s.db.is_some() {
-            format!(r#"<a href="/players/{}">{}</a>"#, url_part(&p.name), esc(&p.name))
-        } else {
-            esc(&p.name)
+        let name = match p.db_id.filter(|_| s.db.is_some()) {
+            Some(id) => stats::player_link(id, &p.name),
+            None => esc(&p.name),
         };
         let name = format!("{}{name}", swatch(p.colour));
         let state = if p.alive { format!("{} hp", p.health) } else { r#"<span class="down">dead</span>"#.into() };
@@ -742,20 +744,20 @@ fn forbidden() -> Response {
 async fn leaderboard(State(s): State<Shared>) -> Response {
     let rows = query(&s, |c| {
         let mut stmt = c.prepare(
-            "SELECT r.mode, p.name, r.rating, r.rounds, r.wins, r.kills, r.deaths, r.shots, r.hits, r.headshots
+            "SELECT r.mode, p.id, p.name, r.rating, r.rounds, r.wins, r.kills, r.deaths, r.shots, r.hits, r.headshots
              FROM ratings r JOIN players p ON p.id = r.player_id
              ORDER BY r.mode, r.rating DESC, p.name",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, f64>(2)?,
-                r.get::<_, i64>(3)?,
+                (r.get::<_, i64>(1)?, r.get::<_, String>(2)?),
+                r.get::<_, f64>(3)?,
                 r.get::<_, i64>(4)?,
                 r.get::<_, i64>(5)?,
                 r.get::<_, i64>(6)?,
-                (r.get::<_, i64>(7)?, r.get::<_, i64>(8)?, r.get::<_, i64>(9)?),
+                r.get::<_, i64>(7)?,
+                (r.get::<_, i64>(8)?, r.get::<_, i64>(9)?, r.get::<_, i64>(10)?),
             ))
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -771,7 +773,7 @@ async fn leaderboard(State(s): State<Shared>) -> Response {
     }
     let mut mode = None;
     let mut rank = 0;
-    for (m, name, rating, rounds, wins, kills, deaths, (shots, hits, headshots)) in &rows {
+    for (m, (player, name), rating, rounds, wins, kills, deaths, (shots, hits, headshots)) in &rows {
         if mode != Some(m) {
             if mode.is_some() {
                 h.push_str("</tbody></table>");
@@ -789,9 +791,8 @@ async fn leaderboard(State(s): State<Shared>) -> Response {
         rank += 1;
         let _ = write!(
             h,
-            r#"<tr><td class=n>{rank}</td><td><a href="/players/{}">{}</a></td><td class=n>{rating:.0}</td><td class=n>{rounds}</td><td class=n>{wins}</td><td class=n>{kills}</td><td class=n>{deaths}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{}</td></tr>"#,
-            url_part(name),
-            esc(name),
+            r#"<tr><td class=n>{rank}</td><td>{}</td><td class=n>{rating:.0}</td><td class=n>{rounds}</td><td class=n>{wins}</td><td class=n>{kills}</td><td class=n>{deaths}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{}</td></tr>"#,
+            stats::player_link(*player, name),
             kd(*kills, *deaths),
             pct(*hits, *shots),
             pct(*headshots, *hits),
@@ -813,7 +814,8 @@ struct MatchRow {
     mode: String,
     started_at: i64,
     ended_at: i64,
-    winner: Option<String>,
+    /// The winner's row in `players` and name.
+    winner: Option<(i64, String)>,
     winning_team: Option<u8>,
     players: i64,
 }
@@ -828,7 +830,7 @@ impl MatchRow {
 }
 
 const MATCH_COLUMNS: &str = "m.id, m.map, m.mode, m.started_at, m.ended_at, w.name,
-    (SELECT count(*) FROM match_players mp WHERE mp.match_id = m.id), m.winning_team
+    (SELECT count(*) FROM match_players mp WHERE mp.match_id = m.id), m.winning_team, w.id
     FROM matches m LEFT JOIN players w ON w.id = m.winner_id";
 
 fn match_row(r: &rusqlite::Row) -> rusqlite::Result<MatchRow> {
@@ -838,7 +840,7 @@ fn match_row(r: &rusqlite::Row) -> rusqlite::Result<MatchRow> {
         mode: r.get(2)?,
         started_at: r.get(3)?,
         ended_at: r.get(4)?,
-        winner: r.get(5)?,
+        winner: r.get::<_, Option<i64>>(8)?.zip(r.get(5)?),
         players: r.get(6)?,
         winning_team: r.get(7)?,
     })
@@ -901,14 +903,14 @@ async fn match_detail(State(s): State<Shared>, Path(id): Path<i64>) -> Response 
         let Some(m) = c.query_row(&sql, [id], match_row).optional()? else { return Ok(None) };
         let mut stmt = c.prepare(
             "SELECT p.name, mp.score, mp.kills, mp.deaths, mp.rating_before, mp.rating_after, mp.shots, mp.hits,
-                    mp.headshots, mp.team
+                    mp.headshots, mp.team, p.id
              FROM match_players mp JOIN players p ON p.id = mp.player_id
              WHERE mp.match_id = ? ORDER BY mp.team, mp.score DESC, mp.kills DESC, p.name",
         )?;
         let players = stmt
             .query_map([id], |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
+                    (r.get::<_, i64>(10)?, r.get::<_, String>(0)?),
                     r.get::<_, i64>(1)?,
                     r.get::<_, i64>(2)?,
                     r.get::<_, i64>(3)?,
@@ -943,7 +945,7 @@ async fn match_detail(State(s): State<Shared>, Path(id): Path<i64>) -> Response 
          <th class=n>Accuracy</th><th class=n>Headshots</th><th class=n>Rating</th><th class=n>Change</th></tr></thead><tbody>",
         if team_mode { "<th>Team</th>" } else { "" },
     );
-    for (name, score, kills, deaths, before, after, (shots, hits, headshots), team) in &players {
+    for ((player, name), score, kills, deaths, before, after, (shots, hits, headshots), team) in &players {
         let team = match team.and_then(|t| TEAMS.get(t as usize)) {
             Some(&(team, colour)) => format!("<td>{}{team}</td>", swatch(colour)),
             None if team_mode => "<td>-</td>".into(),
@@ -951,9 +953,8 @@ async fn match_detail(State(s): State<Shared>, Path(id): Path<i64>) -> Response 
         };
         let _ = write!(
             h,
-            r#"<tr><td><a href="/players/{}">{}</a></td>{team}<td class=n>{score}</td><td class=n>{kills}</td><td class=n>{deaths}</td><td class=n>{}</td><td class=n>{headshots}</td><td class=n>{after:.0}</td><td class=n>{}</td></tr>"#,
-            url_part(name),
-            esc(name),
+            r#"<tr><td>{}</td>{team}<td class=n>{score}</td><td class=n>{kills}</td><td class=n>{deaths}</td><td class=n>{}</td><td class=n>{headshots}</td><td class=n>{after:.0}</td><td class=n>{}</td></tr>"#,
+            stats::player_link(*player, name),
             pct(*hits, *shots),
             delta_html(*before, *after),
         );
@@ -962,18 +963,11 @@ async fn match_detail(State(s): State<Shared>, Path(id): Path<i64>) -> Response 
     page(&format!("Round {}", m.id), &h).into_response()
 }
 
-async fn player(State(s): State<Shared>, Path(name): Path<String>) -> Response {
-    let lookup = name.clone();
+async fn player(State(s): State<Shared>, Path(id): Path<i64>) -> Response {
     let found = query(&s, move |c| {
-        let Some((id, name, created, seen, colour)) = c
-            .query_row("SELECT id, name, created_at, last_seen, colour FROM players WHERE name = ?", [&lookup], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, Option<u32>>(4)?,
-                ))
+        let Some((name, created, seen, colour)) = c
+            .query_row("SELECT name, created_at, last_seen, colour FROM players WHERE id = ?", [id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<u32>>(3)?))
             })
             .optional()?
         else {
@@ -1022,7 +1016,7 @@ async fn player(State(s): State<Shared>, Path(name): Path<String>) -> Response {
     .await;
     let (name, created, seen, colour, ratings, recent, stats) = match found {
         Ok(Some(found)) => found,
-        Ok(None) => return not_found(&format!("No player is called {}.", esc(&name))),
+        Ok(None) => return not_found(&format!("There's no player {id}.")),
         Err(e) => return *e,
     };
     let mut h = format!(
@@ -1322,19 +1316,6 @@ fn esc(s: &str) -> String {
     out
 }
 
-/// Percent-encodes everything but unreserved characters, for a path segment.
-fn url_part(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
-}
-
 /// m:ss, or h:mm:ss from an hour up.
 fn clock(secs: i64) -> String {
     let secs = secs.max(0);
@@ -1376,9 +1357,9 @@ fn duration(secs: i64) -> String {
     }
 }
 
-fn winner_html(winner: &Option<String>) -> String {
+fn winner_html(winner: &Option<(i64, String)>) -> String {
     match winner {
-        Some(name) => format!(r#"<a href="/players/{}">{}</a>"#, url_part(name), esc(name)),
+        Some((player, name)) => stats::player_link(*player, name),
         None => "<span class=\"muted\">draw</span>".into(),
     }
 }
@@ -1418,9 +1399,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn escapes_html_and_urls() {
+    fn escapes_html() {
         assert_eq!(esc(r#"<a href="x">'&'</a>"#), "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;");
-        assert_eq!(url_part("a b/c?é"), "a%20b%2Fc%3F%C3%A9");
     }
 
     #[test]

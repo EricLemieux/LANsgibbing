@@ -69,6 +69,7 @@ pub fn play(
             .scores
             .iter()
             .map(|(&id, r)| RoundPlayer {
+                uuid: None,
                 name: bots[id as usize].0.clone(),
                 team: None,
                 kills: r.kills,

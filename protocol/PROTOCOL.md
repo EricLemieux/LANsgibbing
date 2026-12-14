@@ -1003,15 +1003,22 @@ spectator flags gets `Reject(ProtocolError)`.
 
 | ID | Name | Ch | Fields |
 |---|---|---|---|
-| 0x01 | `Hello` | 1 | `u16 version`, `str name`, `u32 colour`, `u8 flags` (bit 0: bot, bit 1: spectator) |
+| 0x01 | `Hello` | 1 | `u16 version`, `str name`, `u32 colour`, `u8 flags` (bit 0: bot, bit 1: spectator), `u8×16 id` |
 | 0x10 | `Input` | 0 | `u32 seq`, `f32 move_x`, `f32 move_y`, `f32 yaw`, `f32 pitch`, `u16 buttons`, `u32 view_tick`, `u8 view_frac` |
 
 `Hello` must be the first message. The server answers with `Welcome` or
 `Reject`.
 
+`Hello.id` is the player's UUID, its 16 bytes in the order they're written.
+All zeros means none. The client makes one on its first run and keeps it;
+the database knows a person by it, not their name, so names can change. A
+person (neither flag) must send one, or gets `Reject(ProtocolError)`, and
+one already in the game gets `Reject(IdTaken)`. The server ignores a bot's
+or spectator's.
+
 Colours are `0x00RRGGBB`. `Hello.colour` is the player's chosen model colour,
 or `0xFFFFFFFF` for "no choice". The server saves a chosen colour for the
-name. With no choice it starts the player on a default (a fixed palette
+player's ID. With no choice it starts the player on a default (a fixed palette
 indexed by player ID), then switches to the saved colour, if there is one,
 with `PlayerColour` once the database answers. `flags` bit 0 says the
 client is a bot (see Bots), and bit 1 that it only watches (see
@@ -1123,7 +1130,7 @@ drops one whose counts don't match its own parse of the map.
 over `MAX_NAME_BYTES`, a space at either end, control characters, or
 against the rule for bots' names in Bots), 4 protocol error, 5 name taken
 (someone in the game has the same name, ignoring ASCII case), 6 kicked by
-an admin. The server disconnects the peer right after sending it.
+an admin, 7 ID taken (someone in the game has the same `Hello.id`). The server disconnects the peer right after sending it.
 `Kicked` and `ProtocolError` (flooding) can also arrive after `Welcome`;
 the server then sends `PlayerLeft` for that player to everyone else.
 

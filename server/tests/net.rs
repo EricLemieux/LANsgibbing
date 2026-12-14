@@ -5,7 +5,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use lansgibbing_server::protocol::{
-    is_bot_name, ClientMsg, Input, KillCause, RejectReason, ServerMsg, Weapon, BTN_FIRE, BTN_ZOOM, CHANNEL_COUNT,
+    is_bot_name, ClientMsg, Input, KillCause, PlayerUuid, RejectReason, ServerMsg, Weapon, BTN_FIRE, BTN_ZOOM, CHANNEL_COUNT,
     DEFAULT_COLOURS, CH_RELIABLE, CH_UNRELIABLE, MAX_SPECTATORS, MOVE_SPEED, PHASE_COUNTDOWN, PROTOCOL_VERSION, TICK_RATE,
 };
 use lansgibbing_server::bot::{self, NavCache};
@@ -87,6 +87,19 @@ fn start_full(
     (addr, http)
 }
 
+/// A person's ID made from their name, so each name gets its own.
+fn uuid_of(name: &str) -> PlayerUuid {
+    let mut id = [0xff; 16];
+    id[..name.len()].copy_from_slice(name.as_bytes());
+    PlayerUuid(id)
+}
+
+/// A Hello, with an ID from `uuid_of` for a person.
+fn hello_msg(version: u16, name: &str, colour: Option<u32>, bot: bool, spectator: bool) -> ClientMsg {
+    let id = (!bot && !spectator).then(|| uuid_of(name));
+    ClientMsg::Hello { version, name: name.into(), colour, bot, spectator, id }
+}
+
 struct Client {
     host: Host<UdpSocket>,
     peer: PeerID,
@@ -141,7 +154,7 @@ impl Client {
     }
 
     fn hello(&mut self, name: &str) -> u8 {
-        self.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour: None, bot: false, spectator: false });
+        self.send(&hello_msg(PROTOCOL_VERSION, name, None, false, false));
         self.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Welcome { .. })));
         match self.inbox.iter().find(|m| matches!(m, ServerMsg::Welcome { .. })) {
             Some(&ServerMsg::Welcome { player_id: Some(player_id), .. }) => player_id,
@@ -151,7 +164,7 @@ impl Client {
 
     /// Says Hello as a spectator and waits for the Welcome.
     fn spectate(&mut self, name: &str) {
-        self.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour: None, bot: false, spectator: true });
+        self.send(&hello_msg(PROTOCOL_VERSION, name, None, false, true));
         self.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Welcome { .. })));
         assert!(self.inbox.iter().any(|m| matches!(m, ServerMsg::Welcome { player_id: None, .. })), "{:?}", self.inbox);
     }
@@ -249,7 +262,7 @@ fn second_player_sees_join_and_leave() {
 fn rejects_wrong_version() {
     let addr = start_server();
     let mut c = Client::connect(addr);
-    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION + 1, name: "x".into(), colour: None, bot: false, spectator: false });
+    c.send(&hello_msg(PROTOCOL_VERSION + 1, "x", None, false, false));
     c.wait_until(|c| c.disconnected);
     assert_eq!(c.inbox, vec![ServerMsg::Reject(RejectReason::VersionMismatch)]);
 }
@@ -258,7 +271,7 @@ fn rejects_wrong_version() {
 fn rejects_bad_name() {
     let addr = start_server();
     let mut c = Client::connect(addr);
-    c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: String::new(), colour: None, bot: false, spectator: false });
+    c.send(&hello_msg(PROTOCOL_VERSION, "", None, false, false));
     c.wait_until(|c| c.disconnected);
     assert_eq!(c.inbox, vec![ServerMsg::Reject(RejectReason::BadName)]);
 }
@@ -283,7 +296,7 @@ fn rejects_when_full() {
         })
         .collect();
     let mut extra = Client::connect(addr);
-    extra.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: "late".into(), colour: None, bot: false, spectator: false });
+    extra.send(&hello_msg(PROTOCOL_VERSION, "late", None, false, false));
     extra.wait_until(|c| c.disconnected);
     assert_eq!(extra.inbox, vec![ServerMsg::Reject(RejectReason::ServerFull)]);
     clients.iter_mut().for_each(Client::pump);
@@ -339,13 +352,13 @@ fn spectators_have_a_limit_of_their_own_and_arent_bots() {
         })
         .collect();
     let mut extra = Client::connect(addr);
-    extra.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: "late".into(), colour: None, bot: false, spectator: true });
+    extra.send(&hello_msg(PROTOCOL_VERSION, "late", None, false, true));
     extra.wait_until(|c| c.disconnected);
     assert_eq!(extra.inbox, vec![ServerMsg::Reject(RejectReason::ServerFull)]);
     // Players still get in.
     Client::connect(addr).hello("ada");
     let mut bot = Client::connect(addr);
-    bot.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: "x (bot)".into(), colour: None, bot: true, spectator: true });
+    bot.send(&hello_msg(PROTOCOL_VERSION, "x (bot)", None, true, true));
     bot.wait_until(|c| c.disconnected);
     assert_eq!(bot.inbox, vec![ServerMsg::Reject(RejectReason::ProtocolError)]);
     eyes.iter_mut().for_each(Client::pump);
@@ -419,9 +432,30 @@ fn rejects_duplicate_name() {
     let mut a = Client::connect(addr);
     a.hello("ada");
     let mut b = Client::connect(addr);
-    b.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: "ADA".into(), colour: None, bot: false, spectator: false });
+    b.send(&hello_msg(PROTOCOL_VERSION, "ADA", None, false, false));
     b.wait_until(|c| c.disconnected);
     assert_eq!(b.inbox, vec![ServerMsg::Reject(RejectReason::NameTaken)]);
+}
+
+#[test]
+fn people_need_an_id_of_their_own() {
+    let addr = start_server();
+    let mut a = Client::connect(addr);
+    a.hello("ada");
+    let hello = |name: &str, id| ClientMsg::Hello {
+        version: PROTOCOL_VERSION,
+        name: name.into(),
+        colour: None,
+        bot: false,
+        spectator: false,
+        id,
+    };
+    for (id, reason) in [(Some(uuid_of("ada")), RejectReason::IdTaken), (None, RejectReason::ProtocolError)] {
+        let mut b = Client::connect(addr);
+        b.send(&hello("bob", id));
+        b.wait_until(|c| c.disconnected);
+        assert_eq!(b.inbox, vec![ServerMsg::Reject(reason)]);
+    }
 }
 
 /// A database file under the temp dir, deleted with its WAL files on drop.
@@ -608,18 +642,18 @@ fn admin_ends_round_and_shows_history() {
     let rounds = wait_for_page(web, "/matches", |b| b.contains("/matches/1"));
     assert!(rounds.contains("draw"), "{rounds}");
     let round = http(web, "GET", "/matches/1", false).1;
-    assert!(round.contains("/players/ada") && round.contains("/players/bob"), "{round}");
+    assert!(round.contains(r#"/players/1">ada<"#) && round.contains(r#"/players/2">bob<"#), "{round}");
     let board = http(web, "GET", "/leaderboard", false).1;
     assert!(board.contains("ada") && board.contains(">1000<"), "{board}");
-    let (status, profile) = http(web, "GET", "/players/ADA", false);
+    let (status, profile) = http(web, "GET", "/players/1", false);
     assert_eq!(status, 200);
     assert!(profile.contains("<h1>ada</h1>") && profile.contains("/matches/1"), "{profile}");
     assert!(profile.contains("Rivals") && profile.contains("<svg class=\"chart\""), "{profile}");
-    assert_eq!(http(web, "GET", "/players/nobody", false).0, 404);
+    assert_eq!(http(web, "GET", "/players/99", false).0, 404);
     assert_eq!(http(web, "GET", "/matches/99", false).0, 404);
     let (status, stats) = http(web, "GET", "/stats", false);
     assert_eq!(status, 200);
-    assert!(stats.contains("<dt>Rounds</dt><dd>1</dd>") && stats.contains("/players/ada"), "{stats}");
+    assert!(stats.contains("<dt>Rounds</dt><dd>1</dd>") && stats.contains(r#"/players/1">ada<"#), "{stats}");
 }
 
 #[test]
@@ -777,8 +811,10 @@ fn flooding_client_is_disconnected() {
 fn colours_are_chosen_saved_and_restored() {
     let db = TempDb::new("colour");
     let addr = start_server_full(OPEN_MAP, 20, Some(&db.0));
+    // The ID goes with the name ignoring case, so "ADA" is ada renamed.
     let hello = |c: &mut Client, name: &str, colour| {
-        c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour, bot: false, spectator: false });
+        let id = Some(uuid_of(&name.to_lowercase()));
+        c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour, bot: false, spectator: false, id });
         c.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::Welcome { .. })));
     };
     let mut watcher = Client::connect(addr);
@@ -801,8 +837,8 @@ fn colours_are_chosen_saved_and_restored() {
     watcher.wait_until(|c| c.inbox.contains(&ServerMsg::PlayerLeft { player_id: a_id }));
     watcher.take();
 
-    // Rejoining without choosing starts on the default, then switches to the
-    // saved colour once the database answers.
+    // Rejoining without choosing, under another name, starts on the
+    // default, then switches to the saved colour once the database answers.
     let mut a = Client::connect(addr);
     hello(&mut a, "ADA", None);
     a.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::PlayerColour { colour: 0x112233, .. })));
@@ -1079,7 +1115,7 @@ fn bot_names_end_in_bot_and_nobody_elses_do() {
     let addr = start_server();
     for (name, bot) in [("ada (bot)", false), ("ADA (BOT)", false), ("ada", true)] {
         let mut c = Client::connect(addr);
-        c.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, name: name.into(), colour: None, bot, spectator: false });
+        c.send(&hello_msg(PROTOCOL_VERSION, name, None, bot, false));
         c.wait_until(|c| c.disconnected);
         assert_eq!(c.inbox, vec![ServerMsg::Reject(RejectReason::BadName)], "{name}");
     }

@@ -36,7 +36,8 @@ walk name:
 spectate addr="127.0.0.1:7777" name="spectator":
     godot --path client -- --connect {{addr}} --name {{name}} --spectate
 
-# Clients are named dev1, dev2, ... Extra args go to the server, e.g.
+# Clients are named dev1, dev2, ..., each with an ID of its own, since they
+# share one settings file. Extra args go to the server, e.g.
 # `just dev 3 --map maps/dust2.map`; bots fill the rest of a 4-player lobby
 # (`--lobby 0` for none). Closing every window or Ctrl-C stops it all.
 # Local playtest: build and start a server, then open CLIENTS windows that join it
@@ -61,7 +62,7 @@ dev clients="1" *args:
         # Tile 960x540 windows two to a row.
         x=$(( (i - 1) % 2 * 960 )); y=$(( (i - 1) / 2 * 560 ))
         godot --path client --windowed --resolution 960x540 --position $x,$y \
-            -- --connect 127.0.0.1:7777 --name dev$i & clients+=($!)
+            -- --connect 127.0.0.1:7777 --name dev$i --id $(printf '00000000-0000-4000-8000-%012d' $i) & clients+=($!)
         pids+=($!)
     done
     if (( ${#clients[@]} )); then
