@@ -28,6 +28,7 @@ you are. Names ending in `(bot)` are for bots.
 | Swap weapons | Q or mouse wheel | Y |
 | Reload | R | B |
 | Throw a grenade | G | LB |
+| First or third person | V | D-pad up |
 | Scores | Tab | Back |
 | Menu | Escape | Start |
 
@@ -39,6 +40,11 @@ Everyone hears your footsteps from where you are. Sprinting is loud, and
 crouched you hardly make a sound. Shots far off reach you as a dull boom, and a
 near miss snaps past your ear. There's no hit marker or kill sound; you
 hear your bullets land.
+
+Third person puts the camera behind your right shoulder, looking at whatever
+your aim is on, so the crosshair still shows where your shots land. Zooming
+looks through your own eyes until you let go. The Escape menu's
+Graphics tab has the same switch.
 
 The Escape menu rebinds every action and holds the rest of the settings,
 sound volume among them.
@@ -171,4 +177,5 @@ watch without playing. The same controls fly a free camera through walls:
 move goes along the view, jump rises, crouch sinks and sprint goes faster.
 Fire follows the next player and zoom the one before, going round every
 player and back to the free camera. Interact flies free at once, and swap
-switches between a player's own view and over their shoulder.
+(or the third-person key) switches between a player's own view and over
+their shoulder.

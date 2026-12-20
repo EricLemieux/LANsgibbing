@@ -1,7 +1,8 @@
 extends Camera3D
 ## The view, and your own gun in front of it. main.gd places it each frame,
-## at your eye (first_person), behind the vehicle you're in (chase), or
-## looking where you aim over one with a gun that you drive (aim_chase), then
+## at your eye (first_person), behind you on foot (third_person), behind the
+## vehicle you're in (chase), or looking where you aim over one with a gun
+## that you drive (aim_chase), then
 ## update() adds the zoom, recoil and shake on top and moves the gun.
 ## Recoil and shake only move what's drawn: where you aim is main.gd's _yaw
 ## and _pitch.
@@ -127,6 +128,15 @@ const CHASE_ELEVATION := 0.35
 const AIM_LOOK_HEIGHT := 1.5
 const AIM_BACK := 2.0
 const TURRET_TILT := 0.2
+## Third person, the camera sits THIRD_OFFSET from your eye (right, up and
+## back along your aim), pulled in front of any wall in the way, and turns
+## to look at what your aim is on, up to THIRD_LOOK_RANGE metres off, so the
+## crosshair is where your shots go. How far off that is eases at
+## THIRD_EASE per second (in proportion, so near and far ease alike), so the
+## view doesn't jump as the aim crosses an edge.
+const THIRD_OFFSET := Vector3(0.6, 0.3, 2.5)
+const THIRD_LOOK_RANGE := 200.0
+const THIRD_EASE := 15.0
 
 ## The field of view in degrees when not zoomed.
 var base_fov := 75.0
@@ -163,6 +173,9 @@ var _sway := 0.0
 var _run := 0.0
 var _blur: ShaderMaterial
 var _blur_rect: ColorRect
+## How far off the point third person looks at is, or 0 when it last placed
+## the camera some other way.
+var _look_distance := 0.0
 
 
 func _ready() -> void:
@@ -200,6 +213,24 @@ func _ready() -> void:
 func first_person(eye: Vector3, yaw: float, pitch: float) -> void:
 	position = eye
 	rotation = Vector3(pitch, yaw, 0.0)
+	_look_distance = 0.0
+
+
+## Looks from behind and over the right shoulder of someone whose eye is at
+## `eye`, at what they aim at along `yaw` and `pitch`.
+func third_person(eye: Vector3, yaw: float, pitch: float, delta: float) -> void:
+	var view := Basis.from_euler(Vector3(pitch, yaw, 0.0))
+	var ahead := view * Vector3.FORWARD
+	var hit: float = Net.map.raycast(eye, ahead, THIRD_LOOK_RANGE) if Net.map != null else THIRD_LOOK_RANGE
+	hit = maxf(hit, 0.5)
+	if _look_distance <= 0.0:
+		_look_distance = hit
+	_look_distance = exp(lerpf(log(_look_distance), log(hit), minf(THIRD_EASE * delta, 1.0)))
+	var offset := view * THIRD_OFFSET
+	var reach := offset.length()
+	var room: float = Net.map.raycast(eye, offset / reach, reach) if Net.map != null else reach
+	position = eye + offset / reach * maxf(room - 0.3, 0.0)
+	look_at(eye + ahead * _look_distance)
 
 
 ## Follows vehicle `v` (as interpolation samples it) from behind and above,
@@ -213,6 +244,7 @@ func chase(v: Dictionary, yaw: float, pitch: float) -> void:
 	at.y = maxf(at.y, 0.3)
 	position = at
 	look_at(target)
+	_look_distance = 0.0
 
 
 ## Looks along `yaw` and `pitch` from behind and above vehicle `v` (as
@@ -233,6 +265,7 @@ func aim_chase(v: Dictionary, yaw: float, pitch: float) -> void:
 	at.y = maxf(at.y, 0.3)
 	position = at
 	rotation = Vector3(pitch, yaw, 0.0)
+	_look_distance = 0.0
 
 
 ## Once placed for this frame: tips and shakes the view, zooms in or out,

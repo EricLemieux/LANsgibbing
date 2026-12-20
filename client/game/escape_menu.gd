@@ -44,6 +44,9 @@ var _rename_row: Control
 var _rename_field: LineEdit
 var _rename_status: Label
 var _resolution: OptionButton
+## The third-person box, which the third_person action also flips, so
+## open() sets it again.
+var _third_person: CheckBox
 ## Every binding button: [button, action, device, slot].
 var _binding_buttons: Array = []
 ## The binding being changed: {button, action, device, slot}, or empty.
@@ -97,6 +100,8 @@ func open() -> void:
 	_set_rename_status("", UiTheme.MUTED)
 	_fill_resolutions()
 	_refresh_bindings()
+	_third_person.set_pressed_no_signal(settings.get_value("display/third_person"))
+	_third_person.text = "On" if _third_person.button_pressed else "Off"
 	_root.show()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_focus_page()
@@ -337,6 +342,9 @@ func _graphics_tab() -> Control:
 	_row(grid, "Frame rate limit", _choice("display/max_fps", limits))
 	_row(grid, "Field of view", _slider("display/fov", 60, 110, 1, _fov_text),
 		"How far the view reaches top to bottom when not zoomed.")
+	_third_person = _check("display/third_person")
+	_row(grid, "Third person", _third_person,
+		"See yourself from behind on foot. Zooming looks through your own eyes.")
 	_row(grid, "Frame and network stats", _check("display/show_stats"))
 
 	_heading(grid, "Quality")

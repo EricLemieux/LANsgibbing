@@ -41,6 +41,9 @@ const DEFAULTS := {
 	## Vertical, in degrees, when not zoomed.
 	"display/fov": 75.0,
 	"display/show_stats": true,
+	## Your own view from behind and over the shoulder on foot, not through
+	## your eyes. The third_person action flips it.
+	"display/third_person": false,
 	## Times the usual blood and gibs; 0 is none.
 	"display/gore": 1.0,
 	## Every sound, from 0 (silent) to 1.

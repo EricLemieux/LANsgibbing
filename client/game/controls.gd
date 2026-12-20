@@ -4,8 +4,8 @@ extends RefCounted
 ## WASD and mouse, space jumps, click fires, holding right click zooms, E
 ## picks up a weapon or gets into or out of a vehicle (whichever is nearer),
 ## Q or the mouse wheel swaps weapons, R reloads, G throws a grenade,
-## holding Shift sprints, holding Ctrl crouches, Tab shows scores, Escape
-## opens the menu. Driving, W and S drive
+## holding Shift sprints, holding Ctrl crouches, V switches between first
+## and third person, Tab shows scores, Escape opens the menu. Driving, W and S drive
 ## and reverse (a plane's S brakes, and with neither held in the air it
 ## cruises), A and D steer (a tank turns on the spot, a plane rolls), and the
 ## mouse looks around. A tank's turret and a plane's nose turn to where you
@@ -13,7 +13,8 @@ extends RefCounted
 ## fires, left trigger zooms, A jumps, X interacts, Y swaps, B reloads, LB
 ## throws a grenade, clicking the left stick sprints until you stop going
 ## forward, clicking the right stick
-## crouches or stands back up, Back shows scores, Start opens the menu;
+## crouches or stands back up, D-pad up switches between first and third
+## person, Back shows scores, Start opens the menu;
 ## driving, the left stick steers, the right trigger drives, the left
 ## trigger reverses and the right bumper fires.
 ##
@@ -21,7 +22,8 @@ extends RefCounted
 ## view, jump to rise, crouch to sink and sprint to go faster. Fire follows
 ## the next player and zoom the one before, going round every player and
 ## back to the free camera; interact flies free at once, and swap switches
-## between seeing through the player's eyes and over their shoulder.
+## between seeing through the player's eyes and over their shoulder, as
+## does the third-person key.
 ##
 ## Those are the defaults. The Escape menu rebinds everything in NAMES, and
 ## settings.gd keeps the bindings that differ from them, under [keys] and
@@ -46,7 +48,8 @@ const SECTIONS := ["keys", "buttons"]
 const NAMES := {
 	"move_forward": "Move forward", "move_back": "Move back", "move_left": "Move left", "move_right": "Move right",
 	"jump": "Jump", "crouch": "Crouch", "sprint": "Sprint", "fire": "Fire", "zoom": "Zoom",
-	"swap": "Swap weapon", "reload": "Reload", "throw": "Throw grenade", "interact": "Pick up / get in or out", "scoreboard": "Scores",
+	"swap": "Swap weapon", "reload": "Reload", "throw": "Throw grenade", "interact": "Pick up / get in or out",
+	"third_person": "First / third person", "scoreboard": "Scores",
 	"accelerate": "Drive", "reverse": "Reverse / brake", "steer_left": "Steer left", "steer_right": "Steer right",
 	"vehicle_fire": "Vehicle gun",
 }
@@ -102,6 +105,7 @@ static func defaults() -> Dictionary:
 		"throw": [[_key(KEY_G)], [_pad(JOY_BUTTON_LEFT_SHOULDER)]],
 		"sprint": [[_key(KEY_SHIFT)], [_pad(JOY_BUTTON_LEFT_STICK)]],
 		"crouch": [[_key(KEY_CTRL)], [_pad(JOY_BUTTON_RIGHT_STICK)]],
+		"third_person": [[_key(KEY_V)], [_pad(JOY_BUTTON_DPAD_UP)]],
 		"scoreboard": [[_key(KEY_TAB)], [_pad(JOY_BUTTON_BACK)]],
 		# Not in NAMES: Escape and Start always open the menu, and cancel
 		# rebinding.

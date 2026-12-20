@@ -101,6 +101,9 @@ var _using_pad := false
 var _pad_sprint := false
 var _crouch_on := false
 var _zoom_on := false
+## Whether the camera is behind us this frame (the display/third_person
+## setting, on foot and not zooming).
+var _third_person := false
 var _last_tick := 0
 var _last_ack := 0
 ## The server tick the gun of a vehicle we drove last fired on, or -1, to
@@ -193,6 +196,8 @@ func _unhandled_input(event: InputEvent) -> void:
             get_viewport().set_input_as_handled()
     elif Net.spectating:
         _spectator_input(event)
+    elif event.is_action_pressed("third_person"):
+        _settings.set_value("display/third_person", not _settings.get_value("display/third_person"))
     elif (event is InputEventKey or event is InputEventMouseButton) and event.is_action_pressed("crouch"):
         if _settings.get_value("mouse/toggle_crouch"):
             _crouch_on = not _crouch_on
@@ -301,20 +306,27 @@ func _process(delta: float) -> void:
     var riding := _interp.sample_vehicle(mine.vehicle) if mine.vehicle >= 0 else {}
     var driving := not riding.is_empty() and _driving(mine.vehicle)
     var gun = P.VEHICLES[riding.kind].gun if driving else null
-    _draw_me(delta, Net.state == Net.State.JOINED and mine.alive and riding.is_empty())
-    if riding.is_empty():
+    # Sprinting lowers the gun (the camera rig draws it held low) and stops zooming.
+    var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty()
+    _zoom_on = _zoom_on and armed and not mine.sprinting
+    var zoomed := armed and not mine.sprinting and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and (Input.is_action_pressed("zoom") or _zoom_on)
+    # Zooming looks through our own eyes, along the sights or the scope.
+    _third_person = armed and not zoomed and _settings.get_value("display/third_person")
+    _draw_me(delta, armed)
+    if _third_person:
+        _camera.third_person(_prediction.render_eye(), _yaw, _pitch, delta)
+    elif riding.is_empty():
         _camera.first_person(_prediction.render_eye(), _yaw, _pitch)
     elif gun != null:
         _camera.aim_chase(riding, _yaw, _pitch)
     else:
         _camera.chase(riding, _yaw, _pitch)
-    # Sprinting lowers the gun (the camera rig draws it held low) and stops zooming.
-    var armed := Net.state == Net.State.JOINED and mine.alive and riding.is_empty()
-    _zoom_on = _zoom_on and armed and not mine.sprinting
-    var zoomed := armed and not mine.sprinting and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and (Input.is_action_pressed("zoom") or _zoom_on)
+    # The gun in front of the camera is only for our own eyes; third person
+    # shows the one our model holds.
+    var in_hand := armed and not _third_person
     _camera.sleeves.albedo_color = _colour_of(Net.player_id)
-    _camera.update(delta, mine.weapon() if armed else P.WEAPON_NONE, zoomed, armed and mine.sprinting,
-            Models.reload_progress(mine.weapon(), mine.reload) if armed else -1.0, mine.grenades if armed else -1)
+    _camera.update(delta, mine.weapon() if in_hand else P.WEAPON_NONE, zoomed, in_hand and mine.sprinting,
+            Models.reload_progress(mine.weapon(), mine.reload) if in_hand else -1.0, mine.grenades if in_hand else -1)
     # Aiming down the sights, the gun's own sights take the crosshair's place.
     _hud.show_crosshair((riding.is_empty() or gun != null) and _camera.aiming() < 0.5)
     _hud.show_scope(_camera.scope())
@@ -361,14 +373,15 @@ func _spectate(delta: float) -> void:
 
 ## Fire follows the next player and zoom the one before, with the free
 ## camera between the last and the first; interact goes straight back to
-## flying free, and swap switches between their eyes and over the shoulder.
+## flying free, and swap or third person switches between their eyes and
+## over the shoulder.
 func _spectator_input(event: InputEvent) -> void:
     var was := _spectator.following
     if event.is_action_pressed("fire") or event.is_action_pressed("zoom"):
         _spectator.follow_next(_names.keys(), -1 if event.is_action_pressed("zoom") else 1)
     elif event.is_action_pressed("interact"):
         _spectator.following = -1
-    elif event.is_action_pressed("swap"):
+    elif event.is_action_pressed("swap") or event.is_action_pressed("third_person"):
         _spectator.first_person = not _spectator.first_person
     if was >= 0 and _spectator.following < 0:
         var look: Array = _spectator.fly_free(_camera)
@@ -383,6 +396,7 @@ func _spectator_input(event: InputEvent) -> void:
 ## looking ahead shows nothing. The head, gun and arms only cast
 ## shadows, since the camera is inside the head and draws its own gun and
 ## arms. Upright even sprinting, since the camera doesn't lean.
+## In third person it's drawn whole, the way everyone else sees us.
 func _draw_me(delta: float, on: bool) -> void:
     if not _models.has(Net.player_id):
         return
@@ -397,17 +411,18 @@ func _draw_me(delta: float, on: bool) -> void:
     _feet(Net.player_id, pos, mine.vel_y == 0.0, mine.sprinting, mine.crouched, delta)
     Models.swing_legs(me, pos - me.position, delta)
     Models.show_gun(me.get_node("Upper/Gun"), P.WEAPON_NONE if mine.sprinting else mine.weapon())
-    Models.pose(me, false, mine.crouched, false, delta, Models.reload_progress(mine.weapon(), mine.reload), throw)
+    Models.pose(me, mine.sprinting and _third_person, mine.crouched, false, delta, Models.reload_progress(mine.weapon(), mine.reload), throw)
     me.position = pos
     me.rotation = Vector3(0.0, _yaw, 0.0)
-    me.get_node("Upper").position.z = OWN_BODY_BACK
+    me.get_node("Upper").position.z = 0.0 if _third_person else OWN_BODY_BACK
     for leg in ["LeftLeg", "RightLeg"]:
-        me.get_node(leg).position.z = OWN_BODY_BACK - P.BODY_HALF_DEPTH + Models.LEG_SIZE.z / 2
+        me.get_node(leg).position.z = 0.0 if _third_person else OWN_BODY_BACK - P.BODY_HALF_DEPTH + Models.LEG_SIZE.z / 2
     me.get_node("Label").visible = false
     var body := me.get_node("Upper/Body")
+    var shadow := GeometryInstance3D.SHADOW_CASTING_SETTING_ON if _third_person else GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
     for mesh: MeshInstance3D in me.get_node("Upper").find_children("*", "MeshInstance3D", true, false):
         if mesh != body:
-            mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+            mesh.cast_shadow = shadow
 
 
 ## Places every other player's model where interpolation draws them, and
@@ -768,13 +783,17 @@ func _local_tracer(weapon: int, seq: int) -> void:
     var stray := Vector2.ZERO if _prediction.state.zoomed else Movement.hip_spread(seq, stats.hip_spread)
     var aim := Basis.from_euler(Vector3(_pitch, _yaw, 0.0))
     var look: Dictionary = Models.WEAPON_LOOKS[weapon]
+    var muzzle := eye + aim * _camera.muzzle(weapon)
+    if _third_person and _models.has(Net.player_id):
+        var held: Node3D = _models[Net.player_id].get_node("Upper/Gun")
+        muzzle = held.global_transform * Models.muzzle(weapon)
     # A tracer for each pellet, spread round the aim as the server fires them.
     for i in stats.pellets:
         var off := stray + Movement.pellet_offset(i, stats.pellets, stats.pellet_spread)
         var dir := Movement.aim_dir(_yaw + off.x, minf(_pitch + Movement.spray_pitch(_prediction.state) + off.y, PI / 2))
         var dist: float = Net.map.raycast(eye, dir, stats.range)
         # From the end of the gun in hand, so it isn't a dot.
-        _effects.tracer(eye + aim * _camera.muzzle(weapon), eye + dir * dist, look.tracer.lightened(0.3), look.tracer_speed, look.tracer_length)
+        _effects.tracer(muzzle, eye + dir * dist, look.tracer.lightened(0.3), look.tracer_speed, look.tracer_length)
 
 
 ## What an interact press would do, the way the server decides
