@@ -1569,12 +1569,23 @@ impl World {
     /// The spawn farthest from every living enemy (everyone else, outside
     /// team modes). A player on a team picks from their team's spawns and
     /// those with no team, or from all of them if the map has none of
-    /// those. Ties go to the first in order starting at index `id`, so
-    /// players joining an empty server spread across the list.
+    /// those. A player on no team picks from the map's `ffa` spawns if it
+    /// has any, else from all of them. Ties go to the first in order
+    /// starting at index `id`, so players joining an empty server spread
+    /// across the list.
     fn pick_spawn(&self, id: u8) -> Spawn {
         let team = self.player(id).and_then(|p| p.team);
-        let mut spawns: Vec<Spawn> =
-            self.map.spawns.iter().filter(|s| team.is_none() || s.team.is_none() || s.team == team).copied().collect();
+        let ffa = team.is_none() && self.map.spawns.iter().any(|s| s.ffa);
+        let mut spawns: Vec<Spawn> = self
+            .map
+            .spawns
+            .iter()
+            .filter(|s| match team {
+                None => s.ffa || !ffa,
+                Some(_) => !s.ffa && (s.team.is_none() || s.team == team),
+            })
+            .copied()
+            .collect();
         if spawns.is_empty() {
             spawns = self.map.spawns.clone();
         }
@@ -2397,6 +2408,21 @@ spawn 0 0 -12 3.1416
         let mut w = map_world("lansgibbing-map 1\nname t\nbounds -20 -20 20 20\nspawn 10 0 0 0 red\n");
         w.add_player_on(0, "b".into(), Some(1));
         assert_eq!(w.player(0).unwrap().pos, [10.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn ffa_spawns_are_only_for_players_on_no_team() {
+        let src = "lansgibbing-map 1\nname t\nbounds -20 -20 20 20\nspawn 10 0 0 0 red\nspawn -10 0 0 0\nspawn 0 0 10 0 ffa\n";
+        let mut w = map_world(src);
+        for round in 0..4 {
+            w.add_player(0, "x".into());
+            w.add_player(1, "y".into());
+            w.add_player_on(2, "r".into(), Some(0));
+            let at = |w: &World, id| w.player(id).unwrap().pos;
+            assert_eq!((at(&w, 0), at(&w, 1)), ([0.0, 0.0, 10.0], [0.0, 0.0, 10.0]), "round {round}");
+            assert_ne!(at(&w, 2), [0.0, 0.0, 10.0], "round {round}");
+            (0..3).for_each(|id| _ = w.remove_player(id));
+        }
     }
 
     fn shots(w: &mut World) -> usize {

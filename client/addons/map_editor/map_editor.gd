@@ -571,7 +571,8 @@ func _team_row(node: Node) -> void:
 	options.add_item("Any", -1)
 	for id in P.TEAMS.size():
 		options.add_item(P.TEAMS[id].name.capitalize(), id)
-	options.tooltip_text = "In team modes, only this team spawns here. Spawns for any team are open to both."
+	options.add_item("Free for all", P.SPAWN_FFA)
+	options.tooltip_text = "In team modes, only this team spawns here. Spawns for any team are open to both. Free for all spawns are only for modes without teams, which then spawn only at those."
 	options.item_selected.connect(func(index: int) -> void:
 		var team := options.get_item_id(index)
 		undo.create_action("Set team of %s" % node.name)

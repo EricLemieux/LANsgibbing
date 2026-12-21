@@ -117,12 +117,15 @@ struct Slab {
 }
 
 /// Where a player can appear. One with a `team` is only for that team, in
-/// team modes; every mode uses every spawn otherwise.
+/// team modes; every mode uses every spawn otherwise. An `ffa` one is only
+/// for modes without teams, and a map that has any spawns all those
+/// players at them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spawn {
     pub pos: Vec3,
     pub yaw: f32,
     pub team: Option<u8>,
+    pub ffa: bool,
 }
 
 /// Where a weapon appears. `weapon` None picks a random one each time the
@@ -342,14 +345,15 @@ impl Map {
                         _ => (&rest[..], None),
                     };
                     let v = expect(nums(coords)?, 4)?;
-                    let team = match team {
+                    let ffa = team == Some("ffa");
+                    let team = match team.filter(|_| !ffa) {
                         Some(name) => Some(team_from_name(name).ok_or_else(|| err(n, format!("unknown team {name:?}")))?),
                         None => None,
                     };
                     if spawns.len() == MAX_SPAWNS {
                         return Err(err(n, format!("more than {MAX_SPAWNS} spawns")));
                     }
-                    spawns.push((n, Spawn { pos: [v[0], v[1], v[2]], yaw: v[3], team }));
+                    spawns.push((n, Spawn { pos: [v[0], v[1], v[2]], yaw: v[3], team, ffa }));
                 }
                 "weapon" => {
                     let (coords, name) = match rest[..] {
@@ -1427,6 +1431,7 @@ box -1 0 -1 1 2 1   # cube
 box 15 0 15 16 3 16 colour 3366cc
 spawn 10 0 0 1.5708
 spawn -10 0 0 -1.5708 blue
+spawn 0 0 10 0 ffa
 weapon 0 2 0 sniper # on the cube
 weapon 5 0 5
 vehicle -8 0 8 0.5   # a car, the default
@@ -1449,8 +1454,9 @@ point 10 0 10
                 Aabb { min: [15.0, 0.0, 15.0], max: [16.0, 3.0, 16.0] },
             ]
         );
-        assert_eq!(m.spawns.len(), 2);
-        assert_eq!((m.spawns[0].team, m.spawns[1].team), (None, Some(1)));
+        assert_eq!(m.spawns.len(), 3);
+        let tags: Vec<_> = m.spawns.iter().map(|s| (s.team, s.ffa)).collect();
+        assert_eq!(tags, vec![(None, false), (Some(1), false), (None, true)]);
         assert_eq!(
             m.weapons,
             vec![

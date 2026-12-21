@@ -138,6 +138,26 @@ spawn 15.0 4.0 -40.0 -3.142 blue
 spawn -15.0 4.0 -40.0 -3.142 blue
 spawn 10.0 4.0 -31.75 -3.142 blue
 spawn -10.0 4.0 -31.75 -3.142 blue
+spawn 10.0 0.0 40.0 0.0 ffa
+spawn -10.0 0.0 -40.0 3.142 ffa
+spawn -15.0 4.0 40.0 0.0 ffa
+spawn 15.0 4.0 -40.0 3.142 ffa
+spawn 16.5 0.0 18.0 0.742 ffa
+spawn -16.5 0.0 -18.0 -2.4 ffa
+spawn -16.5 0.0 18.0 -0.742 ffa
+spawn 16.5 0.0 -18.0 2.4 ffa
+spawn 4.0 0.0 15.0 0.261 ffa
+spawn -4.0 0.0 -15.0 -2.881 ffa
+spawn -4.0 0.0 15.0 -0.261 ffa
+spawn 4.0 0.0 -15.0 2.881 ffa
+spawn 10.0 0.0 0.0 1.571 ffa
+spawn -10.0 0.0 0.0 -1.571 ffa
+spawn 16.5 4.0 8.0 1.119 ffa
+spawn -16.5 4.0 -8.0 -2.022 ffa
+spawn -6.0 4.0 22.0 -0.266 ffa
+spawn 6.0 4.0 -22.0 2.875 ffa
+spawn 18.0 8.0 8.0 1.153 ffa
+spawn -18.0 8.0 -8.0 -1.989 ffa
 weapon 0.0 8.0 44.5 sniper
 weapon 16.5 0.0 12.0 shotgun
 weapon -16.5 0.0 12.0 rifle

@@ -84,7 +84,7 @@ var grid_cols := 0
 var grid_rows := 0
 var grid_cells := PackedInt32Array([0])
 var grid_items := PackedInt32Array()
-var spawns: Array[Dictionary] = []  # {pos: Vector3, yaw: float, team: int (-1 for any)}
+var spawns: Array[Dictionary] = []  # {pos: Vector3, yaw: float, team: int (-1 for any, P.SPAWN_FFA for modes without teams)}
 ## Weapon spawners, in map order: {pos: Vector3, weapon: int}. `weapon` is
 ## P.WEAPON_NONE for one that picks at random.
 var weapons: Array[Dictionary] = []
@@ -221,8 +221,8 @@ static func parse(text: String):
 				if nums.size() != 4:
 					m.error = "line %d: spawn takes 4 numbers and an optional team" % (i + 1)
 					return m
-				var team := -1 if team_name.is_empty() else P.team_id(team_name)
-				if team < 0 and not team_name.is_empty():
+				var team := -1 if team_name.is_empty() else P.SPAWN_FFA if team_name == "ffa" else P.team_id(team_name)
+				if team == -1 and not team_name.is_empty():
 					m.error = "line %d: unknown team %s" % [i + 1, team_name]
 					return m
 				m.spawns.append({"pos": Vector3(nums[0], nums[1], nums[2]), "yaw": nums[3], "team": team})

@@ -66,7 +66,7 @@ blocks that belong to that map.
 |---|---|---|
 | `CSGBox3D` or `BoxMesh` | `box` | Axis-aligned boxes are cheapest; rotated ones cost more |
 | Any other convex mesh | `hull` | At most 32 faces and 64 vertices. A concave mesh fails the export with its name |
-| `SpawnPoint`, or a `Marker3D` named `Spawn*` | `spawn` | A `SpawnPoint` can belong to a team |
+| `SpawnPoint`, or a `Marker3D` named `Spawn*` | `spawn` | A `SpawnPoint` can belong to a team, or be free for all (`ffa`) |
 | `WeaponSpawner` | `weapon X Y Z [NAME]` | No name gives a random weapon each time it fills |
 | `HealthPack` | `health X Y Z` | X Y Z is the floor under the plus |
 | `Barrel` | `barrel X Y Z` | X Y Z is the floor under the barrel |
@@ -80,6 +80,12 @@ Every one of those can also be added with Add Node in the Scene dock. Random
 weapon spawners pick from the server's `--weapons`, grenades included, and
 spawners for weapons not in play stay empty. A `grenade` spawner tops players
 up to 3 grenades as they walk over it.
+
+In team modes a team spawns at its own spawns and those for any team. Free
+for all and turkey hunt use every spawn, unless the map has free for all
+spawns: then they use only those. Team bases make poor free for all spawns,
+since everyone ends up at the ends of the map, so give a map with bases its
+own free for all spawns through the middle.
 
 Flags and points only matter in their own mode, and the client draws them only
 then. Capture the flag won't start on a map without a flag for each team, nor

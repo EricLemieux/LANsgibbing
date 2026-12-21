@@ -27,7 +27,8 @@ extends RefCounted
 ## - Every SpawnPoint node (tools/spawn_point.gd; Add Node > SpawnPoint), and
 ##   every other Marker3D whose name starts with "Spawn", is a spawn point.
 ##   Its Y rotation is the direction players face when they spawn there. A
-##   SpawnPoint's team, if it has one, keeps it for that team in team modes.
+##   SpawnPoint's team, if it has one, keeps it for that team in team modes,
+##   or for modes without teams if it's free for all (`ffa`).
 ## - Every WeaponSpawner node (tools/weapon_spawner.gd; Add Node >
 ##   WeaponSpawner) is a weapon spawner, for the weapon picked in its
 ##   inspector, or a random one.

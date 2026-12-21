@@ -118,6 +118,8 @@ const NO_TEAM := 0xff
 ## Teams by ID, as in maps' spawns and the scoreboard: their name and the
 ## colour every player on the team is drawn in.
 const TEAMS := [{"name": "red", "colour": 0xe6194b}, {"name": "blue", "colour": 0x4363d8}]
+## The team of an `ffa` spawn in a parsed map: only for modes without teams.
+const SPAWN_FFA := -2
 const NO_VEHICLE := 0xff
 const PHASE_PLAYING := 1
 const PHASE_INTERMISSION := 2

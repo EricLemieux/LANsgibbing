@@ -1455,3 +1455,105 @@ omni_range = 9.0
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7, 3, -22)
 light_color = Color(1, 0.85, 0.65, 1)
 omni_range = 9.0
+
+[node name="FreeForAll" type="Node3D" parent="."]
+
+[node name="Spawn0" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, -0, 0, 1, 10, 0, 40)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn1" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, -0, 0, -1, -10, 0, -40)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn2" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, -0, 0, 1, -15, 4, 40)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn3" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, -0, 0, -1, 15, 4, -40)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn4" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(0.737154, 0, 0.675725, 0, 1, 0, -0.675725, 0, 0.737154, 16.5, 0, 18)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn5" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(-0.737154, 0, -0.675725, 0, 1, 0, 0.675725, 0, -0.737154, -16.5, 0, -18)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn6" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(0.737154, 0, -0.675725, 0, 1, 0, 0.675725, 0, 0.737154, -16.5, 0, 18)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn7" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(-0.737154, 0, 0.675725, 0, 1, 0, -0.675725, 0, -0.737154, 16.5, 0, -18)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn8" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(0.966235, 0, 0.257663, 0, 1, 0, -0.257663, 0, 0.966235, 4, 0, 15)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn9" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(-0.966235, 0, -0.257663, 0, 1, 0, 0.257663, 0, -0.966235, -4, 0, -15)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn10" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(0.966235, 0, -0.257663, 0, 1, 0, 0.257663, 0, 0.966235, -4, 0, 15)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn11" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(-0.966235, 0, 0.257663, 0, 1, 0, -0.257663, 0, -0.966235, 4, 0, -15)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn12" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, 10, 0, 0)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn13" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -10, 0, 0)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn14" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(0.436274, 0, 0.899814, 0, 1, 0, -0.899814, 0, 0.436274, 16.5, 4, 8)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn15" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(-0.436274, 0, -0.899814, 0, 1, 0, 0.899814, 0, -0.436274, -16.5, 4, -8)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn16" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(0.964764, 0, -0.263117, 0, 1, 0, 0.263117, 0, 0.964764, -6, 4, 22)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn17" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(-0.964764, 0, 0.263117, 0, 1, 0, -0.263117, 0, -0.964764, 6, 4, -22)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn18" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(0.406138, 0, 0.913812, 0, 1, 0, -0.913812, 0, 0.406138, 18, 8, 8)
+script = ExtResource("1_2i5f6")
+team = -2
+
+[node name="Spawn19" type="Marker3D" parent="FreeForAll"]
+transform = Transform3D(-0.406138, 0, -0.913812, 0, 1, 0, 0.913812, 0, -0.406138, -18, 8, -8)
+script = ExtResource("1_2i5f6")
+team = -2

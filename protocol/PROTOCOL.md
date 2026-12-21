@@ -268,7 +268,10 @@ decor box ... | decor hull ...      decoration: a box or hull that is
                                     drawn but not solid
 spawn X Y Z YAW [TEAM]              up to 64; at least one. TEAM is a
                                     team from the table in Rounds, or
-                                    leave it out for any team
+                                    leave it out for any team, or `ffa`
+                                    for modes without teams only; a map
+                                    with `ffa` spawns spawns those
+                                    players only there
 weapon X Y Z [NAME]                 weapon spawner, up to 64; NAME is a
                                     weapon from the table in Weapons
                                     (grenade too), or leave it out for a
