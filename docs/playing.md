@@ -136,7 +136,7 @@ the HUD says you have it.
 ## Vehicles
 
 There are cars, tanks and planes. Vale has six cars, two tanks and two planes.
-Medina gives each team two cars and a tank. Walk up to a vehicle and press E
+Medina gives each team two cars and a tank, and egypt one car. Walk up to a vehicle and press E
 to get in. If a weapon is nearer, E takes the weapon instead. The first one in
 drives and anyone else rides along, with no limit. E gets you out beside it.
 When the driver gets out, the next one in takes the wheel.
