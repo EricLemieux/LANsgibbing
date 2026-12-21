@@ -5,7 +5,7 @@ The server runs a small web admin (axum, with htmx bundled into the binary) at
 
 ## Pages
 
-**Live** refreshes every second. It shows the map, round phase, time left and
+**Live** refreshes every second. It shows the map, the next map and mode, round phase, time left and
 every connected player with score, rating, ping and address (or, for a bot,
 its skill). Its buttons kick a player (their client shows "an admin kicked
 you") or end the round now, scored as if the time limit had run out, so it

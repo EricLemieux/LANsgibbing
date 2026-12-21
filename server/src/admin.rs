@@ -48,6 +48,8 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct Status {
     pub map: String,
     pub mode: String,
+    /// The map and mode the rotation plays next, if there is one.
+    pub next: Option<(String, String)>,
     /// The weapons in play.
     pub weapons: Vec<Weapon>,
     /// What players hold at every spawn this round, in the first slot and
@@ -309,11 +311,16 @@ fn live_html(s: &AppState) -> String {
         .enumerate()
         .map(|(t, score)| format!(r#"<div><dt>{}{} team</dt><dd>{score}</dd></div>"#, swatch(TEAMS[t].1), TEAMS[t].0))
         .collect();
+    let next = match &st.next {
+        Some((map, mode)) => format!("<div><dt>Next</dt><dd>{} in {}</dd></div>", esc(map), esc(mode)),
+        None => String::new(),
+    };
     let _ = write!(
         h,
         r#"<dl class="stats">
 <div><dt>Map</dt><dd>{}</dd></div>
 <div><dt>Mode</dt><dd>{}</dd></div>
+{next}
 <div><dt>Phase</dt><dd>{phase}</dd></div>
 <div><dt>Time left</dt><dd>{}</dd></div>
 <div><dt>Score limit</dt><dd>{limit}</dd></div>

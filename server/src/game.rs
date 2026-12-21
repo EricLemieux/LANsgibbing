@@ -28,6 +28,10 @@ pub enum MatchEvent {
     Phase,
     /// Something happened to one of the mode's objectives.
     Objective(ObjectiveEvent),
+    /// Intermission ended on the next map of the rotation, in the mode
+    /// given; its round's events follow. `mode_changed` if that mode isn't
+    /// the last round's.
+    MapChanged { mode_changed: bool },
     /// A round just ended. Rows are everyone present at the end, with their
     /// final scores, by player ID.
     RoundOver { winner: Option<Side>, rows: Vec<(u8, String, ScoreRow)> },
@@ -52,6 +56,15 @@ pub struct Game {
     /// out weapons that aren't in play. Kept so that a round without one
     /// can fall back, and a later round with it goes back.
     loadout: [SpawnWeapon; 2],
+    /// Maps and modes to play in turn, one per round; empty replays the
+    /// same map.
+    rotation: Vec<(Arc<Map>, &'static str)>,
+    /// The entry in `rotation` that the next intermission ends on.
+    next: usize,
+    /// A score limit and spawn weapon that every mode in the rotation plays
+    /// by, instead of its own, as `--score-limit` and `--spawn-weapon` ask.
+    pub fixed_score_limit: Option<i16>,
+    pub fixed_spawn: Option<SpawnWeapon>,
     events: Vec<MatchEvent>,
 }
 
@@ -70,6 +83,10 @@ impl Game {
             phase_started: 0,
             intermission_ticks,
             countdown_ticks: COUNTDOWN_TICKS,
+            rotation: Vec::new(),
+            next: 0,
+            fixed_score_limit: None,
+            fixed_spawn: None,
             events: Vec::new(),
         }
     }
@@ -119,6 +136,20 @@ impl Game {
         self.intermission_ticks = intermission_ticks;
         let elapsed = self.world.tick.wrapping_sub(self.phase_started);
         self.phase == Phase::Playing && self.mode.round_end(&self.scores, &self.team_scores, elapsed).is_some()
+    }
+
+    /// Plays `rotation`'s maps and modes in turn from now on, starting with
+    /// `rotation[next]` after the next intermission and going back to the
+    /// first after the last. Callers check each mode can be played on its
+    /// map (`mode::check`) and that the names are in `mode::MODES`.
+    pub fn set_rotation(&mut self, rotation: Vec<(Arc<Map>, &'static str)>, next: usize) {
+        self.next = if rotation.is_empty() { 0 } else { next % rotation.len() };
+        self.rotation = rotation;
+    }
+
+    /// The map and mode the next intermission ends on, if there's a rotation.
+    pub fn next_in_rotation(&self) -> Option<(&str, &str)> {
+        self.rotation.get(self.next).map(|(map, mode)| (map.name.as_str(), *mode))
     }
 
     pub fn phase(&self) -> Phase {
@@ -185,7 +216,7 @@ impl Game {
             }
             Phase::Intermission { .. } => {
                 if elapsed >= self.intermission_ticks {
-                    self.start_round();
+                    self.rotate();
                 }
             }
         }
@@ -224,6 +255,24 @@ impl Game {
         self.mode.rules_mut().weapons = rules.clone();
         self.world.change_map(map, rules);
         self.start_round();
+    }
+
+    /// Starts the next round on the rotation's next map and mode, keeping the
+    /// weapons in play, or on the same map without a rotation. Staying in
+    /// the same mode keeps its limits and spawn weapon; another mode brings
+    /// its own, as `new_round` does, unless they're fixed.
+    fn rotate(&mut self) {
+        let Some((map, mode)) = self.rotation.get(self.next).cloned() else {
+            return self.start_round();
+        };
+        self.next = (self.next + 1) % self.rotation.len();
+        let mode_changed = mode != self.mode.name();
+        self.events.push(MatchEvent::MapChanged { mode_changed });
+        let weapons = self.mode.rules().weapons.available.clone();
+        self.new_round(map, weapons, self.fixed_spawn.filter(|_| mode_changed), mode_changed.then_some(mode));
+        if let Some(limit) = self.fixed_score_limit.filter(|_| mode_changed) {
+            self.mode.rules_mut().score_limit = limit;
+        }
     }
 
     /// Scores back to zero, teams picked again, everyone respawned, every
@@ -629,6 +678,49 @@ weapon 0 0 -3
         assert_eq!(g.score_limit(), 20);
         assert_eq!(teams(&g), [None, None]);
         assert!(g.team_scores().is_empty());
+    }
+
+    #[test]
+    fn intermission_ends_on_the_rotation_s_next_map_and_mode() {
+        let mut g = game(7, 10_000);
+        let (duel, other) = (Arc::new(Map::parse(DUEL_MAP).unwrap()), Arc::new(Map::parse(OTHER_MAP).unwrap()));
+        g.set_rotation(vec![(duel, "free-for-all"), (other, "team-deathmatch")], 1);
+        assert_eq!(g.next_in_rotation(), Some(("other", "team-deathmatch")));
+        let mut maps = Vec::new();
+        for _ in 0..3 {
+            g.end_round();
+            g.drain_events();
+            while matches!(g.phase(), Phase::Intermission { .. }) {
+                g.step();
+            }
+            let events = g.drain_events();
+            let changed = events.iter().position(|e| matches!(e, MatchEvent::MapChanged { mode_changed: true }));
+            let phase = events.iter().position(|e| *e == MatchEvent::Phase);
+            assert!(changed.is_some() && changed < phase, "{events:?}");
+            maps.push((g.world.map.name.clone(), g.mode_name(), g.score_limit(), teams(&g)));
+        }
+        assert_eq!(
+            maps,
+            [
+                ("other".into(), "team-deathmatch", 100, vec![Some(0), Some(1)]),
+                ("duel".into(), "free-for-all", 20, vec![None, None]),
+                ("other".into(), "team-deathmatch", 100, vec![Some(0), Some(1)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fixed_score_limit_and_spawn_weapon_hold_in_every_mode() {
+        let mut g = game(7, 10_000);
+        let other = Arc::new(Map::parse(OTHER_MAP).unwrap());
+        g.set_rotation(vec![(other, "team-deathmatch")], 0);
+        (g.fixed_score_limit, g.fixed_spawn) = (Some(7), Some(SpawnWeapon::Fixed(Weapon::Sniper)));
+        g.end_round();
+        while matches!(g.phase(), Phase::Intermission { .. }) {
+            g.step();
+        }
+        assert_eq!((g.mode_name(), g.score_limit()), ("team-deathmatch", 7));
+        assert_eq!(g.weapons().spawn_weapon, SpawnWeapon::Fixed(Weapon::Sniper));
     }
 
     #[test]

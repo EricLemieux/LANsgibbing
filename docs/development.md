@@ -35,7 +35,7 @@ just demo [OUT]             # off-screen trailer of bots playing (default dist/d
 just record-map MAP         # off-screen recording of a round of bots on one map; --pov films through their eyes
 ```
 
-`just dev 4 --map maps/dust2.map` opens 4 clients; extra arguments go to the
+`just dev 4 --map dust2` opens 4 clients; extra arguments go to the
 server.
 
 From `server/`:

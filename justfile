@@ -8,7 +8,7 @@ export LANSGIBBING_ADMIN_PASSWORD := env_var_or_default("LANSGIBBING_ADMIN_PASSW
 default:
     @just --list
 
-# Run the game server; pass options through, e.g. `just server --map maps/dust2.map`
+# Run the game server; pass options through, e.g. `just server --map dust2`
 server *args:
     cargo run --manifest-path server/Cargo.toml -- {{args}}
 
@@ -38,7 +38,7 @@ spectate addr="127.0.0.1:7777" name="spectator":
 
 # Clients are named dev1, dev2, ..., each with an ID of its own, since they
 # share one settings file. Extra args go to the server, e.g.
-# `just dev 3 --map maps/dust2.map`; bots fill the rest of a 4-player lobby
+# `just dev 3 --map dust2`; bots fill the rest of a 4-player lobby
 # (`--lobby 0` for none). Closing every window or Ctrl-C stops it all.
 # Local playtest: build and start a server, then open CLIENTS windows that join it
 dev clients="1" *args:

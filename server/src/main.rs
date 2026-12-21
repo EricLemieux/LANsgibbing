@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use lansgibbing_server::admin;
 use lansgibbing_server::game::Game;
-use lansgibbing_server::map::Map;
+use lansgibbing_server::map::{valid_map_name, Map};
 use lansgibbing_server::mode::{self, Rules};
 use lansgibbing_server::persist::Persist;
 use lansgibbing_server::protocol::{Weapon, MAX_BOT_SKILL, MAX_PLAYERS, TICK_RATE};
@@ -13,18 +13,23 @@ use lansgibbing_server::sim::{SpawnWeapon, WeaponRules};
 const USAGE: &str = "\
 usage: lansgibbing-server [options]
   --bind ADDR          UDP address to listen on (default 0.0.0.0:7777)
-  --map PATH           map file (default maps/shipment.map)
+  --map LIST           maps to play, comma-separated: names of files in
+                       --maps (dust2) or paths to .map files. With more
+                       than one map or mode, each round moves on to the
+                       next map and mode, until every map has had every
+                       mode it can play (default every map in --maps)
   --maps DIR           folder of .map files the web admin can switch to
                        (default maps)
-  --mode NAME          game mode: free-for-all (random spawn weapons),
-                       team-deathmatch (red against blue),
-                       capture-the-flag (needs a map with a flag for each
-                       team), conquest (needs a map with points) or
-                       turkey-hunt (default free-for-all)
+  --mode LIST          game modes to play, comma-separated: free-for-all
+                       (random spawn weapons), team-deathmatch (red against
+                       blue), capture-the-flag (needs a map with a flag for
+                       each team), conquest (needs a map with points) and
+                       turkey-hunt (default all of them)
   --score-limit N      score to win a round, a team's in team modes, 0 for
                        none: kills (default 20 in free-for-all, 100 in
                        team-deathmatch), captures (3), conquest points
-                       (100) or seconds as the turkey (90)
+                       (100) or seconds as the turkey (90). Set, it holds
+                       for every mode
   --time-limit SECS    round length (default 600)
   --intermission SECS  pause between rounds (default 10)
   --weapons LIST       weapons in the game, comma-separated (default
@@ -60,9 +65,9 @@ in another --mode with other --weapons and --spawn-weapon.";
 
 fn main() {
     let mut bind = "0.0.0.0:7777".to_string();
-    let mut map_path = "maps/shipment.map".to_string();
+    let mut map_list: Option<String> = None;
     let mut maps_dir = "maps".to_string();
-    let mut mode_name = "free-for-all".to_string();
+    let mut mode_list: Option<String> = None;
     let mut score_limit: Option<i16> = None;
     let mut time_limit: u32 = 600;
     let mut intermission: u32 = 10;
@@ -77,9 +82,9 @@ fn main() {
         let mut value = || args.next().unwrap_or_else(|| fail(&format!("{flag} needs a value")));
         match flag.as_str() {
             "--bind" => bind = value(),
-            "--map" => map_path = value(),
+            "--map" => map_list = Some(value()),
             "--maps" => maps_dir = value(),
-            "--mode" => mode_name = value(),
+            "--mode" => mode_list = Some(value()),
             "--score-limit" => score_limit = Some(parse(&flag, &value())),
             "--time-limit" => time_limit = parse(&flag, &value()),
             "--intermission" => intermission = parse(&flag, &value()),
@@ -113,23 +118,13 @@ fn main() {
         }
     }
 
-    let map = Map::load(map_path.as_ref()).unwrap_or_else(|e| fail(&format!("can't load map {map_path}: {e}")));
-    let boxes = map.boxes.len() + map.obbs.len();
-    eprintln!(
-        "map {:?}: {boxes} boxes ({} rotated), {} hulls ({} collision axes), {} spawns, {} weapon spawners, \
-         {} health packs, {} barrels, {} flags, {} points",
-        map.name,
-        map.obbs.len(),
-        map.hulls.len(),
-        map.hulls.iter().map(|h| h.axes()).sum::<usize>(),
-        map.spawns.len(),
-        map.weapons.len(),
-        map.health_packs.len(),
-        map.barrels.len(),
-        map.flags.len(),
-        map.points.len()
-    );
-    let [default_spawn, secondary] = mode::loadout(&mode_name);
+    let modes = parse_modes(mode_list.as_deref());
+    let maps = load_maps(map_list.as_deref(), &maps_dir);
+    maps.iter().for_each(|map| describe(map));
+    let rotation = rotation(&maps, &modes);
+    let (map, mode_name) = rotation[0].clone();
+    let (fixed_score_limit, fixed_spawn) = (score_limit, spawn_weapon);
+    let [default_spawn, secondary] = mode::loadout(mode_name);
     let spawn_weapon = spawn_weapon.unwrap_or(match default_spawn {
         SpawnWeapon::Fixed(w) if !weapons.contains(&w) => {
             weapons.iter().find(|w| !w.thrown()).map_or(SpawnWeapon::Nothing, |&w| SpawnWeapon::Fixed(w))
@@ -155,19 +150,29 @@ fn main() {
     };
     let holding = if weapons.contains(&Weapon::Grenade) { format!("{holding}, and a grenade") } else { holding };
     eprintln!("weapons: {}; players spawn with {holding}", names(&weapons));
-    let empty = map.weapons.iter().filter(|s| s.weapon.is_some_and(|w| !weapons.contains(&w))).count();
-    if empty > 0 {
-        let unused: Vec<_> =
-            Weapon::ALL.into_iter().filter(|&w| !weapons.contains(&w) && map.weapons.iter().any(|s| s.weapon == Some(w))).collect();
-        eprintln!("warning: {empty} weapon spawners stay empty: {} not in --weapons", names(&unused));
+    for map in &maps {
+        let empty = map.weapons.iter().filter(|s| s.weapon.is_some_and(|w| !weapons.contains(&w))).count();
+        if empty > 0 {
+            let unused: Vec<_> = Weapon::ALL
+                .into_iter()
+                .filter(|&w| !weapons.contains(&w) && map.weapons.iter().any(|s| s.weapon == Some(w)))
+                .collect();
+            eprintln!("warning: {empty} weapon spawners on {} stay empty: {} not in --weapons", map.name, names(&unused));
+        }
     }
     let weapons = WeaponRules { available: weapons, spawn_weapon, secondary };
-    let score_limit = score_limit.unwrap_or_else(|| mode::score_limit(&mode_name));
+    let score_limit = score_limit.unwrap_or_else(|| mode::score_limit(mode_name));
     let rules = Rules { score_limit, time_limit_ticks: time_limit * TICK_RATE as u32, weapons };
-    let mode = mode::new(&mode_name, rules).unwrap_or_else(|| fail(&format!("unknown mode {mode_name}")));
-    mode::check(&mode_name, &map).unwrap_or_else(|e| fail(&e));
-    eprintln!("mode: {}", mode.name());
-    let game = Game::new(Arc::new(map), mode, intermission * TICK_RATE as u32);
+    let mode = mode::new(mode_name, rules).expect("parse_modes checked the name");
+    let mut game = Game::new(map, mode, intermission * TICK_RATE as u32);
+    if rotation.len() > 1 {
+        let list: Vec<_> = rotation.iter().map(|(map, mode)| format!("{} ({mode})", map.name)).collect();
+        eprintln!("rotation of {} rounds: {}", rotation.len(), list.join(", "));
+        (game.fixed_score_limit, game.fixed_spawn) = (fixed_score_limit, fixed_spawn);
+        game.set_rotation(rotation, 1);
+    } else {
+        eprintln!("map {} in {mode_name}", game.world.map.name);
+    }
     let persist = db_path.clone().map(|path| {
         let path = std::path::PathBuf::from(path);
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -229,6 +234,91 @@ fn parse_weapons(list: &str) -> Vec<Weapon> {
         weapons.push(w);
     }
     weapons
+}
+
+/// `--mode`'s list, or every mode in `mode::MODES` order. At least one, no
+/// repeats.
+fn parse_modes(list: Option<&str>) -> Vec<&'static str> {
+    let Some(list) = list else { return mode::MODES.iter().map(|&(m, _)| m).collect() };
+    let mut modes = Vec::new();
+    for name in list.split(',').map(str::trim) {
+        let mode = mode::MODES.iter().map(|&(m, _)| m).find(|&m| m == name);
+        let mode = mode.unwrap_or_else(|| fail(&format!("unknown mode {name}")));
+        if modes.contains(&mode) {
+            fail(&format!("--mode lists {mode} twice"));
+        }
+        modes.push(mode);
+    }
+    modes
+}
+
+/// `--map`'s list, each a name in `maps_dir` or a path, or every `.map` file
+/// in `maps_dir` by name. At least one.
+fn load_maps(list: Option<&str>, maps_dir: &str) -> Vec<Arc<Map>> {
+    let paths: Vec<String> = match list {
+        Some(list) => list
+            .split(',')
+            .map(str::trim)
+            .map(|m| if valid_map_name(m) { format!("{maps_dir}/{m}.map") } else { m.to_string() })
+            .collect(),
+        None => {
+            let entries = std::fs::read_dir(maps_dir).unwrap_or_else(|e| fail(&format!("can't read {maps_dir}: {e}")));
+            let mut paths: Vec<String> = entries
+                .filter_map(|entry| {
+                    let path = entry.ok()?.path();
+                    (path.extension()? == "map" && path.is_file()).then(|| path.to_str().map(String::from))?
+                })
+                .collect();
+            paths.sort();
+            if paths.is_empty() {
+                fail(&format!("no .map files in {maps_dir}"));
+            }
+            paths
+        }
+    };
+    paths
+        .iter()
+        .map(|path| Arc::new(Map::load(path.as_ref()).unwrap_or_else(|e| fail(&format!("can't load map {path}: {e}")))))
+        .collect()
+}
+
+/// Every map with every mode it can play, once each. Each pass goes through
+/// the maps in order with the modes one further on than the last pass, so
+/// both change from one round to the next.
+fn rotation(maps: &[Arc<Map>], modes: &[&'static str]) -> Vec<(Arc<Map>, &'static str)> {
+    for map in maps {
+        let unplayable: Vec<_> = modes.iter().copied().filter(|&m| mode::check(m, map).is_err()).collect();
+        if !unplayable.is_empty() {
+            eprintln!("{} can't be played in {}, so the rotation leaves those out", map.name, unplayable.join(" or "));
+        }
+    }
+    let rotation: Vec<_> = (0..modes.len())
+        .flat_map(|pass| maps.iter().enumerate().map(move |(i, map)| (map, modes[(pass + i) % modes.len()])))
+        .filter(|&(map, mode)| mode::check(mode, map).is_ok())
+        .map(|(map, mode)| (map.clone(), mode))
+        .collect();
+    if rotation.is_empty() {
+        fail("none of the maps can be played in any of the modes");
+    }
+    rotation
+}
+
+fn describe(map: &Map) {
+    let boxes = map.boxes.len() + map.obbs.len();
+    eprintln!(
+        "map {:?}: {boxes} boxes ({} rotated), {} hulls ({} collision axes), {} spawns, {} weapon spawners, \
+         {} health packs, {} barrels, {} flags, {} points",
+        map.name,
+        map.obbs.len(),
+        map.hulls.len(),
+        map.hulls.iter().map(|h| h.axes()).sum::<usize>(),
+        map.spawns.len(),
+        map.weapons.len(),
+        map.health_packs.len(),
+        map.barrels.len(),
+        map.flags.len(),
+        map.points.len()
+    );
 }
 
 /// `MIN-MAX` or one number, each 0..=MAX_BOT_SKILL.

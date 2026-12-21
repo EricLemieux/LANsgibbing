@@ -6,9 +6,10 @@ From a release, run `lansgibbing-server`. From source, `just server` does the
 same through cargo and passes any arguments on.
 
 ```
-just server                                  # 0.0.0.0:7777, maps/shipment.map, admin at http://127.0.0.1:7780/
-just server --map maps/vale.map --mode team-deathmatch
-just server --map maps/dust2.map --mode capture-the-flag
+just server                                  # 0.0.0.0:7777, every map and mode in turn, admin at http://127.0.0.1:7780/
+just server --map vale --mode team-deathmatch  # one map, one mode
+just server --map dust2,vale,medina          # those maps, every mode
+just server --mode team-deathmatch,capture-the-flag  # every map, those modes
 just server --lobby 4 --bot-skill 6-10       # up to 4 players, bots of skill 6 to 10
 just server --weapons rifle,sniper           # spawn with a random one of those, plus a pistol
 just server --weapons sniper --spawn-weapon sniper
@@ -25,10 +26,10 @@ in the host's firewall if they can't.
 | Option | Default | What it does |
 |---|---|---|
 | `--bind ADDR` | `0.0.0.0:7777` | UDP address to listen on |
-| `--map PATH` | `maps/shipment.map` | Map to start on |
-| `--maps DIR` | `maps` | Folder of `.map` files the web admin can switch to |
-| `--mode NAME` | `free-for-all` | `free-for-all`, `team-deathmatch`, `capture-the-flag`, `conquest` or `turkey-hunt` |
-| `--score-limit N` | the mode's | Score to win a round (a team's in team modes); 0 for none |
+| `--map LIST` | every map in `--maps` | Maps to play, comma-separated: names in `--maps` or paths to `.map` files |
+| `--maps DIR` | `maps` | Folder of `.map` files to play and that the web admin can switch to |
+| `--mode LIST` | all of them | Modes to play, comma-separated: `free-for-all`, `team-deathmatch`, `capture-the-flag`, `conquest`, `turkey-hunt` |
+| `--score-limit N` | the mode's | Score to win a round (a team's in team modes), in every mode; 0 for none |
 | `--time-limit SECS` | 600 | Round length |
 | `--intermission SECS` | 10 | Pause between rounds |
 | `--weapons LIST` | `pistol,rifle,sniper,rocket,grenade,shotgun` | Weapons in the game |
@@ -102,5 +103,19 @@ lobby like people. See [Bots](bots.md).
 
 A round ends at the score limit or the time limit, whichever comes first.
 The scoreboard shows during the intermission, then the next round starts on
-the same map. Finished rounds go into the database and move ratings; see
-[Players and ratings](ratings.md).
+the next map in the next mode. Finished rounds go into the database and move
+ratings; see [Players and ratings](ratings.md).
+
+The server plays every map in every mode it can, once each, then starts over.
+Each pass goes through the maps in order, with each map's mode one further on
+than last pass, so both change from round to round. With the 6 maps and 5
+modes in `maps/`, that's 30 rounds. Modes a map lacks the objectives for
+(capture-the-flag with no flags, conquest with no points) are skipped, and the
+server says so at startup. With one map and one mode, every round is on that
+map in that mode.
+
+Each mode brings its own score limit and spawn weapon unless `--score-limit`
+or `--spawn-weapon` is set, which holds for every mode. The weapons in play
+stay the same. A round the admin starts from the web admin doesn't move the
+rotation: the next intermission still ends on the map the live page lists as
+Next.

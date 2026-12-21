@@ -494,6 +494,18 @@ impl Server {
                     self.save_round(winner, rows);
                     continue;
                 }
+                // Ahead of the new round's spawns and pickups, as in
+                // new_round. Ratings are per mode, so another mode looks
+                // them up again.
+                MatchEvent::MapChanged { mode_changed } => {
+                    eprintln!("rotation: {} in {}", self.game.world.map.name, self.game.mode_name());
+                    if mode_changed {
+                        self.ratings.clear();
+                        self.lookup_ratings();
+                    }
+                    self.map_data = map_data(&self.game);
+                    self.map_data.clone()
+                }
                 // Several score changes in one tick go out as one Scoreboard.
                 MatchEvent::Scores => {
                     scores_changed = true;
@@ -803,6 +815,7 @@ impl Server {
         admin.publish(admin::Status {
             map: self.game.world.map.name.clone(),
             mode: self.game.mode_name().into(),
+            next: self.game.next_in_rotation().map(|(map, mode)| (map.to_string(), mode.to_string())),
             weapons: self.game.weapons().available.clone(),
             spawn_weapon: self.game.weapons().spawn_weapon,
             secondary: self.game.weapons().secondary,

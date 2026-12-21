@@ -690,6 +690,37 @@ fn admin_ends_round_and_shows_history() {
 }
 
 #[test]
+fn the_rotation_moves_everyone_to_its_next_map_and_mode() {
+    let map = std::sync::Arc::new(Map::parse(OPEN_MAP).unwrap());
+    let duel = std::fs::read_to_string(format!("{MAPS}/duel.map")).unwrap();
+    let rules = Rules { score_limit: 20, time_limit_ticks: 600 * TICK_RATE as u32, weapons: WeaponRules::default() };
+    let mut game = Game::new(map.clone(), Box::new(FreeForAll(rules)), TICK_RATE as u32);
+    let rotation = vec![(map, "free-for-all"), (std::sync::Arc::new(Map::parse(&duel).unwrap()), "team-deathmatch")];
+    game.set_rotation(rotation, 1);
+    let mut server = Server::bind("127.0.0.1:0", game, None).unwrap();
+    let (web, link) = lansgibbing_server::admin::start("127.0.0.1:0", None, MAPS.into(), None).unwrap();
+    server.set_admin(link);
+    let addr = server.local_addr().unwrap();
+    std::thread::spawn(move || server.run());
+
+    let mut a = Client::connect(addr);
+    a.hello("ada");
+    let live = wait_for_page(web, "/live", |b| b.contains("ada"));
+    assert!(live.contains("<dt>Next</dt><dd>duel in team-deathmatch</dd>"), "{live}");
+    assert!(http(web, "POST", "/end-round", true).1.contains("Round ended."));
+    a.wait_until(|c| c.inbox.iter().any(|m| matches!(m, ServerMsg::MatchState { phase: PHASE_COUNTDOWN, .. })));
+    let msgs = a.take();
+    let round = &msgs[msgs.iter().rposition(|m| matches!(m, ServerMsg::MapData { .. })).unwrap()..];
+    assert_eq!(
+        round[0],
+        ServerMsg::MapData { name: "duel".into(), mode: "team-deathmatch".into(), hash: fnv1a(&duel), source: duel }
+    );
+    assert!(round.iter().any(|m| matches!(m, ServerMsg::MatchState { phase: PHASE_COUNTDOWN, .. })), "{round:?}");
+    let live = wait_for_page(web, "/live", |b| b.contains("<dt>Map</dt><dd>duel</dd>"));
+    assert!(live.contains("<dt>Next</dt><dd>open in free-for-all</dd>"), "{live}");
+}
+
+#[test]
 fn admin_starts_a_new_round_on_another_map() {
     let (addr, http_addr) = start(OPEN_MAP, 20, None, true);
     let web = http_addr.unwrap();
