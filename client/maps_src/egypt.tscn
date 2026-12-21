@@ -2749,7 +2749,7 @@ size = Vector3(6.199997, 3.4, 0.5999985)
 material = SubResource("StandardMaterial3D_6tia5")
 
 [node name="TombDoor" type="CSGBox3D" parent="Dig" unique_id=2123804440]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 68.5, 1.1, -74.5)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 68.5, 1.1, -74.48)
 size = Vector3(3, 2.2, 1)
 material = SubResource("StandardMaterial3D_h8gnt")
 metadata/decor = true
@@ -2768,22 +2768,22 @@ omni_range = 8.0
 
 [node name="Bridge" type="CSGBox3D" parent="Dig/Bridges" unique_id=2098992306]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 68.5, 2.4, -43)
-size = Vector3(6, 0.20000005, 2)
+size = Vector3(5, 0.20000005, 2)
 material = SubResource("StandardMaterial3D_n6kx1")
 
 [node name="Bridge2" type="CSGBox3D" parent="Dig/Bridges" unique_id=1949182362]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 68.5, 2.4, -29)
-size = Vector3(6, 0.20000005, 2)
+size = Vector3(5, 0.20000005, 2)
 material = SubResource("StandardMaterial3D_0m7qj")
 
 [node name="Bridge3" type="CSGBox3D" parent="Dig/Bridges" unique_id=2013297598]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 59, 2.4, -52)
-size = Vector3(2, 0.20000005, 5)
+size = Vector3(2, 0.20000005, 4)
 material = SubResource("StandardMaterial3D_83elc")
 
 [node name="Bridge4" type="CSGBox3D" parent="Dig/Bridges" unique_id=1445879560]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 80, 2.4, -36)
-size = Vector3(2, 0.20000005, 5)
+size = Vector3(2, 0.20000005, 4)
 material = SubResource("StandardMaterial3D_wfthb")
 
 [node name="Ramps" type="Node3D" parent="Dig" unique_id=1844756180]

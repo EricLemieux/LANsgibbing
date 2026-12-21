@@ -222,17 +222,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_lsdro")
 
 [node name="Top0" type="CSGBox3D" parent="Frame/Hanging" unique_id=1613615345]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_t84et")
 
 [node name="Bottom0" type="CSGBox3D" parent="Frame/Hanging" unique_id=1052707405]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_lgw1u")
 
 [node name="End0" type="CSGBox3D" parent="Frame/Hanging" unique_id=536236937]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_meyqf")
 
@@ -267,17 +267,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_cw2wj")
 
 [node name="Top2" type="CSGBox3D" parent="Frame/Hanging" unique_id=708941320]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_rbbcl")
 
 [node name="Bottom2" type="CSGBox3D" parent="Frame/Hanging" unique_id=294371346]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_cqgvs")
 
 [node name="End2" type="CSGBox3D" parent="Frame/Hanging" unique_id=72891670]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_rm8k6")
 
