@@ -2806,8 +2806,8 @@ size = Vector3(18, 12, 21)
 material = SubResource("StandardMaterial3D_pass4")
 
 [node name="Walkway" type="CSGBox3D" parent="Centre" unique_id=156589065]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 21.75, 12, -26.5)
-size = Vector3(11.5, 2, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 21.5, 12, -26.5)
+size = Vector3(11, 2, 4)
 material = SubResource("StandardMaterial3D_pass13")
 
 [node name="Ramp" type="MeshInstance3D" parent="Centre" unique_id=1750342530]

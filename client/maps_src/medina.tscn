@@ -6989,8 +6989,8 @@ material_override = SubResource("StandardMaterial3D_t6e4l")
 mesh = SubResource("PrismMesh_usrd0")
 
 [node name="Landing" type="CSGBox3D" parent="BazaarSouth/Caravanserai" unique_id=929090303]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.75, 2.5, 66.65)
-size = Vector3(2.5, 5, 3.300003)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.75, 2.5, 66.5)
+size = Vector3(2.5, 5, 3)
 material = SubResource("StandardMaterial3D_162kx")
 
 [node name="Trough" type="CSGBox3D" parent="BazaarSouth/Caravanserai" unique_id=1970934606]
@@ -10368,8 +10368,8 @@ material_override = SubResource("StandardMaterial3D_rf6b3")
 mesh = SubResource("PrismMesh_6qnhi")
 
 [node name="Landing" type="CSGBox3D" parent="BazaarNorth/Caravanserai" unique_id=1435251412]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.75, 2.5, -66.65)
-size = Vector3(2.5, 5, 3.300003)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.75, 2.5, -66.5)
+size = Vector3(2.5, 5, 3)
 material = SubResource("StandardMaterial3D_a1bpx")
 
 [node name="Trough" type="CSGBox3D" parent="BazaarNorth/Caravanserai" unique_id=569974510]
