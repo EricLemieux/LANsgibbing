@@ -14,7 +14,7 @@ jobs:
     # 22.04 keeps the Linux server binary's glibc requirement low.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Version from tag
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
@@ -55,7 +55,7 @@ jobs:
 
       - name: Cache export templates
         id: templates
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/share/godot/export_templates/${{ env.GODOT_VERSION }}.stable
           key: godot-templates-${{ env.GODOT_VERSION }}
@@ -64,10 +64,14 @@ jobs:
         if: steps.templates.outputs.cache-hit != 'true'
         run: just export-templates
 
+      # A tag that fails tests publishes nothing.
+      - name: Test
+        run: cargo test --locked --manifest-path server/Cargo.toml
+
       - name: Build
         run: just release
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/${{ env.VERSION }}/*
           prerelease: ${{ contains(env.VERSION, '-') }}
