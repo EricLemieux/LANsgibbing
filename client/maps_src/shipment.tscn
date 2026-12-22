@@ -4639,42 +4639,42 @@ material = SubResource("StandardMaterial3D_p7y1g")
 
 [node name="Post00" type="CSGBox3D" parent="Decor/Containers/Block" unique_id=1456073016]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_lu2wh")
 
 [node name="Post02" type="CSGBox3D" parent="Decor/Containers/Block" unique_id=849470591]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_rfyhp")
 
 [node name="Header0" type="CSGBox3D" parent="Decor/Containers/Block" unique_id=1829121339]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_fb2l4")
 
 [node name="Sill0" type="CSGBox3D" parent="Decor/Containers/Block" unique_id=193180043]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_8ytbe")
 
 [node name="Post20" type="CSGBox3D" parent="Decor/Containers/Block" unique_id=1622818930]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_5uwk5")
 
 [node name="Post22" type="CSGBox3D" parent="Decor/Containers/Block" unique_id=1308839624]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_tjqgo")
 
 [node name="Header2" type="CSGBox3D" parent="Decor/Containers/Block" unique_id=608809781]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_1r7mv")
 
 [node name="Sill2" type="CSGBox3D" parent="Decor/Containers/Block" unique_id=1976405991]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_fjp1x")
 
 [node name="Roof0" type="CSGBox3D" parent="Decor/Containers/Block" unique_id=737241640]
@@ -4967,42 +4967,42 @@ material = SubResource("StandardMaterial3D_egvbp")
 
 [node name="Post00" type="CSGBox3D" parent="Decor/Containers/Block2" unique_id=836862807]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_ihosv")
 
 [node name="Post02" type="CSGBox3D" parent="Decor/Containers/Block2" unique_id=1749070038]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_c0mv4")
 
 [node name="Header0" type="CSGBox3D" parent="Decor/Containers/Block2" unique_id=1067697859]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_wjtx3")
 
 [node name="Sill0" type="CSGBox3D" parent="Decor/Containers/Block2" unique_id=636456598]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_k62y7")
 
 [node name="Post20" type="CSGBox3D" parent="Decor/Containers/Block2" unique_id=1084061117]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_3ayj2")
 
 [node name="Post22" type="CSGBox3D" parent="Decor/Containers/Block2" unique_id=873441855]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_e6e00")
 
 [node name="Header2" type="CSGBox3D" parent="Decor/Containers/Block2" unique_id=780662583]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_jy1pk")
 
 [node name="Sill2" type="CSGBox3D" parent="Decor/Containers/Block2" unique_id=1857064390]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_4ifn1")
 
 [node name="Roof0" type="CSGBox3D" parent="Decor/Containers/Block2" unique_id=1979650837]
@@ -5295,42 +5295,42 @@ material = SubResource("StandardMaterial3D_mhos2")
 
 [node name="Post00" type="CSGBox3D" parent="Decor/Containers/Block3" unique_id=856297258]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_6jyw6")
 
 [node name="Post02" type="CSGBox3D" parent="Decor/Containers/Block3" unique_id=214904231]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_o71sq")
 
 [node name="Header0" type="CSGBox3D" parent="Decor/Containers/Block3" unique_id=1836273307]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_12t8j")
 
 [node name="Sill0" type="CSGBox3D" parent="Decor/Containers/Block3" unique_id=1364095559]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_ncbed")
 
 [node name="Post20" type="CSGBox3D" parent="Decor/Containers/Block3" unique_id=2117823542]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_8h5wd")
 
 [node name="Post22" type="CSGBox3D" parent="Decor/Containers/Block3" unique_id=464341789]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_w3jj0")
 
 [node name="Header2" type="CSGBox3D" parent="Decor/Containers/Block3" unique_id=1744829212]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_hviau")
 
 [node name="Sill2" type="CSGBox3D" parent="Decor/Containers/Block3" unique_id=856761701]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_54rjw")
 
 [node name="Roof0" type="CSGBox3D" parent="Decor/Containers/Block3" unique_id=1502586643]
@@ -5623,42 +5623,42 @@ material = SubResource("StandardMaterial3D_wj1it")
 
 [node name="Post00" type="CSGBox3D" parent="Decor/Containers/Block4" unique_id=1078966945]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_ll5h0")
 
 [node name="Post02" type="CSGBox3D" parent="Decor/Containers/Block4" unique_id=926935353]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_4utvc")
 
 [node name="Header0" type="CSGBox3D" parent="Decor/Containers/Block4" unique_id=553448859]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_j8x7q")
 
 [node name="Sill0" type="CSGBox3D" parent="Decor/Containers/Block4" unique_id=822131649]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_l8pj1")
 
 [node name="Post20" type="CSGBox3D" parent="Decor/Containers/Block4" unique_id=900209601]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_wthsk")
 
 [node name="Post22" type="CSGBox3D" parent="Decor/Containers/Block4" unique_id=818649403]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_mjsxm")
 
 [node name="Header2" type="CSGBox3D" parent="Decor/Containers/Block4" unique_id=962047442]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_ig7vu")
 
 [node name="Sill2" type="CSGBox3D" parent="Decor/Containers/Block4" unique_id=46129699]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_x6fsq")
 
 [node name="Roof0" type="CSGBox3D" parent="Decor/Containers/Block4" unique_id=571079640]
@@ -5951,42 +5951,42 @@ material = SubResource("StandardMaterial3D_k0sni")
 
 [node name="Post00" type="CSGBox3D" parent="Decor/Containers/Block5" unique_id=1625469395]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_qxesu")
 
 [node name="Post02" type="CSGBox3D" parent="Decor/Containers/Block5" unique_id=1315753484]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_ygd3q")
 
 [node name="Header0" type="CSGBox3D" parent="Decor/Containers/Block5" unique_id=1853603655]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_a13dq")
 
 [node name="Sill0" type="CSGBox3D" parent="Decor/Containers/Block5" unique_id=668646033]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_elp48")
 
 [node name="Post20" type="CSGBox3D" parent="Decor/Containers/Block5" unique_id=1481518289]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_m216i")
 
 [node name="Post22" type="CSGBox3D" parent="Decor/Containers/Block5" unique_id=1767373961]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_o41sx")
 
 [node name="Header2" type="CSGBox3D" parent="Decor/Containers/Block5" unique_id=388333313]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_0t4si")
 
 [node name="Sill2" type="CSGBox3D" parent="Decor/Containers/Block5" unique_id=1043126047]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_wdgm1")
 
 [node name="Roof0" type="CSGBox3D" parent="Decor/Containers/Block5" unique_id=351149641]
@@ -6279,42 +6279,42 @@ material = SubResource("StandardMaterial3D_78ovu")
 
 [node name="Post00" type="CSGBox3D" parent="Decor/Containers/Block6" unique_id=1158902341]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_5dcb7")
 
 [node name="Post02" type="CSGBox3D" parent="Decor/Containers/Block6" unique_id=729521347]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_8kamn")
 
 [node name="Header0" type="CSGBox3D" parent="Decor/Containers/Block6" unique_id=2129141380]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_c58qo")
 
 [node name="Sill0" type="CSGBox3D" parent="Decor/Containers/Block6" unique_id=1059294214]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_83x63")
 
 [node name="Post20" type="CSGBox3D" parent="Decor/Containers/Block6" unique_id=1284387452]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_ecqw8")
 
 [node name="Post22" type="CSGBox3D" parent="Decor/Containers/Block6" unique_id=734150748]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_d7x8a")
 
 [node name="Header2" type="CSGBox3D" parent="Decor/Containers/Block6" unique_id=115764193]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_tac7d")
 
 [node name="Sill2" type="CSGBox3D" parent="Decor/Containers/Block6" unique_id=944752076]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_c4jy3")
 
 [node name="Roof0" type="CSGBox3D" parent="Decor/Containers/Block6" unique_id=1163442144]
@@ -6607,42 +6607,42 @@ material = SubResource("StandardMaterial3D_fxhpl")
 
 [node name="Post00" type="CSGBox3D" parent="Decor/Containers/Block8" unique_id=1952145707]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_jxxij")
 
 [node name="Post02" type="CSGBox3D" parent="Decor/Containers/Block8" unique_id=909921033]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_quojq")
 
 [node name="Header0" type="CSGBox3D" parent="Decor/Containers/Block8" unique_id=1589999299]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_m4ewj")
 
 [node name="Sill0" type="CSGBox3D" parent="Decor/Containers/Block8" unique_id=156782516]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_qde03")
 
 [node name="Post20" type="CSGBox3D" parent="Decor/Containers/Block8" unique_id=676196300]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_biysy")
 
 [node name="Post22" type="CSGBox3D" parent="Decor/Containers/Block8" unique_id=307141410]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_tjq3u")
 
 [node name="Header2" type="CSGBox3D" parent="Decor/Containers/Block8" unique_id=1957285052]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_yobu7")
 
 [node name="Sill2" type="CSGBox3D" parent="Decor/Containers/Block8" unique_id=1555111343]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_1trdt")
 
 [node name="Roof0" type="CSGBox3D" parent="Decor/Containers/Block8" unique_id=1166157729]
@@ -6935,42 +6935,42 @@ material = SubResource("StandardMaterial3D_jl10n")
 
 [node name="Post00" type="CSGBox3D" parent="Decor/Containers/Block7" unique_id=1077574506]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_5xrso")
 
 [node name="Post02" type="CSGBox3D" parent="Decor/Containers/Block7" unique_id=1634226113]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_4xyht")
 
 [node name="Header0" type="CSGBox3D" parent="Decor/Containers/Block7" unique_id=527399496]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_6yqoj")
 
 [node name="Sill0" type="CSGBox3D" parent="Decor/Containers/Block7" unique_id=979379523]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_kltu2")
 
 [node name="Post20" type="CSGBox3D" parent="Decor/Containers/Block7" unique_id=1634652284]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, -1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_1k7kf")
 
 [node name="Post22" type="CSGBox3D" parent="Decor/Containers/Block7" unique_id=1447656760]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.98, 0, 1.98)
-size = Vector3(0.2, 2.5, 0.2)
+size = Vector3(0.2, 2.52, 0.2)
 material = SubResource("StandardMaterial3D_jp68u")
 
 [node name="Header2" type="CSGBox3D" parent="Decor/Containers/Block7" unique_id=1259368744]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, 1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_g1jbp")
 
 [node name="Sill2" type="CSGBox3D" parent="Decor/Containers/Block7" unique_id=897537089]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.02, -1.13, 0)
-size = Vector3(0.08, 0.24, 4)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, -1.13, 0)
+size = Vector3(0.06, 0.24, 4)
 material = SubResource("StandardMaterial3D_5rm2x")
 
 [node name="Roof0" type="CSGBox3D" parent="Decor/Containers/Block7" unique_id=117567604]
@@ -7162,7 +7162,7 @@ material = SubResource("StandardMaterial3D_7dwrf")
 
 [node name="Plinth" type="CSGBox3D" parent="Decor/Walls/North" unique_id=263355598]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.3, -14.98)
-size = Vector3(32, 0.6, 0.04)
+size = Vector3(30, 0.6, 0.04)
 material = SubResource("StandardMaterial3D_5jvnn")
 
 [node name="Stripe" type="CSGBox3D" parent="Decor/Walls/North" unique_id=803116306]
@@ -7219,7 +7219,7 @@ material = SubResource("StandardMaterial3D_ma4o0")
 
 [node name="Plinth" type="CSGBox3D" parent="Decor/Walls/South" unique_id=2007062797]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.3, 14.98)
-size = Vector3(32, 0.6, 0.04)
+size = Vector3(30, 0.6, 0.04)
 material = SubResource("StandardMaterial3D_o41sk")
 
 [node name="Stripe" type="CSGBox3D" parent="Decor/Walls/South" unique_id=1250315970]
@@ -7379,188 +7379,188 @@ material = SubResource("StandardMaterial3D_bm3h7")
 [node name="Ground" type="Node3D" parent="Decor" unique_id=2117264488]
 
 [node name="Asphalt" type="CSGBox3D" parent="Decor/Ground" unique_id=1181371490]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.001, 0)
-size = Vector3(30, 0.002, 30)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.005, 0)
+size = Vector3(30, 0.01, 30)
 material = SubResource("StandardMaterial3D_sjpap")
 
 [node name="LineN" type="CSGBox3D" parent="Decor/Ground" unique_id=1952566453]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.004, -13.8)
-size = Vector3(27.72, 0.008, 0.12)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.01, -13.8)
+size = Vector3(27.72, 0.02, 0.12)
 material = SubResource("StandardMaterial3D_tl3bq")
 
 [node name="LineS" type="CSGBox3D" parent="Decor/Ground" unique_id=2113640666]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.004, 13.8)
-size = Vector3(27.72, 0.008, 0.12)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.01, 13.8)
+size = Vector3(27.72, 0.02, 0.12)
 material = SubResource("StandardMaterial3D_78iwf")
 
 [node name="LineW" type="CSGBox3D" parent="Decor/Ground" unique_id=2145876817]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -13.8, 0.004, 0)
-size = Vector3(0.12, 0.008, 27.6)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -13.8, 0.01, 0)
+size = Vector3(0.12, 0.02, 27.6)
 material = SubResource("StandardMaterial3D_bgjsd")
 
 [node name="LineE" type="CSGBox3D" parent="Decor/Ground" unique_id=752326895]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 13.8, 0.004, 0)
-size = Vector3(0.12, 0.008, 27.6)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 13.8, 0.01, 0)
+size = Vector3(0.12, 0.02, 27.6)
 material = SubResource("StandardMaterial3D_4ru1y")
 
 [node name="BlockBayN" type="CSGBox3D" parent="Decor/Ground" unique_id=1379262758]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4, 0.005, -9.4)
-size = Vector3(4.92, 0.008, 0.12)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4, 0.01, -9.4)
+size = Vector3(4.92, 0.02, 0.12)
 material = SubResource("StandardMaterial3D_4awhg")
 
 [node name="BlockBayS" type="CSGBox3D" parent="Decor/Ground" unique_id=1576272262]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4, 0.005, -0.6)
-size = Vector3(4.92, 0.008, 0.12)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4, 0.01, -0.6)
+size = Vector3(4.92, 0.02, 0.12)
 material = SubResource("StandardMaterial3D_xmc5i")
 
 [node name="BlockBayW" type="CSGBox3D" parent="Decor/Ground" unique_id=173850294]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.6, 0.005, -5)
-size = Vector3(0.12, 0.008, 8.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.6, 0.01, -5)
+size = Vector3(0.12, 0.02, 8.8)
 material = SubResource("StandardMaterial3D_j1ywj")
 
 [node name="BlockBayE" type="CSGBox3D" parent="Decor/Ground" unique_id=1837921480]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.4, 0.005, -5)
-size = Vector3(0.12, 0.008, 8.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.4, 0.01, -5)
+size = Vector3(0.12, 0.02, 8.8)
 material = SubResource("StandardMaterial3D_oab21")
 
 [node name="Block2BayN" type="CSGBox3D" parent="Decor/Ground" unique_id=784293757]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3, 0.005, -9.4)
-size = Vector3(4.92, 0.008, 0.12)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3, 0.01, -9.4)
+size = Vector3(4.92, 0.02, 0.12)
 material = SubResource("StandardMaterial3D_4ejxl")
 
 [node name="Block2BayS" type="CSGBox3D" parent="Decor/Ground" unique_id=1190944878]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3, 0.005, -0.6)
-size = Vector3(4.92, 0.008, 0.12)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3, 0.01, -0.6)
+size = Vector3(4.92, 0.02, 0.12)
 material = SubResource("StandardMaterial3D_x4b5d")
 
 [node name="Block2BayW" type="CSGBox3D" parent="Decor/Ground" unique_id=74559959]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.4, 0.005, -5)
-size = Vector3(0.12, 0.008, 8.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.4, 0.01, -5)
+size = Vector3(0.12, 0.02, 8.8)
 material = SubResource("StandardMaterial3D_ef3yk")
 
 [node name="Block2BayE" type="CSGBox3D" parent="Decor/Ground" unique_id=1190596857]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.6, 0.005, -5)
-size = Vector3(0.12, 0.008, 8.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.6, 0.01, -5)
+size = Vector3(0.12, 0.02, 8.8)
 material = SubResource("StandardMaterial3D_ik532")
 
 [node name="Block3BayN" type="CSGBox3D" parent="Decor/Ground" unique_id=2043521772]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 0.005, 0.6)
-size = Vector3(4.92, 0.008, 0.12)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 0.01, 0.6)
+size = Vector3(4.92, 0.02, 0.12)
 material = SubResource("StandardMaterial3D_kc0xv")
 
 [node name="Block3BayS" type="CSGBox3D" parent="Decor/Ground" unique_id=2018012449]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 0.005, 9.4)
-size = Vector3(4.92, 0.008, 0.12)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 0.01, 9.4)
+size = Vector3(4.92, 0.02, 0.12)
 material = SubResource("StandardMaterial3D_n63na")
 
 [node name="Block3BayW" type="CSGBox3D" parent="Decor/Ground" unique_id=157337805]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.6, 0.005, 5)
-size = Vector3(0.12, 0.008, 8.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.6, 0.01, 5)
+size = Vector3(0.12, 0.02, 8.8)
 material = SubResource("StandardMaterial3D_a8p2b")
 
 [node name="Block3BayE" type="CSGBox3D" parent="Decor/Ground" unique_id=2057081666]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 5.4, 0.005, 5)
-size = Vector3(0.12, 0.008, 8.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 5.4, 0.01, 5)
+size = Vector3(0.12, 0.02, 8.8)
 material = SubResource("StandardMaterial3D_ddgbk")
 
 [node name="Block4BayN" type="CSGBox3D" parent="Decor/Ground" unique_id=1546817393]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 0.005, 0.6)
-size = Vector3(4.92, 0.008, 0.12)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 0.01, 0.6)
+size = Vector3(4.92, 0.02, 0.12)
 material = SubResource("StandardMaterial3D_apqcc")
 
 [node name="Block4BayS" type="CSGBox3D" parent="Decor/Ground" unique_id=486303766]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 0.005, 9.4)
-size = Vector3(4.92, 0.008, 0.12)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 0.01, 9.4)
+size = Vector3(4.92, 0.02, 0.12)
 material = SubResource("StandardMaterial3D_i564t")
 
 [node name="Block4BayW" type="CSGBox3D" parent="Decor/Ground" unique_id=733493581]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.4, 0.005, 5)
-size = Vector3(0.12, 0.008, 8.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.4, 0.01, 5)
+size = Vector3(0.12, 0.02, 8.8)
 material = SubResource("StandardMaterial3D_kc114")
 
 [node name="Block4BayE" type="CSGBox3D" parent="Decor/Ground" unique_id=432859314]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.6, 0.005, 5)
-size = Vector3(0.12, 0.008, 8.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.6, 0.01, 5)
+size = Vector3(0.12, 0.02, 8.8)
 material = SubResource("StandardMaterial3D_q2cnc")
 
 [node name="Hatch0" type="CSGBox3D" parent="Decor/Ground" unique_id=823349228]
-transform = Transform3D(0.70710677, 0, 0.70710677, 0, 1, 0, -0.70710677, 0, 0.70710677, -0.8, 0.006, 0.8)
-size = Vector3(0.16, 0.008, 0.7485281)
+transform = Transform3D(0.70710677, 0, 0.70710677, 0, 1, 0, -0.70710677, 0, 0.70710677, -0.8, 0.01, 0.8)
+size = Vector3(0.16, 0.02, 0.7485281)
 material = SubResource("StandardMaterial3D_mq1w6")
 
 [node name="Hatch1" type="CSGBox3D" parent="Decor/Ground" unique_id=355838592]
-transform = Transform3D(0.70710677, 0, 0.70710677, 0, 1, 0, -0.70710677, 0, 0.70710677, -0.4, 0.006, 0.4)
-size = Vector3(0.16, 0.008, 1.879899)
+transform = Transform3D(0.70710677, 0, 0.70710677, 0, 1, 0, -0.70710677, 0, 0.70710677, -0.4, 0.01, 0.4)
+size = Vector3(0.16, 0.02, 1.879899)
 material = SubResource("StandardMaterial3D_esnmc")
 
 [node name="Hatch2" type="CSGBox3D" parent="Decor/Ground" unique_id=121547997]
-transform = Transform3D(0.70710677, 0, 0.70710677, 0, 1, 0, -0.70710677, 0, 0.70710677, 0, 0.006, 0)
-size = Vector3(0.16, 0.008, 3.0112698)
+transform = Transform3D(0.70710677, 0, 0.70710677, 0, 1, 0, -0.70710677, 0, 0.70710677, 0, 0.01, 0)
+size = Vector3(0.16, 0.02, 3.0112698)
 material = SubResource("StandardMaterial3D_8n168")
 
 [node name="Hatch3" type="CSGBox3D" parent="Decor/Ground" unique_id=273979199]
-transform = Transform3D(0.70710677, 0, 0.70710677, 0, 1, 0, -0.70710677, 0, 0.70710677, 0.4, 0.006, -0.4)
-size = Vector3(0.16, 0.008, 1.879899)
+transform = Transform3D(0.70710677, 0, 0.70710677, 0, 1, 0, -0.70710677, 0, 0.70710677, 0.4, 0.01, -0.4)
+size = Vector3(0.16, 0.02, 1.879899)
 material = SubResource("StandardMaterial3D_asgfn")
 
 [node name="Hatch4" type="CSGBox3D" parent="Decor/Ground" unique_id=1539160360]
-transform = Transform3D(0.70710677, 0, 0.70710677, 0, 1, 0, -0.70710677, 0, 0.70710677, 0.8, 0.006, -0.8)
-size = Vector3(0.16, 0.008, 0.7485281)
+transform = Transform3D(0.70710677, 0, 0.70710677, 0, 1, 0, -0.70710677, 0, 0.70710677, 0.8, 0.01, -0.8)
+size = Vector3(0.16, 0.02, 0.7485281)
 material = SubResource("StandardMaterial3D_epg5r")
 
 [node name="CentreN" type="CSGBox3D" parent="Decor/Ground" unique_id=2049512497]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.006, -1.1)
-size = Vector3(2.32, 0.008, 0.12)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.01, -1.1)
+size = Vector3(2.32, 0.02, 0.12)
 material = SubResource("StandardMaterial3D_mcl3w")
 
 [node name="CentreS" type="CSGBox3D" parent="Decor/Ground" unique_id=860123389]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.006, 1.1)
-size = Vector3(2.32, 0.008, 0.12)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.01, 1.1)
+size = Vector3(2.32, 0.02, 0.12)
 material = SubResource("StandardMaterial3D_bsj16")
 
 [node name="CentreW" type="CSGBox3D" parent="Decor/Ground" unique_id=626976376]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.1, 0.006, 0)
-size = Vector3(0.12, 0.008, 2.2)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.1, 0.01, 0)
+size = Vector3(0.12, 0.02, 2.2)
 material = SubResource("StandardMaterial3D_oa2ms")
 
 [node name="CentreE" type="CSGBox3D" parent="Decor/Ground" unique_id=599619038]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.1, 0.006, 0)
-size = Vector3(0.12, 0.008, 2.2)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.1, 0.01, 0)
+size = Vector3(0.12, 0.02, 2.2)
 material = SubResource("StandardMaterial3D_80ain")
 
 [node name="Stain0" type="CSGBox3D" parent="Decor/Ground" unique_id=1121038750]
-transform = Transform3D(0.921061, 0, 0.38941833, 0, 1, 0, -0.38941833, 0, 0.921061, -10, 0.002, -10)
-size = Vector3(1.6, 0.004, 1.12)
+transform = Transform3D(0.921061, 0, 0.38941833, 0, 1, 0, -0.38941833, 0, 0.921061, -10, 0.01, -10)
+size = Vector3(1.6, 0.02, 1.12)
 material = SubResource("StandardMaterial3D_2n3si")
 
 [node name="Stain1" type="CSGBox3D" parent="Decor/Ground" unique_id=95670911]
-transform = Transform3D(-0.58850116, 0, 0.80849636, 0, 1, 0, -0.80849636, 0, -0.58850116, 10, 0.002, 10)
-size = Vector3(1.6, 0.004, 1.12)
+transform = Transform3D(-0.58850116, 0, 0.80849636, 0, 1, 0, -0.80849636, 0, -0.58850116, 10, 0.01, 10)
+size = Vector3(1.6, 0.02, 1.12)
 material = SubResource("StandardMaterial3D_h4mn5")
 
 [node name="Stain2" type="CSGBox3D" parent="Decor/Ground" unique_id=623379192]
-transform = Transform3D(0.5403023, 0, 0.84147096, 0, 1, 0, -0.84147096, 0, 0.5403023, -9.2, 0.002, -10.8)
-size = Vector3(0.7, 0.004, 0.49)
+transform = Transform3D(0.5403023, 0, 0.84147096, 0, 1, 0, -0.84147096, 0, 0.5403023, -9.2, 0.01, -10.8)
+size = Vector3(0.7, 0.02, 0.49)
 material = SubResource("StandardMaterial3D_tv37j")
 
 [node name="Stain3" type="CSGBox3D" parent="Decor/Ground" unique_id=267240768]
-transform = Transform3D(0.9553365, 0, 0.29552022, 0, 1, 0, -0.29552022, 0, 0.9553365, 7.5, 0.002, -1)
-size = Vector3(0.9, 0.004, 0.63)
+transform = Transform3D(0.9553365, 0, 0.29552022, 0, 1, 0, -0.29552022, 0, 0.9553365, 7.5, 0.01, -1)
+size = Vector3(0.9, 0.02, 0.63)
 material = SubResource("StandardMaterial3D_jruie")
 
 [node name="Stain4" type="CSGBox3D" parent="Decor/Ground" unique_id=1798822369]
-transform = Transform3D(0.26749888, 0, 0.9635582, 0, 1, 0, -0.9635582, 0, 0.26749888, -7.8, 0.002, 12)
-size = Vector3(1.1, 0.004, 0.77)
+transform = Transform3D(0.26749888, 0, 0.9635582, 0, 1, 0, -0.9635582, 0, 0.26749888, -7.8, 0.01, 12)
+size = Vector3(1.1, 0.02, 0.77)
 material = SubResource("StandardMaterial3D_kwf36")
 
 [node name="Stain5" type="CSGBox3D" parent="Decor/Ground" unique_id=2080705998]
-transform = Transform3D(-0.8568887, 0, 0.51550144, 0, 1, 0, -0.51550144, 0, -0.8568887, 0.5, 0.002, -10)
-size = Vector3(0.8, 0.004, 0.56)
+transform = Transform3D(-0.8568887, 0, 0.51550144, 0, 1, 0, -0.51550144, 0, -0.8568887, 0.5, 0.01, -10)
+size = Vector3(0.8, 0.02, 0.56)
 material = SubResource("StandardMaterial3D_xw6kq")
 
 [node name="Stain6" type="CSGBox3D" parent="Decor/Ground" unique_id=320162974]
-transform = Transform3D(0.62161, 0, 0.7833269, 0, 1, 0, -0.7833269, 0, 0.62161, 12.5, 0.002, -12)
-size = Vector3(1, 0.004, 0.7)
+transform = Transform3D(0.62161, 0, 0.7833269, 0, 1, 0, -0.7833269, 0, 0.62161, 12.5, 0.01, -12)
+size = Vector3(1, 0.02, 0.7)
 material = SubResource("StandardMaterial3D_53unj")
 
 [node name="Yard" type="Node3D" parent="Decor" unique_id=928654375]
@@ -7573,17 +7573,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_hhbjm")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack0_0" unique_id=586286860]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_tet1q")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack0_0" unique_id=190948113]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_rd3g2")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack0_0" unique_id=90179796]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_fsj6s")
 
@@ -7618,17 +7618,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_xlsij")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack0_0" unique_id=1229764978]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_uxnhx")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack0_0" unique_id=90150530]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_gaqc1")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack0_0" unique_id=2100646789]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_3idl1")
 
@@ -7670,17 +7670,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_omn2l")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack0_1" unique_id=1644982669]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_06lw2")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack0_1" unique_id=1949572558]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_12hml")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack0_1" unique_id=1526924488]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_5faiv")
 
@@ -7715,17 +7715,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_3et8q")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack0_1" unique_id=2085278108]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_htutk")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack0_1" unique_id=333852412]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_6mj6f")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack0_1" unique_id=1599344867]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_2fj65")
 
@@ -7767,17 +7767,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_ulpos")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack0_2" unique_id=1811117485]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_47q4i")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack0_2" unique_id=1950142689]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_dxgus")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack0_2" unique_id=585925004]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_2vg64")
 
@@ -7812,17 +7812,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_yu1fm")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack0_2" unique_id=277013766]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_hxucl")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack0_2" unique_id=760177257]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_i0tc7")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack0_2" unique_id=1840746459]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_famji")
 
@@ -7864,17 +7864,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_41ji2")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack1_0" unique_id=1980645192]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_o3pv4")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack1_0" unique_id=1455098590]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_gxpv2")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack1_0" unique_id=2021811687]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_rnduc")
 
@@ -7909,17 +7909,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_sodgd")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack1_0" unique_id=2072152245]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_cj30x")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack1_0" unique_id=990935701]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_lkg5f")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack1_0" unique_id=29922134]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_ij5vi")
 
@@ -7961,17 +7961,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_d7r6s")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack1_1" unique_id=28355469]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_kgv31")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack1_1" unique_id=554734295]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_texvy")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack1_1" unique_id=2048134769]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_rgdj3")
 
@@ -8006,17 +8006,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_x5vfc")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack1_1" unique_id=520023835]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_7ep0a")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack1_1" unique_id=1017146655]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_at8h3")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack1_1" unique_id=394009830]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_ct0k2")
 
@@ -8058,17 +8058,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_lpfo3")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack1_2" unique_id=386689249]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_pvl6i")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack1_2" unique_id=1498265262]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_1gmm5")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack1_2" unique_id=1168410142]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_i7wjm")
 
@@ -8103,17 +8103,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_12hvh")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack1_2" unique_id=1785332980]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_0h40h")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack1_2" unique_id=904002675]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_2mcir")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack1_2" unique_id=1864410510]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_7r6mv")
 
@@ -8155,17 +8155,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_k7vgy")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack1_3" unique_id=2062861696]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_kfy6u")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack1_3" unique_id=1282335301]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_26761")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack1_3" unique_id=793506603]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_l4bcm")
 
@@ -8200,17 +8200,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_7uexk")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack1_3" unique_id=1346090787]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_tbfbj")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack1_3" unique_id=1056964414]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_nnmu4")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack1_3" unique_id=699350045]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_sqhie")
 
@@ -8252,17 +8252,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_jp1mo")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack2_0" unique_id=2065250327]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_vd4r5")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack2_0" unique_id=939829299]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_j17s1")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack2_0" unique_id=430427383]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_jb84b")
 
@@ -8297,17 +8297,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_km2dp")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack2_0" unique_id=566164952]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_c5exi")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack2_0" unique_id=559718548]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_5lht4")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack2_0" unique_id=794226314]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_agibg")
 
@@ -8349,17 +8349,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_n26jt")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack2_1" unique_id=1697257253]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_sj6ag")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack2_1" unique_id=2042137681]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_3276f")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack2_1" unique_id=1127179283]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_3bav1")
 
@@ -8394,17 +8394,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_kc7ux")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack2_1" unique_id=1727365033]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_7jks5")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack2_1" unique_id=285564760]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_ci227")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack2_1" unique_id=956552198]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_luv1d")
 
@@ -8446,17 +8446,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_10wpd")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack3_0" unique_id=843449947]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_mlhy6")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack3_0" unique_id=1667007405]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_dqhby")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack3_0" unique_id=988089141]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_pe5jj")
 
@@ -8491,17 +8491,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_nxs3a")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack3_0" unique_id=1160291076]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_hdegk")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack3_0" unique_id=1687835966]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_jb6dt")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack3_0" unique_id=428859279]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_aelmb")
 
@@ -8543,17 +8543,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_5n42v")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack3_1" unique_id=231213384]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_4c504")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack3_1" unique_id=1676724027]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_5ocxb")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack3_1" unique_id=939629628]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_2a7mg")
 
@@ -8588,17 +8588,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_0uyym")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack3_1" unique_id=621483479]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_cj0th")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack3_1" unique_id=1498090283]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_n1gxc")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack3_1" unique_id=327461081]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_iblra")
 
@@ -8640,17 +8640,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_8afks")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack3_2" unique_id=1996243069]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_1j3at")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack3_2" unique_id=1179331113]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_s1vei")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack3_2" unique_id=1829349935]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_pyjji")
 
@@ -8685,17 +8685,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_e8cn6")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack3_2" unique_id=112729281]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_k5yu5")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack3_2" unique_id=1457686773]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_7ok1o")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack3_2" unique_id=505284378]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_lv0th")
 
@@ -8737,17 +8737,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_pmr08")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack4_0" unique_id=1658899251]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_s6pdn")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack4_0" unique_id=218975049]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_p486x")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack4_0" unique_id=1080815887]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_gpuvd")
 
@@ -8782,17 +8782,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_kjm22")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack4_0" unique_id=578890104]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_fs41v")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack4_0" unique_id=1092802008]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_8c6jn")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack4_0" unique_id=1715768716]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_h85dq")
 
@@ -8834,17 +8834,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_kiouw")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack4_1" unique_id=955597635]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_drsf7")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack4_1" unique_id=1165939994]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_764rh")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack4_1" unique_id=491754121]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_7w840")
 
@@ -8879,17 +8879,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_6fbes")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack4_1" unique_id=2146599032]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_fsska")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack4_1" unique_id=770626001]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_mpa2d")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack4_1" unique_id=857111417]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_20o1i")
 
@@ -8931,17 +8931,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_8q8vb")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack5_0" unique_id=225061105]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_uli8x")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack5_0" unique_id=1900324586]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_bujy0")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack5_0" unique_id=789082314]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_0dnyk")
 
@@ -8976,17 +8976,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_bjkq7")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack5_0" unique_id=633364532]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_b1eav")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack5_0" unique_id=1775001153]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_w2g3s")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack5_0" unique_id=2129084614]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_0vc3r")
 
@@ -9028,17 +9028,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_m21fj")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack5_1" unique_id=338090697]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_onmuw")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack5_1" unique_id=824829075]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_veg50")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack5_1" unique_id=6707857]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_xf8xm")
 
@@ -9073,17 +9073,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_q2bpa")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack5_1" unique_id=1139647550]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_pydiw")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack5_1" unique_id=1225945373]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_rqiwn")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack5_1" unique_id=1922423267]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_t43bv")
 
@@ -9125,17 +9125,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_wxmpq")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack5_2" unique_id=1872288487]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_bf1i5")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack5_2" unique_id=206213892]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_x17ek")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack5_2" unique_id=940269125]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_rc4ey")
 
@@ -9170,17 +9170,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_04yoy")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack5_2" unique_id=1397851531]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_72nva")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack5_2" unique_id=218582682]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_sgfo3")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack5_2" unique_id=729438638]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_p8jct")
 
@@ -9222,17 +9222,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_006cc")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack6_0" unique_id=1417959718]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_5jwqo")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack6_0" unique_id=1029047343]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_shf6v")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack6_0" unique_id=1096312237]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_phtvn")
 
@@ -9267,17 +9267,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_pgfb0")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack6_0" unique_id=1962977286]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_c1wl6")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack6_0" unique_id=683213791]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_kwoiw")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack6_0" unique_id=1368109277]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_uilh1")
 
@@ -9319,17 +9319,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_sinex")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack6_1" unique_id=1264311436]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_p63fu")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack6_1" unique_id=2016633979]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_havph")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack6_1" unique_id=156077589]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_3jv0d")
 
@@ -9364,17 +9364,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_jdklb")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack6_1" unique_id=1927605043]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_o3hbj")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack6_1" unique_id=1903478209]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_2n2du")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack6_1" unique_id=339080560]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_twhx5")
 
@@ -9416,17 +9416,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_k7n13")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack7_0" unique_id=468301674]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_e22on")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack7_0" unique_id=17872973]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_ujink")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack7_0" unique_id=370921144]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_gffxs")
 
@@ -9461,17 +9461,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_qcoan")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack7_0" unique_id=1214192680]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_ce0e8")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack7_0" unique_id=1831249949]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_me0qn")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack7_0" unique_id=406415629]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_xwulc")
 
@@ -9513,17 +9513,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_ge3s2")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack7_1" unique_id=2130447977]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_rb6oi")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack7_1" unique_id=360691667]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_28hdn")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack7_1" unique_id=41534053]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_vv2gn")
 
@@ -9558,17 +9558,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_g0vnp")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack7_1" unique_id=1531346879]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_ihk2w")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack7_1" unique_id=633579011]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_qmkd2")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack7_1" unique_id=2048420326]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_y40jd")
 
@@ -9610,17 +9610,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_8l4r5")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack7_2" unique_id=1534205131]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_4dyyq")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack7_2" unique_id=1212425817]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_ars22")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack7_2" unique_id=1405048715]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_rltea")
 
@@ -9655,17 +9655,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_lblbd")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack7_2" unique_id=1281695607]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_l5vev")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack7_2" unique_id=2109160014]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_sx1cl")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack7_2" unique_id=1134455728]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_ytdag")
 
@@ -9707,17 +9707,17 @@ size = Vector3(8, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_5qfg4")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack7_3" unique_id=281238226]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, -1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_f1njp")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack7_3" unique_id=177937089]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, -1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_wii4x")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack7_3" unique_id=1433739198]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_mecxi")
 
@@ -9752,17 +9752,17 @@ size = Vector3(0.5, 2.1999998, 0.04)
 material = SubResource("StandardMaterial3D_3id0o")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack7_3" unique_id=2039009447]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2199999, 1.29)
 size = Vector3(8, 0.16, 0.08)
 material = SubResource("StandardMaterial3D_vstvy")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack7_3" unique_id=718218592]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.28)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.1999999, 1.29)
 size = Vector3(8, 0.2, 0.08)
 material = SubResource("StandardMaterial3D_l1ws2")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack7_3" unique_id=718853854]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.03, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.04, 0, 0)
 size = Vector3(0.08, 2.6, 2.5)
 material = SubResource("StandardMaterial3D_cvv77")
 
@@ -9804,17 +9804,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_pkhey")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack8_0" unique_id=1419781584]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_dxhpd")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack8_0" unique_id=1809659856]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_3sdwl")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack8_0" unique_id=1772230653]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_x43si")
 
@@ -9849,17 +9849,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_x10vw")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack8_0" unique_id=72111144]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_totmx")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack8_0" unique_id=1617601432]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_bjhmr")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack8_0" unique_id=1520378795]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_bb3ge")
 
@@ -9901,17 +9901,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_cxvlp")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack8_1" unique_id=1725139868]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_lpvyp")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack8_1" unique_id=2024576285]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_27wmm")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack8_1" unique_id=1730466482]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_smxaa")
 
@@ -9946,17 +9946,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_k2sqq")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack8_1" unique_id=1282801991]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_c11bq")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack8_1" unique_id=889959614]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_ivejc")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack8_1" unique_id=521117041]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_g1b01")
 
@@ -9998,17 +9998,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_85o2b")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack9_0" unique_id=1382057410]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_u1egq")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack9_0" unique_id=1970976850]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_xjnjs")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack9_0" unique_id=877996509]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_ncivk")
 
@@ -10043,17 +10043,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_6itgj")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack9_0" unique_id=199477992]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_n4x4j")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack9_0" unique_id=2052236068]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_cn2ih")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack9_0" unique_id=52977568]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_rrogf")
 
@@ -10095,17 +10095,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_0fwo8")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack9_1" unique_id=1011056450]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_ry37y")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack9_1" unique_id=764889284]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_4cep5")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack9_1" unique_id=1855126241]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_4brbl")
 
@@ -10140,17 +10140,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_sihbt")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack9_1" unique_id=97766399]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_adnuh")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack9_1" unique_id=1261965371]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_xqnnc")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack9_1" unique_id=1345516441]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_vtn71")
 
@@ -10192,17 +10192,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_lyrni")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack9_2" unique_id=728360638]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_f5dfa")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack9_2" unique_id=883687044]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_cihld")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack9_2" unique_id=1367793707]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_hflfn")
 
@@ -10237,17 +10237,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_x1xem")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack9_2" unique_id=794006462]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_yw3nu")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack9_2" unique_id=1918904649]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_xrhf2")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack9_2" unique_id=1783027161]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_jowmq")
 
@@ -10289,17 +10289,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_egg3h")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack9_3" unique_id=576937651]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_1vgwb")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack9_3" unique_id=155439210]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_p2s17")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack9_3" unique_id=228021833]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_837kf")
 
@@ -10334,17 +10334,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_wi8qn")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack9_3" unique_id=1582932197]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_sgqta")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack9_3" unique_id=1692717234]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_jc755")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack9_3" unique_id=1263035740]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_rcrbf")
 
@@ -10386,17 +10386,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_i1n52")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack10_0" unique_id=1988596399]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_8ndvf")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack10_0" unique_id=292369329]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_prhrq")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack10_0" unique_id=1620296486]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_f6y86")
 
@@ -10431,17 +10431,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_1ssj4")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack10_0" unique_id=498882019]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_16u83")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack10_0" unique_id=1707693122]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_ym5df")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack10_0" unique_id=420034308]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_kcwm3")
 
@@ -10483,17 +10483,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_ewvxy")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack10_1" unique_id=1777821082]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_1cd07")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack10_1" unique_id=2122719817]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_i8xev")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack10_1" unique_id=1481288874]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_3fdr4")
 
@@ -10528,17 +10528,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_aldso")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack10_1" unique_id=1173334237]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_sc0je")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack10_1" unique_id=156169998]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_k280l")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack10_1" unique_id=708780544]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_bierl")
 
@@ -10580,17 +10580,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_gy7nl")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack10_2" unique_id=916991064]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_4yi3t")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack10_2" unique_id=1710454403]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_dkvlo")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack10_2" unique_id=138800191]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_ew0qn")
 
@@ -10625,17 +10625,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_utrbf")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack10_2" unique_id=462171875]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_v5ohl")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack10_2" unique_id=2133534491]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_avajo")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack10_2" unique_id=1720000576]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_so2tk")
 
@@ -10677,17 +10677,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_s3oly")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack11_0" unique_id=180423711]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_ycpqo")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack11_0" unique_id=1492368031]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_croll")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack11_0" unique_id=1549111288]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_lgkv3")
 
@@ -10722,17 +10722,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_yvqn1")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack11_0" unique_id=643268526]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_wdm2k")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack11_0" unique_id=65825567]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_kfp8w")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack11_0" unique_id=1563445228]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_0ywuw")
 
@@ -10774,17 +10774,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_4veic")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack11_1" unique_id=530921395]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_eqv1q")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack11_1" unique_id=474320771]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_3ls53")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack11_1" unique_id=1776993724]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_j0tj6")
 
@@ -10819,17 +10819,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_ccr8f")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack11_1" unique_id=75225050]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_8trd5")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack11_1" unique_id=170953258]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_rvjs1")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack11_1" unique_id=1901559397]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_typtv")
 
@@ -10871,17 +10871,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_gxapx")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack11_2" unique_id=894882615]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_5233l")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack11_2" unique_id=1762611974]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_gqok7")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack11_2" unique_id=412133959]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_pg1d7")
 
@@ -10916,17 +10916,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_10q2e")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack11_2" unique_id=1780949836]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_imsck")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack11_2" unique_id=1915701769]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_m1vco")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack11_2" unique_id=776415700]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_3l23f")
 
@@ -10968,17 +10968,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_xnr48")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack11_3" unique_id=480804931]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_pv0cj")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack11_3" unique_id=2019311486]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_jtdnh")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack11_3" unique_id=991622362]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_cka8x")
 
@@ -11013,17 +11013,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_aqcbd")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack11_3" unique_id=19209872]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_x2iis")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack11_3" unique_id=1637057878]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_32uqb")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack11_3" unique_id=439905344]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_l50w8")
 
@@ -11065,17 +11065,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_8vpgk")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack12_0" unique_id=1418241248]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_asduw")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack12_0" unique_id=267565122]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_ae7h0")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack12_0" unique_id=1417923399]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_f4qvh")
 
@@ -11110,17 +11110,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_okchr")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack12_0" unique_id=168243450]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_fnm1f")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack12_0" unique_id=661704925]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_pknot")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack12_0" unique_id=1692627793]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_em4re")
 
@@ -11162,17 +11162,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_ytu5b")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack12_1" unique_id=881219453]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_yprsc")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack12_1" unique_id=1576090960]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_grk0p")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack12_1" unique_id=538945361]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_n7e2m")
 
@@ -11207,17 +11207,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_4kkhd")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack12_1" unique_id=798823671]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_d4dec")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack12_1" unique_id=2074233503]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_5djij")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack12_1" unique_id=531489802]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_v0r7s")
 
@@ -11259,17 +11259,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_yh1rb")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack13_0" unique_id=46070382]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_ehbo2")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack13_0" unique_id=713411015]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_rfpdp")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack13_0" unique_id=673832192]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_baqje")
 
@@ -11304,17 +11304,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_0m6f1")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack13_0" unique_id=1376119500]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_e0nqv")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack13_0" unique_id=1041233878]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_36rg2")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack13_0" unique_id=1650787321]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_018iu")
 
@@ -11356,17 +11356,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_wuiy2")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack13_1" unique_id=1433958224]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_rqbwp")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack13_1" unique_id=1806572756]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_yqrk3")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack13_1" unique_id=2065159688]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_fdakv")
 
@@ -11401,17 +11401,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_2twp3")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack13_1" unique_id=1474603142]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_v33at")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack13_1" unique_id=1190805411]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_npcke")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack13_1" unique_id=1831158121]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_rw5px")
 
@@ -11453,17 +11453,17 @@ size = Vector3(2.5, 2.6, 8)
 material = SubResource("StandardMaterial3D_tbj1y")
 
 [node name="Top0" type="CSGBox3D" parent="Decor/Yard/Stack13_2" unique_id=1686221595]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_ch7a0")
 
 [node name="Bottom0" type="CSGBox3D" parent="Decor/Yard/Stack13_2" unique_id=677843085]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_ao2md")
 
 [node name="End0" type="CSGBox3D" parent="Decor/Yard/Stack13_2" unique_id=1802688716]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_t166t")
 
@@ -11498,17 +11498,17 @@ size = Vector3(0.04, 2.1999998, 0.5)
 material = SubResource("StandardMaterial3D_rgj6f")
 
 [node name="Top2" type="CSGBox3D" parent="Decor/Yard/Stack13_2" unique_id=1297472366]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.2199999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, 1.2199999, 0)
 size = Vector3(0.08, 0.16, 8)
 material = SubResource("StandardMaterial3D_b3tng")
 
 [node name="Bottom2" type="CSGBox3D" parent="Decor/Yard/Stack13_2" unique_id=767730963]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, -1.1999999, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.29, -1.1999999, 0)
 size = Vector3(0.08, 0.2, 8)
 material = SubResource("StandardMaterial3D_gnqa5")
 
 [node name="End2" type="CSGBox3D" parent="Decor/Yard/Stack13_2" unique_id=936429088]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.03)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4.04)
 size = Vector3(2.5, 2.6, 0.08)
 material = SubResource("StandardMaterial3D_sihpm")
 
