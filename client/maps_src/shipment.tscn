@@ -1,11 +1,11 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://bqhgjua8bxpmr"]
 
-[ext_resource type="Script" path="res://tools/vehicle_spawner.gd" id="1_1h4wl"]
-[ext_resource type="Script" path="res://tools/barrel.gd" id="2_erffo"]
-[ext_resource type="Script" path="res://tools/health_pack.gd" id="3_6oyit"]
+[ext_resource type="Script" uid="uid://dleysx7hissa3" path="res://tools/vehicle_spawner.gd" id="1_1h4wl"]
+[ext_resource type="Script" uid="uid://cuyqpknrbnb5" path="res://tools/barrel.gd" id="2_erffo"]
+[ext_resource type="Script" uid="uid://drfu57wk31qq" path="res://tools/health_pack.gd" id="3_6oyit"]
 [ext_resource type="PackedScene" path="res://maps_src/blueprints/crane.tscn" id="4_6oyit"]
-[ext_resource type="Script" path="res://tools/flag_base.gd" id="5_10h0y"]
-[ext_resource type="Script" path="res://tools/control_point.gd" id="6_bhund"]
+[ext_resource type="Script" uid="uid://ccforeoi7lxxh" path="res://tools/flag_base.gd" id="5_10h0y"]
+[ext_resource type="Script" uid="uid://bjy2vt46pramv" path="res://tools/control_point.gd" id="6_bhund"]
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_erffo"]
 albedo_color = Color(0.62, 0.61, 0.58, 1)

@@ -1,9 +1,9 @@
-[gd_scene load_steps=3 format=3]
+[gd_scene format=3 uid="uid://bwas3c2iswymo"]
 
-[ext_resource type="PackedScene" path="res://game/main.tscn" id="1"]
-[ext_resource type="Script" path="res://tests/smoke.gd" id="2"]
+[ext_resource type="PackedScene" uid="uid://c28ogeru5i0rp" path="res://game/main.tscn" id="1"]
+[ext_resource type="Script" uid="uid://co17skg0wj6k7" path="res://tests/smoke.gd" id="2"]
 
-[node name="Main" instance=ExtResource("1")]
+[node name="Main" unique_id=1736295116 instance=ExtResource("1")]
 
-[node name="Smoke" type="Node" parent="."]
+[node name="Smoke" type="Node" parent="." index="0" unique_id=1199014483]
 script = ExtResource("2")

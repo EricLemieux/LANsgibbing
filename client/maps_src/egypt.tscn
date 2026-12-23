@@ -1,14 +1,14 @@
-[gd_scene format=4]
+[gd_scene format=4 uid="uid://cisfxdmdf3h1m"]
 
 [ext_resource type="PackedScene" path="res://maps_src/blueprints/crane.tscn" id="1_en2fs"]
 [ext_resource type="PackedScene" path="res://maps_src/blueprints/shipping_crate.tscn" id="2_uf3jl"]
-[ext_resource type="Script" path="res://tools/vehicle_spawner.gd" id="3_mvymc"]
-[ext_resource type="Script" path="res://tools/spawn_point.gd" id="4_n0cm6"]
-[ext_resource type="Script" path="res://tools/weapon_spawner.gd" id="5_41bsv"]
-[ext_resource type="Script" path="res://tools/health_pack.gd" id="6_lj6lm"]
-[ext_resource type="Script" path="res://tools/barrel.gd" id="7_52kg7"]
-[ext_resource type="Script" path="res://tools/flag_base.gd" id="8_kcv5c"]
-[ext_resource type="Script" path="res://tools/control_point.gd" id="9_0kq74"]
+[ext_resource type="Script" uid="uid://dleysx7hissa3" path="res://tools/vehicle_spawner.gd" id="3_mvymc"]
+[ext_resource type="Script" uid="uid://dqr42n6etm5mf" path="res://tools/spawn_point.gd" id="4_n0cm6"]
+[ext_resource type="Script" uid="uid://dce84yvsfinft" path="res://tools/weapon_spawner.gd" id="5_41bsv"]
+[ext_resource type="Script" uid="uid://drfu57wk31qq" path="res://tools/health_pack.gd" id="6_lj6lm"]
+[ext_resource type="Script" uid="uid://cuyqpknrbnb5" path="res://tools/barrel.gd" id="7_52kg7"]
+[ext_resource type="Script" uid="uid://ccforeoi7lxxh" path="res://tools/flag_base.gd" id="8_kcv5c"]
+[ext_resource type="Script" uid="uid://bjy2vt46pramv" path="res://tools/control_point.gd" id="9_0kq74"]
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_lfpm4"]
 albedo_color = Color(0.72156864, 0.54509807, 0.33333334, 1)
@@ -4614,89 +4614,85 @@ transform = Transform3D(-0.24253567, 0, 0.9701425, 0, 1, 0, -0.9701425, 0, -0.24
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn49" type="Marker3D" parent="Spawns"]
+[node name="Spawn49" type="Marker3D" parent="Spawns" unique_id=2102678505]
 transform = Transform3D(0.650791, 0, 0.759257, 0, 1, 0, -0.759257, 0, 0.650791, -14, 0, -12)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn50" type="Marker3D" parent="Spawns"]
+[node name="Spawn50" type="Marker3D" parent="Spawns" unique_id=2057165698]
 transform = Transform3D(0.650791, 0, -0.759257, 0, 1, 0, 0.759257, 0, 0.650791, 14, 0, -12)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn51" type="Marker3D" parent="Spawns"]
+[node name="Spawn51" type="Marker3D" parent="Spawns" unique_id=1081987262]
 transform = Transform3D(-0.948683, 0, 0.316228, 0, 1, 0, -0.316228, 0, -0.948683, -12, 0, 36)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn52" type="Marker3D" parent="Spawns"]
+[node name="Spawn52" type="Marker3D" parent="Spawns" unique_id=1695409597]
 transform = Transform3D(-0.948683, 0, -0.316228, 0, 1, 0, 0.316228, 0, -0.948683, 12, 0, 36)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn53" type="Marker3D" parent="Spawns"]
+[node name="Spawn53" type="Marker3D" parent="Spawns" unique_id=502342523]
 transform = Transform3D(-0.485643, 0, 0.874157, 0, 1, 0, -0.874157, 0, -0.485643, -36, 0, 20)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn54" type="Marker3D" parent="Spawns"]
+[node name="Spawn54" type="Marker3D" parent="Spawns" unique_id=1890970934]
 transform = Transform3D(-0.485643, 0, -0.874157, 0, 1, 0, 0.874157, 0, -0.485643, 36, 0, 20)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn55" type="Marker3D" parent="Spawns"]
+[node name="Spawn55" type="Marker3D" parent="Spawns" unique_id=1663111947]
 transform = Transform3D(0.447214, 0, 0.894427, 0, 1, 0, -0.894427, 0, 0.447214, -40, 0, -20)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn56" type="Marker3D" parent="Spawns"]
+[node name="Spawn56" type="Marker3D" parent="Spawns" unique_id=1714337779]
 transform = Transform3D(0.919145, 0, 0.393919, 0, 1, 0, -0.393919, 0, 0.919145, -30, 0, -70)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn57" type="Marker3D" parent="Spawns"]
+[node name="Spawn57" type="Marker3D" parent="Spawns" unique_id=2119110029]
 transform = Transform3D(0.747409, 0, 0.664364, 0, 1, 0, -0.664364, 0, 0.747409, -40, 0, -45)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn58" type="Marker3D" parent="Spawns"]
-transform = Transform3D(0.600000, 0, -0.800000, 0, 1, 0, 0.800000, 0, 0.600000, 40, 0, -30)
+[node name="Spawn58" type="Marker3D" parent="Spawns" unique_id=722413357]
+transform = Transform3D(0.6, 0, -0.8, 0, 1, 0, 0.8, 0, 0.6, 40, 0, -30)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn59" type="Marker3D" parent="Spawns"]
+[node name="Spawn59" type="Marker3D" parent="Spawns" unique_id=2095494950]
 transform = Transform3D(-0.734099, 0, -0.679042, 0, 1, 0, 0.679042, 0, -0.734099, 74, 0, 80)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn60" type="Marker3D" parent="Spawns"]
+[node name="Spawn60" type="Marker3D" parent="Spawns" unique_id=310689313]
 transform = Transform3D(-0.494009, 0, -0.869457, 0, 1, 0, 0.869457, 0, -0.494009, 88, 0, 50)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn61" type="Marker3D" parent="Spawns"]
+[node name="Spawn61" type="Marker3D" parent="Spawns" unique_id=77461142]
 transform = Transform3D(-0.477092, 0, 0.878853, 0, 1, 0, -0.878853, 0, -0.477092, -70, 0, 38)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn62" type="Marker3D" parent="Spawns"]
-transform = Transform3D(-0.388972, 0, 0.921250, 0, 1, 0, -0.921250, 0, -0.388972, -90, 0, 38)
+[node name="Spawn62" type="Marker3D" parent="Spawns" unique_id=558762806]
+transform = Transform3D(-0.388972, 0, 0.92125, 0, 1, 0, -0.92125, 0, -0.388972, -90, 0, 38)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn63" type="Marker3D" parent="Spawns"]
-transform = Transform3D(-0.645181, 0, 0.764030, 0, 1, 0, -0.764030, 0, -0.645181, -90, 0, 76)
+[node name="Spawn63" type="Marker3D" parent="Spawns" unique_id=1887448082]
+transform = Transform3D(-0.645181, 0, 0.76403, 0, 1, 0, -0.76403, 0, -0.645181, -90, 0, 76)
 script = ExtResource("4_n0cm6")
 team = -2
 
-[node name="Spawn64" type="Marker3D" parent="Spawns"]
+[node name="Spawn64" type="Marker3D" parent="Spawns" unique_id=877645779]
 transform = Transform3D(0.768221, 0, -0.640184, 0, 1, 0, 0.640184, 0, 0.768221, 20, 0, -24)
 script = ExtResource("4_n0cm6")
 team = -2
-
-
-
-
 
 [node name="Weapons" type="Node3D" parent="." unique_id=1003124043]
 

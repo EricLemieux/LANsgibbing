@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Usage: GODOT_VERSION=4.7.2 scripts/release.sh [VERSION]; `just release` sets GODOT_VERSION.
+# Usage: GODOT_VERSION=4.8 scripts/release.sh [VERSION]; `just release` sets GODOT_VERSION.
 : "${GODOT_VERSION:?set GODOT_VERSION to the Godot version export templates must match}"
 cd "$(dirname "$0")/.."
 version="${1:-${VERSION:-}}"

@@ -3,8 +3,8 @@
 [ext_resource type="Script" uid="uid://dqr42n6etm5mf" path="res://tools/spawn_point.gd" id="1_ygy4d"]
 [ext_resource type="Script" uid="uid://dce84yvsfinft" path="res://tools/weapon_spawner.gd" id="2_wspwn"]
 [ext_resource type="Script" uid="uid://drfu57wk31qq" path="res://tools/health_pack.gd" id="3_hpack"]
-[ext_resource type="Script" path="res://tools/flag_base.gd" id="4_xoip4"]
-[ext_resource type="Script" path="res://tools/control_point.gd" id="5_u7j6k"]
+[ext_resource type="Script" uid="uid://ccforeoi7lxxh" path="res://tools/flag_base.gd" id="4_xoip4"]
+[ext_resource type="Script" uid="uid://bjy2vt46pramv" path="res://tools/control_point.gd" id="5_u7j6k"]
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pass0"]
 albedo_color = Color(0.69921875, 0.5840747, 0.46432495, 1)

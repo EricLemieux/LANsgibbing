@@ -1,12 +1,12 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://cd5hsm5mmep4x"]
 
-[ext_resource type="Script" path="res://tools/weapon_spawner.gd" id="1_e6wpl"]
-[ext_resource type="Script" path="res://tools/health_pack.gd" id="2_iubyi"]
-[ext_resource type="Script" path="res://tools/spawn_point.gd" id="3_aa1g8"]
-[ext_resource type="Script" path="res://tools/vehicle_spawner.gd" id="4_mnll8"]
-[ext_resource type="Script" path="res://tools/barrel.gd" id="5_sjnbh"]
-[ext_resource type="Script" path="res://tools/flag_base.gd" id="6_aa1g8"]
-[ext_resource type="Script" path="res://tools/control_point.gd" id="7_mnll8"]
+[ext_resource type="Script" uid="uid://dce84yvsfinft" path="res://tools/weapon_spawner.gd" id="1_e6wpl"]
+[ext_resource type="Script" uid="uid://drfu57wk31qq" path="res://tools/health_pack.gd" id="2_iubyi"]
+[ext_resource type="Script" uid="uid://dqr42n6etm5mf" path="res://tools/spawn_point.gd" id="3_aa1g8"]
+[ext_resource type="Script" uid="uid://dleysx7hissa3" path="res://tools/vehicle_spawner.gd" id="4_mnll8"]
+[ext_resource type="Script" uid="uid://cuyqpknrbnb5" path="res://tools/barrel.gd" id="5_sjnbh"]
+[ext_resource type="Script" uid="uid://ccforeoi7lxxh" path="res://tools/flag_base.gd" id="6_aa1g8"]
+[ext_resource type="Script" uid="uid://bjy2vt46pramv" path="res://tools/control_point.gd" id="7_mnll8"]
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_yochs"]
 albedo_color = Color(0.7882353, 0.6431373, 0.41960785, 1)

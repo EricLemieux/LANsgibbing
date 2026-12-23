@@ -1,4 +1,4 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://cm68skpjrsilk"]
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_n442q"]
 albedo_color = Color(0.17020369, 0.3359375, 0.15615845, 1)

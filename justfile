@@ -165,7 +165,7 @@ record-map map players="8" out="" *server_args:
     echo "$out"
 
 # Godot release version; export templates must match it exactly
-godot_version := "4.7.2"
+godot_version := "4.8"
 
 # Takes the version as an argument or from $VERSION, e.g. `just release 1.2.3`.
 # The work is in scripts/release.sh.
