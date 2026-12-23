@@ -3745,8 +3745,8 @@ size = Vector3(8.5, 4, 21.5)
 material = SubResource("StandardMaterial3D_pass26")
 
 [node name="PillarWest" type="CSGBox3D" parent="BlueBase" unique_id=337996805]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16.25, 13, -49.25)
-size = Vector3(2.5, 4, 10.5)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16.25, 13, -50)
+size = Vector3(2.5, 4, 12)
 material = SubResource("StandardMaterial3D_pass23")
 
 [node name="PillarEast" type="CSGBox3D" parent="BlueBase" unique_id=746397183]
