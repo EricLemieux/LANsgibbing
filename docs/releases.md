@@ -21,4 +21,12 @@ UDP.
 
 Pushing a tag like `v1.2.3` (or `v1.2.3-rc.1`, marked as a prerelease) runs
 `.github/workflows/release.yml`, which builds on Ubuntu 22.04 and attaches the
-archives to a GitHub release for the tag.
+archives to a GitHub release for the tag. The release body lists the subject
+of every commit since the last stable tag.
+
+The EGL launcher installs the latest release that isn't a prerelease and
+shows its body as patch notes. It finds the archives by name
+(`lansgibbing-<version>-<platform>.tar.gz` or `.zip`), checks them against
+`SHA256SUMS`, and runs `lansgibbing` or `lansgibbing.exe` from inside the
+archive's top directory. Renaming the archives, the client executable or
+`SHA256SUMS` breaks installs through the launcher.
